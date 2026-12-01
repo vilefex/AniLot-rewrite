@@ -1,0 +1,15 @@
+[package]
+name = "anilot-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AniLot core: Anixart API, Shikimori sync, AniSkip, subtitles, stream resolvers (no UI)"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+base64.workspace = true
+url.workspace = true
+thiserror.workspace = true
+ureq.workspace = true
