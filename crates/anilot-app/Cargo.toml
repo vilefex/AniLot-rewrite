@@ -1,0 +1,27 @@
+[package]
+name = "anilot-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AniLot — неофициальный клиент Anixart на Rust + GPUI"
+
+[lib]
+name = "anilot_app"
+# cdylib — для Android (NativeActivity), staticlib — для iOS
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[[bin]]
+name = "anilot"
+path = "src/main.rs"
+
+[dependencies]
+anilot-core = { path = "../anilot-core" }
+url.workspace = true
+
+# Настольные системы: gpui с crates.io (Windows / Linux / macOS)
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+gpui = "0.2.2"
+
+# Android / iOS: платформенный слой gpui-mobile собран под gpui-pre 0.3.12
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
