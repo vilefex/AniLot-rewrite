@@ -1,0 +1,36 @@
+# XcodeGen: `xcodegen generate --spec platform/ios/project.yml`
+# Сначала соберите Rust-библиотеку: scripts/build-ios.sh (кладёт libanilot_mobile.a в platform/ios/lib).
+name: AniLot
+options:
+  bundleIdPrefix: org.aateam
+  deploymentTarget:
+    iOS: "13.0"
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: org.aateam.AniLot
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+targets:
+  AniLot:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: AniLot
+        UILaunchStoryboardName: ""
+        UIRequiredDeviceCapabilities: [arm64, metal]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+        # Возврат из OAuth Shikimori и внешние плееры
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [anilot]
+        LSApplicationQueriesSchemes: [vlc-x-callback, outplayer, nplayer-http, nplayer-https]
+    settings:
+      base:
+        LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/lib"]
+        OTHER_LDFLAGS: ["-force_load", "$(SRCROOT)/lib/libanilot_mobile.a", "-lc++", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText", "-framework", "UIKit", "-framework", "Security", "-framework", "SystemConfiguration"]
