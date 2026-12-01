@@ -1,0 +1,669 @@
+//! Корневое представление: вкладки, стек экранов, асинхронные запросы, кэш обложек.
+
+use crate::backend::{Backend, LOGIN_KEY, PROFILE_KEY, TOKEN_KEY};
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::theme::{self, pal, Palette};
+use anilot_core::anixart::*;
+use anilot_core::aniskip::SkipMarkers;
+use anilot_core::settings::{self, Settings};
+use anilot_core::sources::ResolvedMedia;
+use anilot_core::update::UpdateInfo;
+use gpui::{
+    div, img, prelude::*, px, AnyElement, App, Context, Entity, ObjectFit, SharedString,
+    StyledImage, Window,
+};
+use std::collections::HashSet;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Home,
+    Schedule,
+    Search,
+    Lists,
+    Downloads,
+    Settings,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 6] = [Tab::Home, Tab::Schedule, Tab::Search, Tab::Lists, Tab::Downloads, Tab::Settings];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Home => "Главная",
+            Tab::Schedule => "Расписание",
+            Tab::Search => "Поиск",
+            Tab::Lists => "Закладки",
+            Tab::Downloads => "Загрузки",
+            Tab::Settings => "Настройки",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tab::Home => "◉",
+            Tab::Schedule => "▦",
+            Tab::Search => "⌕",
+            Tab::Lists => "★",
+            Tab::Downloads => "⇩",
+            Tab::Settings => "⚙",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Screen {
+    Release(i64),
+    Watch(i64),
+    Player,
+    Comments(i64),
+    Videos(i64),
+    Gallery { urls: Vec<String>, index: usize },
+    Auth,
+    Shikimori,
+    Appearance,
+    PlaybackSettings,
+}
+
+pub enum Load<T> {
+    Idle,
+    Loading,
+    Ready(T),
+    Failed(String),
+}
+
+impl<T> Load<T> {
+    pub fn ready(&self) -> Option<&T> {
+        match self {
+            Load::Ready(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ListSource {
+    Status(ListStatus),
+    Favorites,
+    History,
+}
+
+pub struct WatchState {
+    pub release_id: i64,
+    pub release_title: String,
+    pub image: String,
+    pub types: Load<Vec<Dubber>>,
+    pub sel_type: Option<Dubber>,
+    pub sources: Load<Vec<Source>>,
+    pub sel_source: Option<Source>,
+    pub episodes: Load<Vec<Episode>>,
+}
+
+pub struct PlayerState {
+    pub release_id: i64,
+    pub release_title: String,
+    pub image: String,
+    pub source_id: i64,
+    pub source_name: String,
+    pub episodes: Vec<Episode>,
+    pub index: usize,
+    pub media: Load<ResolvedMedia>,
+    pub quality: String,
+    pub speed: f32,
+    pub subtitle: Option<usize>,
+    pub markers: Option<SkipMarkers>,
+    pub mal_id: Option<i64>,
+    pub status: String,
+    pub download_progress: Option<f64>,
+    pub download_cancel: Arc<AtomicBool>,
+    pub playing: bool,
+}
+
+pub struct ShikiUi {
+    pub nick: Entity<TextField>,
+    pub client_id: Entity<TextField>,
+    pub client_secret: Entity<TextField>,
+    pub code: Entity<TextField>,
+    pub running: bool,
+    pub progress: (String, f64),
+    pub report: Option<String>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+pub struct AniLotApp {
+    pub backend: Backend,
+    pub settings: Settings,
+    pub tab: Tab,
+    pub stack: Vec<Screen>,
+    pub toast: Option<String>,
+    pub requested_images: HashSet<String>,
+
+    pub login: String,
+    pub profile_id: i64,
+
+    pub home_watching: Load<Page<Release>>,
+    pub home_recs: Load<Page<Release>>,
+    pub schedule: Load<Schedule>,
+    pub schedule_day: usize,
+
+    pub search_field: Entity<TextField>,
+    pub search_results: Load<Page<Release>>,
+    pub search_page: i32,
+    pub search_query: String,
+
+    pub list_source: ListSource,
+    pub list: Load<Page<Release>>,
+    pub list_page: i32,
+
+    pub release: Load<Release>,
+    pub watch: Option<WatchState>,
+    pub player: Option<PlayerState>,
+    pub comments: Load<Page<Comment>>,
+    pub videos: Load<Vec<VideoBlock>>,
+    pub profile: Load<Profile>,
+
+    pub auth_login: Entity<TextField>,
+    pub auth_password: Entity<TextField>,
+    pub auth_error: Option<String>,
+    pub auth_busy: bool,
+
+    pub shiki: ShikiUi,
+    pub update: Option<Result<UpdateInfo, String>>,
+    pub update_busy: bool,
+}
+
+impl AniLotApp {
+    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (backend, settings) = Backend::open();
+        cx.set_global(Palette::from_settings(&settings));
+
+        let search_field = cx.new(|cx| TextField::new(cx, "Название аниме", false));
+        cx.subscribe(&search_field, |this, _, ev: &TextFieldEvent, cx| {
+            if matches!(ev, TextFieldEvent::Submit) {
+                this.run_search(true, cx);
+            }
+        })
+        .detach();
+        let auth_login = cx.new(|cx| TextField::new(cx, "Логин или e-mail", false));
+        let auth_password = cx.new(|cx| TextField::new(cx, "Пароль", true));
+        cx.subscribe(&auth_password, |this, _, ev: &TextFieldEvent, cx| {
+            if matches!(ev, TextFieldEvent::Submit) {
+                this.sign_in(cx);
+            }
+        })
+        .detach();
+
+        let shiki = ShikiUi {
+            nick: cx.new(|cx| TextField::new(cx, "Ник на Shikimori", false)),
+            client_id: cx.new(|cx| TextField::new(cx, "Client ID", false)),
+            client_secret: cx.new(|cx| TextField::new(cx, "Client Secret", true)),
+            code: cx.new(|cx| TextField::new(cx, "Код авторизации (если не вернулся сам)", false)),
+            running: false,
+            progress: (String::new(), 0.0),
+            report: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        shiki.nick.update(cx, |f, cx| f.set_text(&settings.last_import_nickname, cx));
+        shiki.client_id.update(cx, |f, cx| f.set_text(&settings.shikimori_client_id, cx));
+        shiki.client_secret.update(cx, |f, cx| f.set_text(&settings.shikimori_client_secret, cx));
+
+        let login: String = backend.storage.get(LOGIN_KEY).unwrap_or_default();
+        let profile_id: i64 = backend.storage.get(PROFILE_KEY).unwrap_or(0);
+
+        let mut app = Self {
+            backend,
+            settings,
+            tab: Tab::Home,
+            stack: Vec::new(),
+            toast: None,
+            requested_images: HashSet::new(),
+            login,
+            profile_id,
+            home_watching: Load::Idle,
+            home_recs: Load::Idle,
+            schedule: Load::Idle,
+            schedule_day: chrono_weekday(),
+            search_field,
+            search_results: Load::Idle,
+            search_page: 0,
+            search_query: String::new(),
+            list_source: ListSource::Status(ListStatus::Watching),
+            list: Load::Idle,
+            list_page: 0,
+            release: Load::Idle,
+            watch: None,
+            player: None,
+            comments: Load::Idle,
+            videos: Load::Idle,
+            profile: Load::Idle,
+            auth_login,
+            auth_password,
+            auth_error: None,
+            auth_busy: false,
+            shiki,
+            update: None,
+            update_busy: false,
+        };
+        app.load_home(cx);
+        let max = app.settings.max_cache_bytes;
+        let b = app.backend.clone();
+        cx.background_spawn(async move { b.trim_image_cache(max) }).detach();
+        app
+    }
+
+    // ───────────── служебное ─────────────
+
+    /// Выполняет блокирующую работу в фоне и применяет результат в потоке интерфейса.
+    pub fn bg<T, W, D>(&mut self, cx: &mut Context<Self>, work: W, done: D)
+    where
+        T: Send + 'static,
+        W: FnOnce(Backend) -> T + Send + 'static,
+        D: FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    {
+        let backend = self.backend.clone();
+        let task = cx.background_spawn(async move { work(backend) });
+        cx.spawn(async move |this, cx| {
+            let out = task.await;
+            this.update(cx, |this, cx| {
+                done(this, out, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.toast = Some(text.into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+            this.update(cx, |this, cx| {
+                this.toast = None;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn push(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        self.stack.push(screen);
+        cx.notify();
+    }
+
+    pub fn pop(&mut self, cx: &mut Context<Self>) {
+        self.stack.pop();
+        cx.notify();
+    }
+
+    pub fn save_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings.save(&self.backend.storage);
+        self.backend.alternative = self.settings.alternative_connection;
+        cx.set_global(Palette::from_settings(&self.settings));
+        cx.notify();
+    }
+
+    pub fn is_authorized(&self) -> bool {
+        self.backend.token.is_some()
+    }
+
+    /// Обложка из кэша; если файла ещё нет — запускает загрузку и показывает заглушку.
+    pub fn poster(&mut self, url: &str, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let frame = div().w(px(w)).h(px(h)).flex_shrink_0().rounded_lg().overflow_hidden().bg(p.surface2);
+        if url.is_empty() {
+            return frame.into_any_element();
+        }
+        let path = self.backend.image_path(url);
+        if path.exists() {
+            return frame
+                .child(img(path).w(px(w)).h(px(h)).object_fit(ObjectFit::Cover))
+                .into_any_element();
+        }
+        if self.requested_images.insert(url.to_string()) {
+            let url = url.to_string();
+            self.bg(cx, move |b| b.fetch_image(&url), |_, _, _| {});
+        }
+        frame.into_any_element()
+    }
+
+    pub fn load_home(&mut self, cx: &mut Context<Self>) {
+        self.home_watching = Load::Loading;
+        self.home_recs = Load::Loading;
+        self.bg(
+            cx,
+            |b| b.client().discover_watching(0).map_err(|e| e.to_string()),
+            |this, r, _| this.home_watching = r.map(Load::Ready).unwrap_or_else(Load::Failed),
+        );
+        if self.is_authorized() {
+            self.bg(
+                cx,
+                |b| b.client().discover_recommendations(0).map_err(|e| e.to_string()),
+                |this, r, _| this.home_recs = r.map(Load::Ready).unwrap_or_else(Load::Failed),
+            );
+        } else {
+            self.home_recs = Load::Idle;
+        }
+    }
+
+    pub fn load_schedule(&mut self, cx: &mut Context<Self>) {
+        self.schedule = Load::Loading;
+        self.bg(
+            cx,
+            |b| b.client().schedule().map_err(|e| e.to_string()),
+            |this, r, _| this.schedule = r.map(Load::Ready).unwrap_or_else(Load::Failed),
+        );
+    }
+
+    pub fn run_search(&mut self, reset: bool, cx: &mut Context<Self>) {
+        if reset {
+            self.search_query = self.search_field.read(cx).text().trim().to_string();
+            self.search_page = 0;
+            settings::add_search_history(&self.backend.storage, &self.search_query);
+        } else {
+            self.search_page += 1;
+        }
+        if self.search_query.is_empty() {
+            return;
+        }
+        let (q, page) = (self.search_query.clone(), self.search_page);
+        if reset {
+            self.search_results = Load::Loading;
+        }
+        self.bg(
+            cx,
+            move |b| b.client().search_releases(&q, page).map_err(|e| e.to_string()),
+            move |this, r, _| match r {
+                Ok(mut new) => {
+                    if !reset {
+                        if let Load::Ready(old) = &mut this.search_results {
+                            let mut items = std::mem::take(&mut old.items);
+                            items.append(&mut new.items);
+                            new.items = items;
+                        }
+                    }
+                    this.search_results = Load::Ready(new);
+                }
+                Err(e) => this.search_results = Load::Failed(e),
+            },
+        );
+    }
+
+    pub fn load_list(&mut self, source: ListSource, page: i32, cx: &mut Context<Self>) {
+        self.list_source = source;
+        self.list_page = page;
+        if page == 0 {
+            self.list = Load::Loading;
+        }
+        self.bg(
+            cx,
+            move |b| {
+                let c = b.client();
+                match source {
+                    ListSource::Status(s) => c.my_list(s, page),
+                    ListSource::Favorites => c.favorites(page),
+                    ListSource::History => c.history(page),
+                }
+                .map_err(|e| e.to_string())
+            },
+            move |this, r, _| match r {
+                Ok(mut new) => {
+                    if page > 0 {
+                        if let Load::Ready(old) = &mut this.list {
+                            let mut items = std::mem::take(&mut old.items);
+                            items.append(&mut new.items);
+                            new.items = items;
+                        }
+                    }
+                    this.list = Load::Ready(new);
+                }
+                Err(e) => this.list = Load::Failed(e),
+            },
+        );
+    }
+
+    pub fn open_release(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.release = Load::Loading;
+        self.push(Screen::Release(id), cx);
+        self.bg(
+            cx,
+            move |b| b.client().release(id).map_err(|e| e.to_string()),
+            |this, r, _| this.release = r.map(Load::Ready).unwrap_or_else(Load::Failed),
+        );
+    }
+
+    pub fn sign_in(&mut self, cx: &mut Context<Self>) {
+        let login = self.auth_login.read(cx).text().trim().to_string();
+        let password = self.auth_password.read(cx).text().to_string();
+        if login.is_empty() || password.is_empty() {
+            self.auth_error = Some("Введите логин и пароль".into());
+            cx.notify();
+            return;
+        }
+        self.auth_busy = true;
+        self.auth_error = None;
+        self.bg(
+            cx,
+            move |b| b.client().sign_in(&login, &password).map_err(|e| e.to_string()),
+            |this, r, cx| {
+                this.auth_busy = false;
+                match r {
+                    Ok(session) => {
+                        this.backend.token = Some(session.token.clone());
+                        this.backend.storage.set(TOKEN_KEY, &session.token);
+                        this.backend.storage.set(PROFILE_KEY, &session.profile_id);
+                        this.backend.storage.set(LOGIN_KEY, &session.login);
+                        this.login = session.login;
+                        this.profile_id = session.profile_id;
+                        this.auth_password.update(cx, |f, cx| f.set_text("", cx));
+                        this.stack.clear();
+                        this.toast("Вы вошли в аккаунт", cx);
+                        this.load_home(cx);
+                    }
+                    Err(e) => this.auth_error = Some(e),
+                }
+            },
+        );
+    }
+
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.backend.token = None;
+        self.backend.storage.remove(TOKEN_KEY);
+        self.backend.storage.remove(PROFILE_KEY);
+        self.login.clear();
+        self.profile_id = 0;
+        self.profile = Load::Idle;
+        self.list = Load::Idle;
+        self.home_recs = Load::Idle;
+        self.toast("Вы вышли из аккаунта", cx);
+    }
+
+    // ───────────── компоненты ─────────────
+
+    /// Горизонтальная лента постеров (главная).
+    pub fn strip(&mut self, id: &'static str, items: &[Release], cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let mut row = div().id(id).flex().gap_3().overflow_x_scroll().pb_2();
+        for (i, r) in items.iter().enumerate() {
+            let rid = r.id;
+            let title = r.title().to_string();
+            let poster = self.poster(&r.image, 124.0, 176.0, cx);
+            row = row.child(
+                div()
+                    .id((id, i))
+                    .w(px(124.))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_release(rid, cx)))
+                    .child(poster)
+                    .child(div().text_sm().text_color(p.text).line_clamp(2).child(title)),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// Строка релиза в списках.
+    pub fn release_row(&mut self, id: &'static str, idx: usize, r: &Release, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let rid = r.id;
+        let poster = self.poster(&r.image, 72.0, 102.0, cx);
+        let mut meta = Vec::new();
+        if !r.year.is_empty() {
+            meta.push(r.year.clone());
+        }
+        if !r.category_name().is_empty() {
+            meta.push(r.category_name());
+        }
+        if !r.episodes_text().is_empty() {
+            meta.push(r.episodes_text());
+        }
+        let mut info = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .overflow_hidden()
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(p.text).line_clamp(2).child(r.title().to_string()))
+            .child(theme::muted(meta.join(" · "), &p));
+        if r.grade > 0.0 {
+            info = info.child(div().text_sm().text_color(p.accent).child(format!("★ {:.1}", r.grade)));
+        }
+        if r.profile_list_status > 0 {
+            info = info.child(theme::muted(r.list_status().label(), &p));
+        }
+        div()
+            .id((id, idx))
+            .flex()
+            .gap_3()
+            .p_2()
+            .rounded_xl()
+            .bg(p.surface)
+            .cursor_pointer()
+            .hover(move |s| s.bg(p.surface2))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_release(rid, cx)))
+            .child(poster)
+            .child(info)
+            .into_any_element()
+    }
+
+    pub fn error_box(&self, text: &str, cx: &App) -> AnyElement {
+        let p = pal(cx);
+        card_text(text, p.danger, cx)
+    }
+
+    pub fn loading_box(&self, cx: &App) -> AnyElement {
+        let p = pal(cx);
+        div().p_6().flex().justify_center().text_color(p.muted).child("Загрузка…").into_any_element()
+    }
+
+    pub fn back_header(&self, title: &str, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .pb_3()
+            .child(theme::button("back", "‹ Назад", &p, false).on_click(cx.listener(|this, _, _, cx| this.pop(cx))))
+            .child(div().flex_1().text_lg().font_weight(gpui::FontWeight::BOLD).truncate().child(title.to_string()))
+            .into_any_element()
+    }
+}
+
+fn card_text(text: &str, color: gpui::Rgba, cx: &App) -> AnyElement {
+    let p = pal(cx);
+    div()
+        .p_3()
+        .rounded_lg()
+        .bg(p.surface)
+        .border_1()
+        .border_color(color)
+        .text_sm()
+        .text_color(color)
+        .child(SharedString::from(text.to_string()))
+        .into_any_element()
+}
+
+fn chrono_weekday() -> usize {
+    // 0 — понедельник. Считаем по UNIX-времени (1 января 1970 — четверг).
+    let days = (anilot_core::storage::now_secs() / 86400.0) as u64;
+    ((days + 3) % 7) as usize
+}
+
+impl gpui::Render for AniLotApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let screen = self.stack.last().cloned();
+        let body = match &screen {
+            Some(s) => self.render_screen(s.clone(), cx),
+            None => self.render_tab(cx),
+        };
+
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.bg)
+            .text_color(p.text)
+            .pt(px(if cfg!(any(target_os = "android", target_os = "ios")) { 36. } else { 0. }))
+            .child(
+                div()
+                    .id("content")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px_4()
+                    .pt_4()
+                    .pb_6()
+                    .child(div().w_full().max_w(px(920.)).mx_auto().flex().flex_col().gap_3().child(body)),
+            );
+
+        if screen.is_none() {
+            let mut bar = div().flex().bg(p.surface).border_t_1().border_color(p.border).pb(px(
+                if cfg!(any(target_os = "android", target_os = "ios")) { 14. } else { 0. },
+            ));
+            for tab in Tab::ALL {
+                let active = self.tab == tab;
+                bar = bar.child(
+                    div()
+                        .id(tab.label())
+                        .flex_1()
+                        .py_2()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_0p5()
+                        .cursor_pointer()
+                        .text_color(if active { p.accent } else { p.muted })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.tab = tab;
+                            match tab {
+                                Tab::Schedule if matches!(this.schedule, Load::Idle) => this.load_schedule(cx),
+                                Tab::Lists if matches!(this.list, Load::Idle) && this.is_authorized() => {
+                                    let s = this.list_source;
+                                    this.load_list(s, 0, cx)
+                                }
+                                _ => {}
+                            }
+                            cx.notify();
+                        }))
+                        .child(div().text_lg().child(tab.icon()))
+                        .child(div().text_xs().child(tab.label())),
+                );
+            }
+            root = root.child(bar);
+        }
+        if let Some(t) = &self.toast {
+            root = root.child(
+                div().absolute().bottom(px(84.)).left_0().right_0().flex().justify_center().child(
+                    div().px_4().py_2().rounded_full().bg(p.accent).text_color(p.on_accent).text_sm().child(t.clone()),
+                ),
+            );
+        }
+        root
+    }
+}

@@ -1,0 +1,846 @@
+//! Страница релиза, выбор озвучки/источника/серии, экран воспроизведения, комментарии, видео.
+
+use crate::app::*;
+use crate::backend::{format_size, format_time};
+use crate::playback::{self, Launched, PlayRequest};
+use crate::theme::{self, pal};
+use anilot_core::anixart::*;
+use anilot_core::settings::{self, DefaultPlayer, RememberedSource};
+use anilot_core::sources::{self, ResolvedMedia};
+use anilot_core::{aniskip, download};
+use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+impl AniLotApp {
+    // ───────────────────────── Релиз ─────────────────────────
+
+    pub fn render_release(&mut self, id: i64, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let release = match &self.release {
+            Load::Ready(r) if r.id == id => r.clone(),
+            Load::Failed(e) => {
+                return div().flex().flex_col().gap_3().child(self.back_header("Релиз", cx)).child(self.error_box(e, cx)).into_any_element()
+            }
+            _ => {
+                return div().flex().flex_col().gap_3().child(self.back_header("Релиз", cx)).child(self.loading_box(cx)).into_any_element()
+            }
+        };
+        let poster = self.poster(&release.image, 150.0, 214.0, cx);
+        let mut facts: Vec<String> = Vec::new();
+        let mut fact = |label: &str, value: String| {
+            if !value.trim().is_empty() {
+                facts.push(format!("{label}: {value}"));
+            }
+        };
+        fact("Год", release.year.clone());
+        fact("Тип", release.category_name());
+        fact("Статус", release.status_name());
+        fact("Серии", release.episodes_text());
+        if release.duration > 0 {
+            fact("Длительность", format!("{} мин.", release.duration));
+        }
+        fact("Страна", release.country.clone());
+        fact("Студия", release.studio.clone());
+        fact("Жанры", release.genres.clone());
+        fact("Источник", release.source.clone());
+
+        let rid = release.id;
+        let mut header = div().flex().gap_4().child(poster).child({
+            let mut info = div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xl().font_weight(gpui::FontWeight::BOLD).child(release.title().to_string()));
+            if !release.title_original.is_empty() {
+                info = info.child(theme::muted(release.title_original.clone(), &p));
+            }
+            if release.grade > 0.0 {
+                info = info.child(div().text_color(p.accent).child(format!("★ {:.2} · {} голосов", release.grade, release.vote_count)));
+            }
+            for f in facts {
+                info = info.child(div().text_sm().text_color(p.muted).child(f));
+            }
+            info
+        });
+        header = header.items_start();
+
+        let mut col = div().flex().flex_col().gap_3().child(self.back_header(release.title(), cx)).child(header);
+
+        // действия
+        let mut actions = div().flex().flex_wrap().gap_2();
+        if !release.is_play_disabled {
+            actions = actions.child(theme::button("watch", "▶ Смотреть", &p, true).on_click(cx.listener(move |this, _, _, cx| this.open_watch(rid, cx))));
+        }
+        actions = actions
+            .child(theme::button("comments", format!("💬 {}", release.comment_count), &p, false).on_click(cx.listener(move |this, _, _, cx| {
+                this.comments = Load::Loading;
+                this.push(Screen::Comments(rid), cx);
+                this.bg(cx, move |b| b.client().release_comments(rid, 0).map_err(|e| e.to_string()), |this, r, _| {
+                    this.comments = r.map(Load::Ready).unwrap_or_else(Load::Failed)
+                });
+            })))
+            .child(theme::button("videos", "🎞 Видео", &p, false).on_click(cx.listener(move |this, _, _, cx| {
+                this.videos = Load::Loading;
+                this.push(Screen::Videos(rid), cx);
+                this.bg(cx, move |b| b.client().release_videos(rid).map_err(|e| e.to_string()), |this, r, _| {
+                    this.videos = r.map(Load::Ready).unwrap_or_else(Load::Failed)
+                });
+            })));
+        if self.is_authorized() {
+            let fav = release.is_favorite;
+            actions = actions.child(
+                theme::button("fav", if fav { "♥ В избранном" } else { "♡ В избранное" }, &p, false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.bg(
+                        cx,
+                        move |b| if fav { b.client().favorite_remove(rid) } else { b.client().favorite_add(rid) }.map_err(|e| e.to_string()),
+                        move |this, r, cx| match r {
+                            Ok(()) => {
+                                if let Load::Ready(rel) = &mut this.release {
+                                    rel.is_favorite = !fav;
+                                }
+                            }
+                            Err(e) => this.toast(e, cx),
+                        },
+                    );
+                })),
+            );
+        }
+        col = col.child(actions);
+
+        // списки и оценка
+        if self.is_authorized() {
+            col = col.child(theme::section("Мой список", &p));
+            let current = release.list_status();
+            let mut chips = div().flex().flex_wrap().gap_2();
+            for (i, s) in ListStatus::LISTS.iter().enumerate() {
+                let s = *s;
+                chips = chips.child(theme::chip(("ls", i), s.label(), current == s, &p).on_click(cx.listener(move |this, _, _, cx| {
+                    this.bg(
+                        cx,
+                        move |b| {
+                            let c = b.client();
+                            if current == s {
+                                c.list_remove(s, rid)
+                            } else {
+                                c.list_add(s, rid)
+                            }
+                            .map_err(|e| e.to_string())
+                        },
+                        move |this, r, cx| match r {
+                            Ok(()) => {
+                                if let Load::Ready(rel) = &mut this.release {
+                                    rel.profile_list_status = if current == s { 0 } else { s.id() };
+                                }
+                                this.list = Load::Idle;
+                            }
+                            Err(e) => this.toast(e, cx),
+                        },
+                    );
+                })));
+            }
+            col = col.child(chips);
+
+            col = col.child(theme::section("Моя оценка", &p));
+            let mut stars = div().flex().gap_2();
+            for n in 1..=5 {
+                let selected = release.my_vote == n;
+                stars = stars.child(theme::chip(("vote", n as usize), format!("{n} ★"), selected, &p).on_click(cx.listener(move |this, _, _, cx| {
+                    this.bg(
+                        cx,
+                        move |b| if selected { b.client().unvote(rid) } else { b.client().vote(rid, n) }.map_err(|e| e.to_string()),
+                        move |this, r, cx| match r {
+                            Ok(()) => {
+                                if let Load::Ready(rel) = &mut this.release {
+                                    rel.my_vote = if selected { 0 } else { n };
+                                }
+                            }
+                            Err(e) => this.toast(e, cx),
+                        },
+                    );
+                })));
+            }
+            col = col.child(stars);
+        }
+
+        if !release.description.is_empty() {
+            col = col.child(theme::section("Описание", &p)).child(div().text_sm().child(release.description.clone()));
+        }
+
+        if !release.screenshot_images.is_empty() {
+            col = col.child(theme::section("Кадры", &p));
+            let urls = release.screenshot_images.clone();
+            let mut row = div().id("shots").flex().gap_3().overflow_x_scroll().pb_2();
+            for (i, u) in urls.iter().enumerate() {
+                let all = urls.clone();
+                let shot = self.poster(u, 220.0, 124.0, cx);
+                row = row.child(div().id(("shot", i)).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                    this.push(Screen::Gallery { urls: all.clone(), index: i }, cx)
+                })).child(shot));
+            }
+            col = col.child(row);
+        }
+        if !release.related_releases.is_empty() {
+            col = col.child(theme::section("Связанное", &p));
+            let items = release.related_releases.clone();
+            col = col.child(self.strip("related", &items, cx));
+        }
+        if !release.recommended_releases.is_empty() {
+            col = col.child(theme::section("Похожее", &p));
+            let items = release.recommended_releases.clone();
+            col = col.child(self.strip("similar", &items, cx));
+        }
+        col.into_any_element()
+    }
+
+    // ───────────────────────── Озвучка / источник / серия ─────────────────────────
+
+    pub fn open_watch(&mut self, release_id: i64, cx: &mut Context<Self>) {
+        let (title, image) = match &self.release {
+            Load::Ready(r) if r.id == release_id => (r.title().to_string(), r.image.clone()),
+            _ => (String::new(), String::new()),
+        };
+        self.watch = Some(WatchState {
+            release_id,
+            release_title: title,
+            image,
+            types: Load::Loading,
+            sel_type: None,
+            sources: Load::Idle,
+            sel_source: None,
+            episodes: Load::Idle,
+        });
+        self.push(Screen::Watch(release_id), cx);
+        let remember = self.settings.remember_source;
+        self.bg(
+            cx,
+            move |b| {
+                let types = b.client().episode_types(release_id).map_err(|e| e.to_string())?;
+                let remembered = if remember { settings::remembered_source(&b.storage, release_id) } else { None };
+                Ok::<_, String>((types, remembered))
+            },
+            move |this, r, cx| match r {
+                Ok((types, remembered)) => {
+                    let pick = remembered.as_ref().and_then(|m| types.iter().find(|t| t.id == m.type_id).cloned());
+                    if let Some(w) = &mut this.watch {
+                        w.types = Load::Ready(types);
+                    }
+                    if let Some(t) = pick {
+                        this.select_type(t, remembered.map(|m| m.source_id), cx);
+                    }
+                }
+                Err(e) => {
+                    if let Some(w) = &mut this.watch {
+                        w.types = Load::Failed(e);
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn select_type(&mut self, t: Dubber, preferred_source: Option<i64>, cx: &mut Context<Self>) {
+        let Some(w) = &mut self.watch else { return };
+        let rid = w.release_id;
+        w.sel_type = Some(t.clone());
+        w.sources = Load::Loading;
+        w.sel_source = None;
+        w.episodes = Load::Idle;
+        self.bg(
+            cx,
+            move |b| b.client().episode_sources(rid, t.id).map_err(|e| e.to_string()),
+            move |this, r, cx| match r {
+                Ok(sources) => {
+                    let pick = preferred_source.and_then(|id| sources.iter().find(|s| s.id == id).cloned());
+                    if let Some(w) = &mut this.watch {
+                        w.sources = Load::Ready(sources);
+                    }
+                    if let Some(s) = pick {
+                        this.select_source(s, cx);
+                    }
+                }
+                Err(e) => {
+                    if let Some(w) = &mut this.watch {
+                        w.sources = Load::Failed(e);
+                    }
+                }
+            },
+        );
+    }
+
+    pub fn select_source(&mut self, s: Source, cx: &mut Context<Self>) {
+        let Some(w) = &mut self.watch else { return };
+        let (rid, type_id, type_name) = (w.release_id, w.sel_type.as_ref().map(|t| t.id).unwrap_or(0), w.sel_type.as_ref().map(|t| t.name.clone()).unwrap_or_default());
+        w.sel_source = Some(s.clone());
+        w.episodes = Load::Loading;
+        if self.settings.remember_source {
+            settings::remember_source(
+                &self.backend.storage,
+                rid,
+                RememberedSource { type_id, type_name, source_id: s.id, source_name: s.name.clone() },
+            );
+        }
+        self.bg(
+            cx,
+            move |b| {
+                let mut eps = b.client().episodes(rid, type_id, s.id).map_err(|e| e.to_string())?;
+                eps.sort_by_key(|e| e.position);
+                Ok::<_, String>(eps)
+            },
+            |this, r, _| {
+                if let Some(w) = &mut this.watch {
+                    w.episodes = r.map(Load::Ready).unwrap_or_else(Load::Failed);
+                }
+            },
+        );
+    }
+
+    pub fn render_watch(&mut self, id: i64, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let Some(w) = &self.watch else { return self.loading_box(cx) };
+        let title = if w.release_title.is_empty() { "Серии".to_string() } else { w.release_title.clone() };
+        let mut col = div().flex().flex_col().gap_3().child(self.back_header(&title, cx));
+
+        // 1. озвучка
+        col = col.child(theme::section("Озвучка", &p));
+        match &w.types {
+            Load::Ready(types) => {
+                let sel = w.sel_type.as_ref().map(|t| t.id);
+                let mut chips = div().flex().flex_wrap().gap_2();
+                for (i, t) in types.iter().enumerate() {
+                    let tc = t.clone();
+                    let label = if t.episodes_count > 0 { format!("{} · {}", t.name, t.episodes_count) } else { t.name.clone() };
+                    chips = chips.child(theme::chip(("type", i), label, sel == Some(t.id), &p).on_click(cx.listener(move |this, _, _, cx| this.select_type(tc.clone(), None, cx))));
+                }
+                col = col.child(chips);
+            }
+            Load::Failed(e) => col = col.child(self.error_box(e, cx)),
+            _ => col = col.child(self.loading_box(cx)),
+        }
+        // 2. источник
+        match &w.sources {
+            Load::Ready(sources) => {
+                col = col.child(theme::section("Источник", &p));
+                let sel = w.sel_source.as_ref().map(|s| s.id);
+                let mut chips = div().flex().flex_wrap().gap_2();
+                for (i, s) in sources.iter().enumerate() {
+                    let sc = s.clone();
+                    chips = chips.child(theme::chip(("source", i), format!("{} · {}", s.name, s.episodes_count), sel == Some(s.id), &p).on_click(cx.listener(move |this, _, _, cx| this.select_source(sc.clone(), cx))));
+                }
+                col = col.child(chips);
+            }
+            Load::Failed(e) => col = col.child(self.error_box(e, cx)),
+            Load::Loading => col = col.child(self.loading_box(cx)),
+            Load::Idle => {}
+        }
+        // 3. серии
+        match &w.episodes {
+            Load::Ready(eps) => {
+                col = col.child(theme::section(format!("Серии ({})", eps.len()), &p));
+                let mut list = div().flex().flex_col().gap_1();
+                for (i, e) in eps.iter().enumerate() {
+                    let saved = settings::saved_position(&self.backend.storage, id, w.sel_source.as_ref().map(|s| s.id).unwrap_or(0), e.position as i64);
+                    let mut row = div()
+                        .id(("ep", i))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(p.surface)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(p.surface2))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_player(i, false, cx)))
+                        .child(div().w(px(22.)).text_color(if e.is_watched { p.success } else { p.muted }).child(if e.is_watched { "✓" } else { "○" }))
+                        .child(div().flex_1().child(e.display_name()));
+                    if saved > 5.0 {
+                        row = row.child(theme::muted(format_time(saved), &p));
+                    }
+                    if e.is_filler {
+                        row = row.child(theme::muted("филлер", &p));
+                    }
+                    list = list.child(row);
+                }
+                col = col.child(list);
+            }
+            Load::Failed(e) => col = col.child(self.error_box(e, cx)),
+            Load::Loading => col = col.child(self.loading_box(cx)),
+            Load::Idle => {}
+        }
+        col.into_any_element()
+    }
+
+    // ───────────────────────── Воспроизведение ─────────────────────────
+
+    pub fn open_player(&mut self, index: usize, autoplay: bool, cx: &mut Context<Self>) {
+        let Some(w) = &self.watch else { return };
+        let (Some(source), Load::Ready(eps)) = (&w.sel_source, &w.episodes) else { return };
+        let Some(episode) = eps.get(index).cloned() else { return };
+        let (rid, source_id) = (w.release_id, source.id);
+        let prev = self.player.take();
+        let release = match &self.release {
+            Load::Ready(r) if r.id == rid => Some(r.clone()),
+            _ => None,
+        };
+        self.player = Some(PlayerState {
+            release_id: rid,
+            release_title: w.release_title.clone(),
+            image: w.image.clone(),
+            source_id,
+            source_name: source.name.clone(),
+            episodes: eps.clone(),
+            index,
+            media: Load::Loading,
+            quality: prev.as_ref().map(|p| p.quality.clone()).unwrap_or_else(|| self.settings.preferred_quality.clone()),
+            speed: self.settings.playback_speed,
+            subtitle: None,
+            markers: None,
+            mal_id: None,
+            status: String::new(),
+            download_progress: None,
+            download_cancel: Arc::new(AtomicBool::new(false)),
+            playing: false,
+        });
+        if !matches!(self.stack.last(), Some(Screen::Player)) {
+            self.push(Screen::Player, cx);
+        }
+
+        let (aniskip_on, position) = (self.settings.aniskip, episode.position);
+        let local = download::find(&self.backend.storage, rid, source_id, position);
+        self.bg(
+            cx,
+            move |b| -> Result<(ResolvedMedia, Option<aniskip::SkipMarkers>, Option<i64>), String> {
+                let mal = release.as_ref().and_then(|r| {
+                    aniskip::cached_mal_id(&b.storage, r.id)
+                        .or_else(|| if aniskip_on && local.is_none() { aniskip::lookup_mal_id(&b.http, &b.storage, r) } else { None })
+                });
+                let mut markers = None;
+                let media = if let Some(item) = &local {
+                    // скачанная серия работает без сети: метки берём из кэша
+                    markers = mal.and_then(|m| aniskip::cached_markers_only(&b.storage, m, position));
+                    let mut m = ResolvedMedia { provider: "Загрузка".into(), ..Default::default() };
+                    m.variants.push(sources::StreamVariant { label: "file".into(), url: item.path.clone() });
+                    m
+                } else {
+                    let target = b.client().episode_target(rid, source_id, position).map_err(|e| e.to_string())?;
+                    let url = if target.url.is_empty() { episode.url.clone() } else { target.url };
+                    sources::resolve(&b.http, &url).map_err(|e| e.to_string())?
+                };
+                if markers.is_none() {
+                    markers = media.markers.clone();
+                }
+                if markers.is_none() && aniskip_on {
+                    if let Some(m) = mal {
+                        markers = aniskip::fetch_markers(&b.http, &b.storage, m, position);
+                    }
+                }
+                Ok((media, markers, mal))
+            },
+            move |this, r, cx| {
+                let Some(pl) = &mut this.player else { return };
+                if pl.index != index {
+                    return;
+                }
+                match r {
+                    Ok((media, markers, mal)) => {
+                        pl.markers = markers;
+                        pl.mal_id = mal;
+                        pl.media = Load::Ready(media);
+                        if autoplay {
+                            this.launch_current(cx);
+                        }
+                    }
+                    Err(e) => pl.media = Load::Failed(e),
+                }
+            },
+        );
+    }
+
+    fn current_request_parts(&self) -> Option<(ResolvedMedia, String, String, f64, f32, Vec<String>, Option<aniskip::SkipMarkers>)> {
+        let pl = self.player.as_ref()?;
+        let media = pl.media.ready()?.clone();
+        let variant = media.pick(&pl.quality)?.clone();
+        let ep = pl.episodes.get(pl.index)?;
+        let title = format!("{} — {}", pl.release_title, ep.display_name());
+        let start = if self.settings.save_position {
+            settings::saved_position(&self.backend.storage, pl.release_id, pl.source_id, ep.position as i64)
+        } else {
+            0.0
+        };
+        let subs = pl.subtitle.and_then(|i| media.subtitles.get(i)).map(|s| vec![s.url.clone()]).unwrap_or_default();
+        Some((media, variant.url, title, start, pl.speed, subs, pl.markers.clone()))
+    }
+
+    pub fn launch_current(&mut self, cx: &mut Context<Self>) {
+        let Some((media, url, title, start, speed, subs, markers)) = self.current_request_parts() else { return };
+        self.launch(self.settings.player, media, url, title, start, speed, subs, markers, true, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch(&mut self, player: DefaultPlayer, media: ResolvedMedia, url: String, title: String, start: f64, speed: f32, subs: Vec<String>, markers: Option<aniskip::SkipMarkers>, track: bool, cx: &mut Context<Self>) {
+        let req = PlayRequest { media: &media, url: url.clone(), title, start, speed, subtitle_urls: subs, markers, auto_skip: self.settings.auto_skip };
+        match playback::launch(player, &req, &self.backend.data_dir) {
+            Ok(Launched::Process { mut child, state_file }) => {
+                if let Some(pl) = &mut self.player {
+                    pl.playing = true;
+                    pl.status = "Воспроизведение запущено во внешнем плеере…".into();
+                }
+                cx.notify();
+                let task = cx.background_spawn(async move {
+                    let _ = child.wait();
+                    playback::read_state(&state_file)
+                });
+                cx.spawn(async move |this, cx| {
+                    let state = task.await;
+                    this.update(cx, |this, cx| {
+                        if track {
+                            this.after_playback(state, cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            Ok(Launched::OpenUrl(link)) => {
+                cx.open_url(&link);
+                if let Some(pl) = &mut self.player {
+                    pl.status = "Ссылка открыта во внешнем приложении".into();
+                }
+            }
+            Ok(Launched::CopyLink(link)) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(link));
+                self.toast("Ссылка на видео скопирована", cx);
+            }
+            Err(e) => {
+                if let Some(pl) = &mut self.player {
+                    pl.status = e;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Плеер закрыт: сохраняем позицию, отмечаем серию, переходим к следующей.
+    fn after_playback(&mut self, state: Option<(f64, f64)>, cx: &mut Context<Self>) {
+        let Some(pl) = &mut self.player else { return };
+        pl.playing = false;
+        pl.status = String::new();
+        let Some((pos, dur)) = state else {
+            cx.notify();
+            return;
+        };
+        let ep = pl.episodes.get(pl.index).cloned();
+        let (rid, sid, index, count) = (pl.release_id, pl.source_id, pl.index, pl.episodes.len());
+        let Some(ep) = ep else { return };
+        let finished = dur > 0.0 && pos / dur >= 0.88;
+        if self.settings.save_position {
+            settings::save_position(&self.backend.storage, rid, sid, ep.position as i64, if finished { 0.0 } else { pos });
+        }
+        if finished && self.settings.mark_watched {
+            let position = ep.position;
+            if let Some(Load::Ready(eps)) = self.watch.as_mut().map(|w| &mut w.episodes) {
+                if let Some(e) = eps.iter_mut().find(|e| e.position == position) {
+                    e.is_watched = true;
+                }
+            }
+            self.bg(cx, move |b| {
+                let c = b.client();
+                let _ = c.mark_watched(rid, sid, position);
+                let _ = c.history_add(rid, sid, position);
+            }, |_, _, _| {});
+        }
+        if finished && self.settings.auto_next && index + 1 < count {
+            self.open_player(index + 1, true, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn play_downloaded(&mut self, item: download::DownloadedEpisode, cx: &mut Context<Self>) {
+        let mut media = ResolvedMedia { provider: "Загрузка".into(), ..Default::default() };
+        media.variants.push(sources::StreamVariant { label: "file".into(), url: item.path.clone() });
+        let markers = item.mal_id.and_then(|m| aniskip::cached_markers_only(&self.backend.storage, m, item.position));
+        let start = settings::saved_position(&self.backend.storage, item.release_id, item.source_id, item.position as i64);
+        let player = if self.settings.player == DefaultPlayer::CopyLink { DefaultPlayer::System } else { self.settings.player };
+        let title = format!("{} — {}", item.release_title, item.episode_name);
+        self.launch(player, media, item.path.clone(), title, start, self.settings.playback_speed, vec![], markers, false, cx);
+    }
+
+    fn start_download(&mut self, cx: &mut Context<Self>) {
+        let Some(pl) = &mut self.player else { return };
+        let Load::Ready(media) = &pl.media else { return };
+        let Some(variant) = media.pick(&pl.quality).cloned() else { return };
+        let Some(ep) = pl.episodes.get(pl.index).cloned() else { return };
+        if variant.label == "file" {
+            return;
+        }
+        let media = media.clone();
+        let (rid, title, image, sid, mal) = (pl.release_id, pl.release_title.clone(), pl.image.clone(), pl.source_id, pl.mal_id);
+        let progress = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        pl.download_progress = Some(0.0);
+        pl.download_cancel = cancel.clone();
+        let (p2, c2) = (progress.clone(), cancel.clone());
+
+        self.bg(
+            cx,
+            move |b| {
+                let dir = download::default_dir(&b.data_dir);
+                let req = download::Request { dir: &dir, release_id: rid, release_title: &title, image: &image, source_id: sid, position: ep.position, episode_name: &ep.display_name(), mal_id: mal };
+                download::download(&b.http, &b.storage, &media, &variant, &req, &|f| p2.store(f.to_bits(), Ordering::Relaxed), &c2).map_err(|e| e.to_string())
+            },
+            |this, r, cx| {
+                if let Some(pl) = &mut this.player {
+                    pl.download_progress = None;
+                }
+                match r {
+                    Ok(item) => this.toast(format!("Скачано: {} ({})", item.episode_name, format_size(item.size)), cx),
+                    Err(e) => this.toast(format!("Загрузка не удалась: {e}"), cx),
+                }
+            },
+        );
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let alive = this
+                .update(cx, |this, cx| {
+                    let Some(pl) = &mut this.player else { return false };
+                    if pl.download_progress.is_none() {
+                        return false;
+                    }
+                    pl.download_progress = Some(f64::from_bits(progress.load(Ordering::Relaxed)));
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !alive {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    pub fn render_player(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let Some(pl) = &self.player else { return self.loading_box(cx) };
+        let ep = pl.episodes.get(pl.index).cloned();
+        let ep_name = ep.as_ref().map(|e| e.display_name()).unwrap_or_default();
+        let mut col = div().flex().flex_col().gap_3().child(self.back_header(&pl.release_title, cx));
+        col = col.child(div().text_lg().font_weight(gpui::FontWeight::SEMIBOLD).child(ep_name));
+        col = col.child(theme::muted(format!("Источник: {}", pl.source_name), &p));
+
+        // навигация по сериям
+        let (index, count) = (pl.index, pl.episodes.len());
+        col = col.child(
+            div()
+                .flex()
+                .gap_2()
+                .child(theme::button("prev-ep", "‹ Предыдущая", &p, false).on_click(cx.listener(move |this, _, _, cx| {
+                    if index > 0 {
+                        this.open_player(index - 1, false, cx)
+                    }
+                })))
+                .child(theme::button("next-ep", "Следующая ›", &p, false).on_click(cx.listener(move |this, _, _, cx| {
+                    if index + 1 < count {
+                        this.open_player(index + 1, false, cx)
+                    }
+                }))),
+        );
+
+        match &pl.media {
+            Load::Loading | Load::Idle => return col.child(self.loading_box(cx)).child(theme::muted("Получаем ссылку на видео…", &p)).into_any_element(),
+            Load::Failed(e) => {
+                let e = e.clone();
+                return col
+                    .child(self.error_box(&e, cx))
+                    .child(theme::button("retry", "Повторить", &p, true).on_click(cx.listener(move |this, _, _, cx| {
+                        let i = this.player.as_ref().map(|p| p.index).unwrap_or(0);
+                        this.open_player(i, false, cx)
+                    })))
+                    .into_any_element();
+            }
+            Load::Ready(_) => {}
+        }
+        let Load::Ready(media) = &pl.media else { return col.into_any_element() };
+
+        col = col.child(theme::section(format!("Качество · {}", media.provider), &p));
+        let mut q = div().flex().flex_wrap().gap_2();
+        let picked = media.pick(&pl.quality).map(|v| v.label.clone());
+        for (i, v) in media.variants.iter().enumerate() {
+            let label = v.label.clone();
+            let shown = if label.chars().all(|c| c.is_ascii_digit()) { format!("{label}p") } else { label.clone() };
+            q = q.child(theme::chip(("q", i), shown, picked.as_deref() == Some(v.label.as_str()), &p).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(pl) = &mut this.player {
+                    pl.quality = label.clone();
+                }
+                this.settings.preferred_quality = label.clone();
+                this.save_settings(cx);
+            })));
+        }
+        col = col.child(q);
+
+        col = col.child(theme::section("Скорость", &p));
+        let mut s = div().flex().flex_wrap().gap_2();
+        for (i, v) in [0.5f32, 0.75, 1.0, 1.25, 1.5, 2.0].iter().enumerate() {
+            let v = *v;
+            s = s.child(theme::chip(("speed", i), format!("{v}×"), (pl.speed - v).abs() < 0.01, &p).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(pl) = &mut this.player {
+                    pl.speed = v;
+                }
+                this.settings.playback_speed = v;
+                this.save_settings(cx);
+            })));
+        }
+        col = col.child(s);
+
+        if !media.subtitles.is_empty() {
+            col = col.child(theme::section("Субтитры", &p));
+            let mut subs = div().flex().flex_wrap().gap_2();
+            subs = subs.child(theme::chip("sub-off", "Выкл.", pl.subtitle.is_none(), &p).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(pl) = &mut this.player {
+                    pl.subtitle = None;
+                }
+                cx.notify();
+            })));
+            for (i, t) in media.subtitles.iter().enumerate() {
+                subs = subs.child(theme::chip(("sub", i), t.label.clone(), pl.subtitle == Some(i), &p).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(pl) = &mut this.player {
+                        pl.subtitle = Some(i);
+                    }
+                    cx.notify();
+                })));
+            }
+            col = col.child(subs);
+        }
+
+        if let Some(m) = &pl.markers {
+            let mut lines = Vec::new();
+            for (name, span) in [("Рекап", m.recap), ("Опенинг", m.opening), ("Эндинг", m.ending)] {
+                if let Some((a, b)) = span {
+                    lines.push(format!("{name}: {} – {}", format_time(a), format_time(b)));
+                }
+            }
+            col = col.child(theme::section(if self.settings.auto_skip { "AniSkip · автопропуск включён" } else { "AniSkip" }, &p)).child(theme::muted(lines.join("   "), &p));
+        }
+
+        col = col.child(theme::section("Воспроизведение", &p));
+        let resume = settings::saved_position(&self.backend.storage, pl.release_id, pl.source_id, ep.as_ref().map(|e| e.position as i64).unwrap_or(0));
+        let label = if self.settings.player == DefaultPlayer::CopyLink { "Скопировать ссылку".to_string() } else { format!("▶ {} ({})", crate::views::watched_label(resume), self.settings.player.label()) };
+        col = col.child(theme::button("play", label, &p, true).on_click(cx.listener(|this, _, _, cx| this.launch_current(cx))));
+        if !pl.status.is_empty() {
+            col = col.child(theme::muted(pl.status.clone(), &p));
+        }
+
+        // другие плееры
+        let mut others = div().flex().flex_wrap().gap_2();
+        for (i, other) in DefaultPlayer::ALL.iter().enumerate() {
+            let other = *other;
+            if other == self.settings.player {
+                continue;
+            }
+            others = others.child(theme::chip(("other", i), other.label(), false, &p).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some((media, url, title, start, speed, subs, markers)) = this.current_request_parts() {
+                    this.launch(other, media, url, title, start, speed, subs, markers, other == DefaultPlayer::Mpv || other == DefaultPlayer::Vlc, cx);
+                }
+            })));
+        }
+        col = col.child(theme::muted("Открыть в другом плеере", &p)).child(others);
+
+        // загрузка и отметка
+        let mut tools = div().flex().flex_wrap().gap_2();
+        match pl.download_progress {
+            Some(f) => {
+                tools = tools.child(theme::button("dl-cancel", format!("Загрузка {:.0}% · отмена", f * 100.0), &p, false).on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(pl) = &this.player {
+                        pl.download_cancel.store(true, Ordering::Relaxed);
+                    }
+                    cx.notify();
+                })));
+            }
+            None => {
+                tools = tools.child(theme::button("dl", "⇩ Скачать серию", &p, false).on_click(cx.listener(|this, _, _, cx| this.start_download(cx))));
+            }
+        }
+        if self.is_authorized() {
+            if let Some(e) = ep {
+                let (rid, sid, pos) = (pl.release_id, pl.source_id, e.position);
+                tools = tools.child(theme::button("mark", "✓ Отметить просмотренной", &p, false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.bg(cx, move |b| b.client().mark_watched(rid, sid, pos).map_err(|e| e.to_string()), |this, r, cx| match r {
+                        Ok(()) => this.toast("Серия отмечена просмотренной", cx),
+                        Err(e) => this.toast(e, cx),
+                    });
+                })));
+            }
+        }
+        col.child(tools).into_any_element()
+    }
+
+    // ───────────────────────── Комментарии и видео ─────────────────────────
+
+    pub fn render_comments(&mut self, _id: i64, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap_3().child(self.back_header("Комментарии", cx));
+        match &self.comments {
+            Load::Ready(page) => {
+                if page.items.is_empty() {
+                    col = col.child(theme::muted("Комментариев пока нет", &p));
+                }
+                for c in &page.items {
+                    let who = c.profile.as_ref().map(|p| p.login.clone()).unwrap_or_else(|| "—".into());
+                    let mut meta = vec![who];
+                    if c.reply_count > 0 {
+                        meta.push(format!("ответов: {}", c.reply_count));
+                    }
+                    meta.push(format!("рейтинг {}", c.vote));
+                    col = col.child(theme::card(&p).flex().flex_col().gap_1().child(theme::muted(meta.join(" · "), &p)).child(div().text_sm().child(if c.is_deleted { "[удалён]".to_string() } else { c.message.clone() })));
+                }
+            }
+            Load::Failed(e) => col = col.child(self.error_box(e, cx)),
+            _ => col = col.child(self.loading_box(cx)),
+        }
+        col.into_any_element()
+    }
+
+    pub fn render_videos(&mut self, _id: i64, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap_3().child(self.back_header("Видео", cx));
+        match &self.videos {
+            Load::Ready(blocks) => {
+                let blocks = blocks.clone();
+                if blocks.is_empty() {
+                    col = col.child(theme::muted("Видео нет", &p));
+                }
+                for (bi, block) in blocks.iter().enumerate() {
+                    if let Some(cat) = &block.category {
+                        col = col.child(theme::section(cat.name.clone(), &p));
+                    }
+                    for (vi, v) in block.videos.iter().enumerate() {
+                        let thumb = self.poster(&v.image, 128.0, 72.0, cx);
+                        let (url, copy) = (v.url.clone(), v.url.clone());
+                        col = col.child(
+                            div()
+                                .id(("video", bi * 1000 + vi))
+                                .flex()
+                                .gap_3()
+                                .items_center()
+                                .p_2()
+                                .rounded_lg()
+                                .bg(p.surface)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                                .child(thumb)
+                                .child(div().flex_1().flex().flex_col().child(div().child(v.title.clone())).child(theme::muted(v.hosting.as_ref().map(|h| h.name.clone()).unwrap_or_default(), &p)))
+                                .child(theme::chip(("vcopy", bi * 1000 + vi), "Копировать", false, &p).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                    this.toast("Ссылка скопирована", cx);
+                                }))),
+                        );
+                    }
+                }
+            }
+            Load::Failed(e) => col = col.child(self.error_box(e, cx)),
+            _ => col = col.child(self.loading_box(cx)),
+        }
+        col.into_any_element()
+    }
+}
