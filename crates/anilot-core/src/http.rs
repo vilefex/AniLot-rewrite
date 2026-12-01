@@ -1,0 +1,158 @@
+//! Тонкая обёртка над `ureq`: общий агент, повторы, загрузка потоком.
+
+use crate::{Error, Result};
+use std::io::Read;
+use std::time::Duration;
+
+pub const ANIXART_USER_AGENT: &str =
+    "AnixartApp/10.0-26090418 (Android 14; SDK 34; x86_64; OnePlus NE2210; ru)";
+pub const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+
+#[derive(Clone)]
+pub struct Http {
+    agent: ureq::Agent,
+}
+
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    pub fn json<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
+        Ok(serde_json::from_slice(&self.body)?)
+    }
+
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+}
+
+pub type Headers<'a> = &'a [(&'a str, &'a str)];
+
+impl Default for Http {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Http {
+    pub fn new() -> Self {
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(30)))
+            .user_agent(BROWSER_USER_AGENT)
+            .build();
+        Self { agent: config.into() }
+    }
+
+    fn read_all(mut resp: ureq::http::Response<ureq::Body>) -> Result<Response> {
+        let status = resp.status().as_u16();
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(64 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|e| Error::Network(e.to_string()))?;
+        Ok(Response { status, body })
+    }
+
+    pub fn get(&self, url: &str, headers: Headers) -> Result<Response> {
+        let mut req = self.agent.get(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        Self::read_all(req.call()?)
+    }
+
+    /// GET с повторами при сетевых сбоях и ответах 5xx/429.
+    pub fn get_retry(&self, url: &str, headers: Headers, attempts: u32) -> Result<Response> {
+        let mut last: Option<Error> = None;
+        for attempt in 0..attempts.max(1) {
+            match self.get(url, headers) {
+                Ok(resp) if resp.status < 500 && resp.status != 429 => return Ok(resp),
+                Ok(resp) => last = Some(Error::Status(resp.status)),
+                Err(e) => last = Some(e),
+            }
+            std::thread::sleep(Duration::from_millis(300 * (attempt as u64 + 1)));
+        }
+        Err(last.unwrap_or_else(|| Error::msg("запрос не выполнен")))
+    }
+
+    pub fn post_form(&self, url: &str, form: &[(&str, &str)], headers: Headers) -> Result<Response> {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(form.iter().copied())
+            .finish();
+        self.send_body("POST", url, "application/x-www-form-urlencoded", body, headers)
+    }
+
+    pub fn post_json(&self, url: &str, json: &serde_json::Value, headers: Headers) -> Result<Response> {
+        self.send_body("POST", url, "application/json", json.to_string(), headers)
+    }
+
+    pub fn send_json(
+        &self,
+        method: &str,
+        url: &str,
+        json: &serde_json::Value,
+        headers: Headers,
+    ) -> Result<Response> {
+        self.send_body(method, url, "application/json", json.to_string(), headers)
+    }
+
+    fn send_body(
+        &self,
+        method: &str,
+        url: &str,
+        content_type: &str,
+        body: String,
+        headers: Headers,
+    ) -> Result<Response> {
+        let mut req = match method {
+            "PATCH" => self.agent.patch(url),
+            "PUT" => self.agent.put(url),
+            _ => self.agent.post(url),
+        };
+        req = req.header("Content-Type", content_type);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        Self::read_all(req.send(body)?)
+    }
+
+    /// Потоковое чтение (для больших файлов). Возвращает статус, длину и читатель.
+    pub fn open_stream(
+        &self,
+        url: &str,
+        headers: Headers,
+    ) -> Result<(u16, Option<u64>, Box<dyn Read + Send + 'static>)> {
+        let mut req = self.agent.get(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let resp = req.call()?;
+        let status = resp.status().as_u16();
+        let len = resp.body().content_length();
+        Ok((status, len, Box::new(resp.into_body().into_reader())))
+    }
+}
+
+/// Абсолютная ссылка из относительной (`//host/x`, `/x`, `x`).
+pub fn absolutize(base: &str, link: &str) -> String {
+    let link = link.trim().replace("\\/", "/");
+    if link.starts_with("http://") || link.starts_with("https://") {
+        return link;
+    }
+    if let Some(rest) = link.strip_prefix("//") {
+        return format!("https://{rest}");
+    }
+    match url::Url::parse(base).and_then(|b| b.join(&link)) {
+        Ok(u) => u.to_string(),
+        Err(_) => link,
+    }
+}

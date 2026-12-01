@@ -1,0 +1,14 @@
+/target
+/platform/mobile/target
+/platform/android/.gradle
+/platform/android/build
+/platform/android/app/build
+/platform/android/app/src/main/jniLibs
+/platform/android/local.properties
+/platform/ios/lib
+/platform/ios/build
+/platform/ios/Payload
+/platform/ios/*.xcodeproj
+/platform/ios/*.ipa
+*.part
+.DS_Store
