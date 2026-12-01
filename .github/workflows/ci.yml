@@ -1,0 +1,115 @@
+name: AniLot CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Репозиторий, где проверяется обновление (owner/name). По умолчанию — текущий.
+  ANILOT_UPDATE_REPO: ${{ github.repository }}
+
+jobs:
+  core:
+    name: core · тесты (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p anilot-core
+
+  desktop:
+    name: ${{ matrix.name }}
+    needs: core
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest, bin: anilot.exe, artifact: anilot-windows-x86_64 }
+          - { name: Linux,   os: ubuntu-22.04,   bin: anilot,     artifact: anilot-linux-x86_64 }
+          - { name: macOS,   os: macos-14,       bin: anilot,     artifact: anilot-macos-arm64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Зависимости GPUI (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
+            libx11-xcb-dev libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev pkg-config clang cmake
+      - name: Сборка
+        run: cargo build --release -p anilot-app
+      - name: Упаковка
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/release/${{ matrix.bin }}" dist/
+          cp README.md LICENSE dist/
+          if [ "${{ runner.os }}" = "Windows" ]; then 7z a "${{ matrix.artifact }}.zip" ./dist/* ; else tar -C dist -czf "${{ matrix.artifact }}.tar.gz" . ; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.*
+
+  android:
+    name: Android (APK, экспериментально)
+    needs: core
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-linux-android }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: platform/mobile }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "ndk;26.1.10909125" "platforms;android-34" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: cargo install cargo-ndk --locked
+      - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125" bash scripts/build-android.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anilot-android-debug
+          path: platform/android/app/build/outputs/apk/debug/app-debug.apk
+
+  ios:
+    name: iOS (неподписанный IPA, экспериментально)
+    needs: core
+    runs-on: macos-14
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-apple-ios }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: platform/mobile }
+      - run: brew install xcodegen
+      - run: bash scripts/build-ios.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anilot-ios-unsigned
+          path: platform/ios/AniLot.ipa
+
+  release:
+    name: Публикация релиза
+    needs: [desktop, android, ios]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.desktop.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
