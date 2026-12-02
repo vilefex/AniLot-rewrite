@@ -1,3 +1,5 @@
+[English](README.md) | [Русский](README.ru.md)
+
 <p align="center">
   <img src="repo/app_icon.png" width="112" alt="AniLot logo">
 </p>
@@ -5,7 +7,7 @@
 <h1 align="center">AniLot</h1>
 
 <p align="center">
-  <strong>Кроссплатформенный неофициальный клиент Anixart на Rust и GPUI</strong>
+  <strong>Unofficial cross-platform Anixart client built with Rust and GPUI</strong>
 </p>
 
 <p align="center">
@@ -20,494 +22,482 @@
 </p>
 
 <p align="center">
-  <a href="#возможности">Возможности</a> ·
-  <a href="#поддерживаемые-платформы">Платформы</a> ·
-  <a href="#сборка">Сборка</a> ·
-  <a href="#архитектура">Архитектура</a> ·
-  <a href="#известные-ограничения">Ограничения</a>
+  <a href="#features">Features</a> ·
+  <a href="#supported-platforms">Platforms</a> ·
+  <a href="#building">Building</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#known-limitations">Limitations</a>
 </p>
 
-AniLot объединяет каталог Anixart, личные списки, поиск, расписание, выбор озвучек и видеоисточников, загрузки серий и интеграцию с Shikimori. Проект написан на **Rust** с графическим интерфейсом на **[GPUI](https://gpui.rs)**. Общая логика вынесена в отдельное ядро, а платформенные слои обеспечивают запуск на настольных и мобильных устройствах.
+AniLot brings together the Anixart catalog, personal lists, search, release schedules, voice-over and video-source selection, episode downloads, and Shikimori integration. The project is written in **Rust**, with a graphical interface powered by **[GPUI](https://gpui.rs)**. Shared application logic is separated into its own core crate, while platform-specific layers provide desktop and mobile support.
 
-> **Статус проекта:** проект находится в активной разработке. Windows, Linux, macOS, Android и iOS предусмотрены в структуре проекта и конфигурациях сборки. Настольные и мобильные платформы имеют отдельные инструкции по сборке.
+> **Project status:** AniLot is under active development. Windows, Linux, macOS, Android, and iOS are represented in the project structure and build configurations. Desktop and mobile platforms have separate build instructions.
 
-AniLot — неофициальный сторонний клиент. Проект не является продуктом Anixart или Shikimori и не связан с командами этих сервисов.
+AniLot is an unofficial third-party client. It is not an official Anixart or Shikimori application and is not affiliated with the teams behind those services.
 
-## Содержание
+## Contents
 
-- [Возможности](#возможности)
-  - [Каталог и поиск](#каталог-и-поиск)
-  - [Аккаунт и списки](#аккаунт-и-списки)
-  - [Видеоисточники и субтитры](#видеоисточники-и-субтитры)
-  - [Внешние плееры](#внешние-плееры)
+- [Features](#features)
+  - [Catalog and search](#catalog-and-search)
+  - [Account and lists](#account-and-lists)
+  - [Video sources and subtitles](#video-sources-and-subtitles)
+  - [External players](#external-players)
   - [AniSkip](#aniskip)
-  - [Синхронизация с Shikimori](#синхронизация-с-shikimori)
-  - [Загрузки](#загрузки)
-  - [Изображения и сеть](#изображения-и-сеть)
-  - [Интерфейс и настройки](#интерфейс-и-настройки)
-- [Поддерживаемые платформы](#поддерживаемые-платформы)
-- [Сборка](#сборка)
-- [Настройка Shikimori](#настройка-shikimori)
-- [Настройки окружения и данные](#настройки-окружения-и-данные)
-- [Архитектура](#архитектура)
-- [Проверки и CI](#проверки-и-ci)
-- [Известные ограничения](#известные-ограничения)
-- [Безопасность и конфиденциальность](#безопасность-и-конфиденциальность)
-- [Лицензия и сторонние компоненты](#лицензия-и-сторонние-компоненты)
+  - [Shikimori synchronization](#shikimori-synchronization)
+  - [Downloads](#downloads)
+  - [Images and networking](#images-and-networking)
+  - [Interface and settings](#interface-and-settings)
+- [Supported platforms](#supported-platforms)
+- [Building](#building)
+- [Setting up Shikimori](#setting-up-shikimori)
+- [Environment variables and data](#environment-variables-and-data)
+- [Architecture](#architecture)
+- [Testing and CI](#testing-and-ci)
+- [Known limitations](#known-limitations)
+- [Security and privacy](#security-and-privacy)
+- [License and third-party components](#license-and-third-party-components)
 
 ---
 
-## Возможности
+## Features
 
-### Каталог и поиск
+### Catalog and search
 
-- Главная лента с тематическими блоками и баннерами «Интересное».
-- Рекомендации Anixart, в том числе персональные для авторизованного пользователя.
-- Разделы каталога: онгоинги, анонсы, вышедшее, популярное, фильмы и OVA.
-- Расписание выхода серий.
-- Случайный релиз.
-- Поиск по каталогу с постраничной загрузкой.
-- Локальная история поисковых запросов.
-- Карточка релиза с описанием, постером, жанрами, годом, студией, рейтингом и доступными сериями.
-- Скриншоты релиза с просмотром во встроенной галерее изображений.
-- Комментарии, оценки, избранное и связанные видеоматериалы, если соответствующие данные доступны через API.
+- Home feed with themed sections and "Interesting" banners.
+- Anixart recommendations, including personalized recommendations for signed-in users.
+- Catalog sections: ongoing, announced, finished, popular, movies, and OVA.
+- Episode release schedule.
+- Random release discovery.
+- Paginated catalog search.
+- Local search history.
+- Release pages with descriptions, posters, genres, release year, studio, rating, and available episodes.
+- Release screenshots displayed in a built-in image gallery.
+- Comments, ratings, favorites, and related videos when the corresponding data is available through the API.
 
-### Аккаунт и списки
+### Account and lists
 
-AniLot использует авторизацию Anixart. После входа доступны личные данные и операции со списками:
+AniLot uses Anixart authentication. After signing in, personal account information and list operations become available:
 
-| Список | Назначение |
+| List | Purpose |
 | --- | --- |
-| Смотрю | Тайтлы, которые пользователь смотрит |
-| В планах | Запланированные к просмотру тайтлы |
-| Просмотрено | Завершённые тайтлы |
-| Отложено | Временно отложенные тайтлы |
-| Брошено | Тайтлы, просмотр которых прекращён |
+| Watching | Titles the user is currently watching |
+| Planned | Titles the user intends to watch |
+| Completed | Finished titles |
+| On hold | Titles temporarily put on hold |
+| Dropped | Titles the user has stopped watching |
 
-Также доступны избранное и история просмотров. Для релизов можно менять статус списка, добавлять и удалять их из избранного, выставлять оценку и отмечать серии просмотренными.
+Favorites and watch history are also available. For releases, users can change list status, add or remove favorites, submit a rating, and mark episodes as watched.
 
-Приложение умеет повторно проверять сохранённую сессию. На экране входа можно выбрать один из сохранённых аккаунтов, не вводя логин заново.
+The application can revalidate a saved session. On the sign-in screen, a previously saved account can be selected without entering its login again.
 
-### Видеоисточники и субтитры
+### Video sources and subtitles
 
-Для серии AniLot получает страницу источника и пытается извлечь прямые ссылки на медиапотоки. В коде предусмотрены обработчики:
+For an episode, AniLot opens the source page and attempts to extract direct media-stream URLs. The code includes handlers for:
 
-- **Kodik** — разбор страницы и получение прямых потоков;
-- **Libria / AniLiberty** — извлечение медиассылок;
-- **Sibnet** — извлечение ссылки на видео;
-- **Универсальный разбор** — поиск потоков на страницах других плееров и источников;
-- **MP4 / WebM и HLS** — распознавание прямых медиассылок и вариантов качества.
+- **Kodik** — page parsing and direct stream extraction;
+- **Libria / AniLiberty** — media URL extraction;
+- **Sibnet** — video URL extraction;
+- **Generic page parsing** — searching for streams on pages provided by other players and sources;
+- **MP4 / WebM and HLS** — recognizing direct media URLs and available quality variants.
 
-Если источник предоставляет несколько потоков, приложение показывает доступные варианты. Можно выбрать предпочитаемое качество: 1080p, 720p, 480p, 360p или автоматический выбор. Для некоторых потоков необходимы дополнительные HTTP-заголовки, например Referer.
+When a source provides multiple streams, the application displays the available variants. Users can choose a preferred quality: 1080p, 720p, 480p, 360p, or automatic selection. Some streams require additional HTTP headers, such as Referer.
 
-Поддерживается поиск внешних дорожек субтитров в HTML-страницах и конфигурациях плееров. Ядро умеет разбирать:
+AniLot can discover external subtitle tracks in HTML pages and player configurations. The core supports parsing:
 
 - WebVTT (<code>.vtt</code>);
 - SubRip (<code>.srt</code>);
 - ASS / SSA (<code>.ass</code>, <code>.ssa</code>);
-- дорожки, объявленные через HTML <code>&lt;track&gt;</code>, PlayerJS и JSON-конфигурации.
+- tracks declared through HTML <code>&lt;track&gt;</code> elements, PlayerJS, and JSON configurations.
 
-Наличие конкретного потока, качества или субтитров зависит от выбранного источника и его текущего состояния.
+The availability of a particular stream, quality level, or subtitle track depends on the selected source and its current state.
 
-### Внешние плееры
+### External players
 
-GPUI в этой реализации отвечает за интерфейс, но не содержит собственного видеодекодера. Поэтому воспроизведение выполняется во внешнем приложении.
+In this implementation, GPUI provides the interface but does not include its own video decoder. Video playback is therefore handled by an external application.
 
-| Платформа | Поддерживаемые варианты |
+| Platform | Supported options |
 | --- | --- |
-| Windows / Linux / macOS | mpv, VLC, системное приложение |
-| Android | mpv-android, VLC, системное приложение |
-| iOS | VLC, Outplayer, nPlayer, системное приложение |
-| Все платформы | Возможность скопировать ссылку на поток |
+| Windows / Linux / macOS | mpv, VLC, system application |
+| Android | mpv-android, VLC, system application |
+| iOS | VLC, Outplayer, nPlayer, system application |
+| All platforms | Copy the stream URL |
 
-**mpv на настольных системах** имеет дополнительную интеграцию через встроенный Lua-скрипт AniLot:
+**On desktop platforms, mpv** has additional integration through AniLot's bundled Lua script:
 
-- передача субтитров и необходимых заголовков;
-- передача меток AniSkip;
-- автоматический пропуск отмеченных интервалов;
-- сохранение позиции и длительности просмотра в файл состояния;
-- возврат позиции в AniLot после завершения воспроизведения.
+- passes subtitles and required request headers;
+- passes AniSkip markers;
+- automatically skips marked intervals;
+- saves the playback position and duration to a state file;
+- returns the playback position to AniLot after playback ends.
 
-На Android приложение передаёт mpv-android ссылку, заголовок, позицию начала и доступные субтитры. Возможности управления прогрессом отличаются от настольной интеграции.
+On Android, the application passes the URL, title, starting position, and available subtitles to mpv-android. Playback-progress integration differs from the desktop implementation.
 
-> Встроенного плеера и Picture-in-Picture в текущей реализации нет. Автопропуск AniSkip и возврат позиции просмотра реализованы для сценария с mpv на ПК; их нельзя считать универсальными функциями всех внешних плееров.
+> The current implementation does not include a built-in player or Picture-in-Picture. AniSkip auto-skip and playback-position reporting are implemented for the desktop mpv workflow; they should not be considered universal features of every external player.
 
 ### AniSkip
 
-AniSkip ищет интервалы опенинга, эндинга и рекапа для текущего аниме.
+AniSkip looks up opening, ending, and recap intervals for the current anime.
 
-Поскольку Anixart и AniSkip используют разные идентификаторы, приложение сначала сопоставляет релиз с записью Shikimori, получает MAL ID, а затем обращается к API AniSkip.
+Since Anixart and AniSkip use different identifiers, the application first matches the release to a Shikimori entry, obtains its MAL ID, and then queries the AniSkip API.
 
-Для сопоставления учитываются названия, год и количество серий. Неоднозначное совпадение не должно выбираться случайным образом.
+Title, release year, and episode count are considered during matching. Ambiguous matches are not selected arbitrarily.
 
-Полученные метки кэшируются локально. Если метки уже сохранены, они могут быть использованы без повторного сетевого запроса. На ПК интервалы передаются в mpv для автоматического пропуска.
+Retrieved markers are cached locally. Previously cached markers can be reused without another network request. On desktop, the intervals are passed to mpv for automatic skipping.
 
-### Синхронизация с Shikimori
+### Shikimori synchronization
 
-Реализована синхронизация в обе стороны:
+Synchronization is implemented in both directions:
 
-- **Shikimori → Anixart:** импорт статусов и, при включённой настройке, прогресса просмотра;
-- **Anixart → Shikimori:** экспорт статусов и прогресса с использованием OAuth2.
+- **Shikimori → Anixart:** import list statuses and, when enabled in settings, watch progress;
+- **Anixart → Shikimori:** export list statuses and watch progress using OAuth2.
 
-Для импорта публичного списка достаточно указать ник Shikimori — авторизация в Shikimori для этого шага не требуется. При этом для запуска самой синхронизации нужно войти в аккаунт Anixart.
+To import a public list, it is enough to enter a Shikimori nickname; Shikimori authentication is not required for this step. However, an Anixart account must be signed in before synchronization can run.
 
-Для экспорта необходимо создать OAuth-приложение Shikimori, указать Client ID и Client Secret и пройти авторизацию. Во время операции отображаются этап и процент выполнения; синхронизацию можно остановить. По завершении формируется отчёт.
+To export a list, create a Shikimori OAuth application, provide its Client ID and Client Secret, and authorize the application. The interface displays the current step and progress percentage. The operation can be stopped, and a report is generated when it finishes.
 
-Сопоставление релизов использует MAL ID и сравнение названий, года и количества серий. Это снижает вероятность переноса данных в неправильную запись, но не гарантирует совпадение для каждого тайтла.
+Release matching uses MAL IDs and compares titles, release years, and episode counts. This reduces the risk of writing data to the wrong entry, but it cannot guarantee a match for every title.
 
-### Загрузки
+### Downloads
 
-Загрузку можно добавить в очередь из списка серий или с экрана воспроизведения.
+Episodes can be added to the download queue from the episode list or the playback screen.
 
-- Фоновые задачи не блокируют интерфейс.
-- Одновременно выполняются не более двух загрузок; остальные ждут своей очереди.
-- Отображаются состояние, процент выполнения и прогресс.
-- Активную задачу можно отменить.
-- Неудачную загрузку можно повторить.
-- Готовые файлы сгруппированы по названию аниме.
-- Загруженную серию можно открыть во внешнем плеере.
+- Background jobs do not block the interface.
+- Up to two downloads run at the same time; the remaining jobs wait in the queue.
+- The status and progress percentage are displayed.
+- Active downloads can be cancelled.
+- Failed downloads can be retried.
+- Completed files are grouped by anime title.
+- A downloaded episode can be opened in an external player.
 
-Поддерживаются прямые видеофайлы и HLS без шифрования. HLS сохраняется в формате MPEG-TS (<code>.ts</code>). Загрузка зашифрованных HLS-потоков не реализована.
+Direct video files and unencrypted HLS streams are supported. HLS downloads are saved in MPEG-TS format (<code>.ts</code>). Downloading encrypted HLS streams is not implemented.
 
-### Изображения и сеть
+### Images and networking
 
-Загрузка постеров и кадров вынесена в отдельную подсистему, чтобы медленный CDN изображений не блокировал запросы к API и авторизацию.
+Poster and screenshot loading is handled by a separate subsystem so that a slow image CDN does not block API requests or sign-in.
 
-В цепочке загрузки предусмотрены:
+The image-loading fallback chain includes:
 
-1. Преобразование HTTP-ссылок и protocol-relative ссылок в HTTPS.
-2. Повторные попытки с альтернативным профилем запроса.
-3. Резервный прокси для изображений, если CDN недоступен.
-4. Проверка содержимого ответа, чтобы HTML-страницы ошибок не попадали в кэш.
-5. Уменьшение больших постеров перед сохранением миниатюр.
+1. Upgrading HTTP and protocol-relative URLs to HTTPS.
+2. Retrying requests with an alternative request profile.
+3. Using an image proxy as a fallback when the CDN is unavailable.
+4. Validating response contents so that HTML error pages are not stored in the image cache.
+5. Downscaling large posters before storing thumbnails.
 
-Миниатюры ограничиваются размером до 560 пикселей по большей стороне. Изображения кэшируются локально, а в настройках можно включить альтернативное подключение, прокси-fallback и очистку кэша.
+Thumbnails are limited to 560 pixels on their longest side. Images are cached locally. Settings include an alternative connection option, proxy fallback, and cache cleanup.
 
-Для API предусмотрен переход между доступными зеркалами Anixart. Рабочий адрес запоминается, а недоступное зеркало не должно надолго блокировать запросы к следующему.
+The API client can switch between available Anixart mirrors. A working address is remembered, and an unavailable mirror should not keep requests waiting for too long before trying another one.
 
-### Интерфейс и настройки
+### Interface and settings
 
-В приложении есть шесть основных вкладок:
+The application has six main tabs:
 
-- Главная;
-- Расписание;
-- Поиск;
-- Закладки;
-- Загрузки;
-- Настройки.
+- Home;
+- Schedule;
+- Search;
+- Bookmarks;
+- Downloads;
+- Settings.
 
-Доступны тёмная и светлая темы, настройка акцентного цвета, выбор внешнего плеера и качества видео, скорость воспроизведения, параметры AniSkip, запоминание источника и позиции, настройки сети, кэша и Shikimori.
+Available options include dark and light themes, a customizable accent color, external player selection, preferred video quality, playback speed, AniSkip settings, source and playback-position memory, network settings, cache management, and Shikimori configuration.
 
-Основной визуальный стиль — тёмная тема с оранжевым акцентом. Цвет акцента можно изменить в настройках.
+The default visual style uses a dark theme with an orange accent. The accent color can be changed in settings.
 
 ---
 
-## Поддерживаемые платформы
+## Supported platforms
 
-| Платформа | Архитектура CI | Состояние в репозитории | Примечания |
+| Platform | CI architecture | Repository status | Notes |
 | --- | --- | --- | --- |
-| Windows | x86_64 | Настольная сборка в CI | MSVC toolchain |
-| Linux | x86_64 | Настольная сборка в CI | Зависимости GPUI и системные библиотеки |
-| macOS | Intel / x86_64 | Настольная сборка в CI | Используется runner <code>macos-26-intel</code> |
-| Android | ARM64 / <code>arm64-v8a</code> | Поддерживается сборка APK | minSdk 26 |
-| iOS | ARM64 | Поддерживается сборка IPA | Неподписанный IPA, deployment target iOS 13.0 |
+| Windows | x86_64 | Desktop build in CI | MSVC toolchain |
+| Linux | x86_64 | Desktop build in CI | GPUI dependencies and system libraries |
+| macOS | Intel / x86_64 | Desktop build in CI | Uses the <code>macos-26-intel</code> runner |
+| Android | ARM64 / <code>arm64-v8a</code> | APK build supported | minSdk 26 |
+| iOS | ARM64 | IPA build supported | Unsigned IPA, iOS 13.0 deployment target |
 
-Статус «сборка в CI» означает, что платформа включена в конфигурацию GitHub Actions. Он сам по себе не является гарантией тестирования на физических устройствах или стабильной работы всех функций.
+A platform being included in CI means that it is present in the GitHub Actions configuration. It does not, by itself, guarantee testing on physical devices or stable operation of every feature.
 
 ---
 
-## Сборка
+## Building
 
-### Требования
+### Requirements
 
-- Rust stable и Cargo;
+- Rust stable and Cargo;
 - Git;
-- инструменты сборки, необходимые выбранной платформе.
+- build tools required by the target platform.
 
-Корневой Cargo workspace содержит <code>anilot-core</code> и <code>anilot-app</code>. Мобильная обвязка в <code>platform/mobile</code> намеренно является отдельным workspace.
+The root Cargo workspace contains <code>anilot-core</code> and <code>anilot-app</code>. The mobile wrapper in <code>platform/mobile</code> is intentionally maintained as a separate workspace.
 
-### Клонирование
+### Clone the repository
 
     git clone https://github.com/vilefex/AniLot-rewrite.git
     cd AniLot-rewrite
 
 ### Linux
 
-На Ubuntu/Debian установите системные зависимости GPUI:
+On Ubuntu/Debian, install the GPUI system dependencies:
 
     sudo apt update
-    sudo apt install -y \
-      libxkbcommon-dev \
-      libxkbcommon-x11-dev \
-      libwayland-dev \
-      libxcb1-dev \
-      libx11-xcb-dev \
-      libvulkan-dev \
-      libfontconfig-dev \
-      libasound2-dev \
-      libssl-dev \
-      pkg-config \
-      clang \
-      cmake
+    sudo apt install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev pkg-config clang cmake
 
-Сборка и запуск:
+Build and run the application:
 
     cargo build --release -p anilot-app
     cargo run --release -p anilot-app
 
 ### Windows
 
-Установите:
+Install:
 
 - Rust stable;
-- Visual Studio Build Tools с компонентами C++ / MSVC;
+- Visual Studio Build Tools with the C++ / MSVC components;
 - Windows SDK.
 
-Затем в корне репозитория выполните:
+Then run the following command from the repository root:
 
     cargo build --release -p anilot-app
 
-Исполняемый файл появится в <code>target/release/anilot.exe</code>.
+The executable will be created at <code>target/release/anilot.exe</code>.
 
 ### macOS
 
-Установите Xcode Command Line Tools:
+Install the Xcode Command Line Tools:
 
     xcode-select --install
 
-Затем соберите приложение:
+Then build the application:
 
     cargo build --release -p anilot-app
 
-Текущая конфигурация CI собирает вариант для Intel (x86_64). Наличие отдельного CI-артефакта для Apple Silicon в репозитории пока не заявлено.
+The current CI configuration builds the Intel (x86_64) version. A separate Apple Silicon CI artifact is not currently declared in the repository.
 
-### Тесты ядра
+### Core tests
 
-Запустить автоматические тесты основной логики можно из корня проекта:
+Run the automated tests for the core logic from the repository root:
 
     cargo test -p anilot-core
 
-В репозитории также есть отдельные сетевые проверки, помеченные как ignored. Они обращаются к реальным сервисам и запускаются отдельно:
+The repository also contains separate network tests marked as ignored. They make requests to real services and must be run explicitly:
 
     cargo test -p anilot-core --test live -- --ignored --nocapture
 
-Их результат зависит от доступности внешних сервисов и ограничений анонимного доступа Anixart.
+Their results depend on the availability of external services and Anixart's anonymous-access restrictions.
 
 ### Android
 
-Требуются Android SDK, Android NDK, JDK 17, Gradle 8.9 и <code>cargo-ndk</code>. CI использует Android NDK 26.1.10909125, Android Platform 34 и ABI <code>arm64-v8a</code>.
+Android SDK, Android NDK, JDK 17, Gradle 8.9, and <code>cargo-ndk</code> are required. CI uses Android NDK 26.1.10909125, Android Platform 34, and the <code>arm64-v8a</code> ABI.
 
-Установите Rust target и cargo-ndk:
+Install the Rust target and cargo-ndk:
 
     rustup target add aarch64-linux-android
     cargo install cargo-ndk --locked
 
-Укажите путь к NDK (пример для конфигурации CI) и запустите скрипт:
+Set the NDK path (using the CI configuration as an example) and run the build script:
 
     export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
     bash scripts/build-android.sh
 
-Скрипт собирает Rust-библиотеку через <code>cargo-ndk</code>, помещает её в Android-проект и запускает Gradle. Результат:
+The script builds the Rust library with <code>cargo-ndk</code>, places it in the Android project, and runs Gradle. The resulting APK is located at:
 
     platform/android/app/build/outputs/apk/debug/app-debug.apk
 
-В текущей конфигурации это debug APK, а не подписанный production-релиз.
+The current configuration produces a debug APK, not a signed production release.
 
 ### iOS
 
-Для сборки необходимы macOS, Xcode 15 или новее и XcodeGen:
+Building requires macOS, Xcode 15 or later, and XcodeGen:
 
     rustup target add aarch64-apple-ios
     brew install xcodegen
     bash scripts/build-ios.sh
 
-Скрипт компилирует мобильную Rust-библиотеку, генерирует Xcode-проект и собирает приложение без code signing. Результат:
+The script compiles the mobile Rust library, generates the Xcode project, and builds the application without code signing. The resulting file is:
 
     platform/ios/AniLot.ipa
 
-IPA **не подписан**. Для обычной установки на устройство потребуется собственная процедура подписи и provisioning. В проекте задан минимальный deployment target iOS 13.0.
+The IPA is **unsigned**. Installing it normally on a device requires your own signing and provisioning setup. The project specifies iOS 13.0 as its minimum deployment target.
 
 ---
 
-## Настройка Shikimori
+## Setting up Shikimori
 
-Для экспорта списка из Anixart в Shikimori нужно зарегистрировать OAuth-приложение:
+To export a list from Anixart to Shikimori, register an OAuth application:
 
-1. Откройте [страницу OAuth-приложений Shikimori](https://shikimori.one/oauth/applications).
-2. Создайте приложение.
-3. Укажите Redirect URI в зависимости от платформы:
+1. Open the [Shikimori OAuth applications page](https://shikimori.one/oauth/applications).
+2. Create an application.
+3. Set the Redirect URI for your platform:
    - Windows / Linux / macOS: <code>http://127.0.0.1:53682/callback</code>;
    - Android / iOS: <code>anilot://shikimori</code>.
-4. Скопируйте Client ID и Client Secret в **Настройки → Shikimori**.
-5. Нажмите «Войти через Shikimori» и завершите OAuth-авторизацию.
+4. Copy the Client ID and Client Secret into **Settings → Shikimori**.
+5. Click "Sign in with Shikimori" and complete OAuth authorization.
 
-На мобильных устройствах можно применить полученный код вручную, если автоматический возврат в приложение не сработал.
+On mobile devices, the authorization code can be entered manually if the automatic redirect back to the application does not work.
 
-**Импорт публичного списка:** укажите ник Shikimori и выполните импорт. OAuth-авторизация Shikimori для чтения публичного списка не нужна, но вход в Anixart обязателен.
+**Importing a public list:** enter a Shikimori nickname and start the import. Shikimori OAuth authorization is not required to read a public list, but you must be signed in to Anixart.
 
-**Экспорт:** требует подключённого аккаунта Shikimori. Переключатель переноса прогресса определяет, нужно ли синхронизировать количество просмотренных серий вместе со статусами.
+**Exporting a list:** requires a connected Shikimori account. The progress synchronization toggle controls whether the number of watched episodes is synchronized along with list statuses.
 
 ---
 
-## Настройки окружения и данные
+## Environment variables and data
 
-| Переменная | Назначение |
+| Variable | Purpose |
 | --- | --- |
-| <code>ANILOT_UPDATE_REPO</code> | Репозиторий GitHub в формате <code>owner/name</code>, из которого приложение проверяет новые релизы |
-| <code>ANILOT_IMAGE_PROXY</code> | Пользовательский шаблон прокси изображений; в URL назначения используется плейсхолдер <code>{url}</code> |
-| <code>ANILOT_DATA_DIR</code> | Переопределение каталога данных приложения |
+| <code>ANILOT_UPDATE_REPO</code> | GitHub repository in <code>owner/name</code> format used to check for new releases |
+| <code>ANILOT_IMAGE_PROXY</code> | Custom image-proxy template; the destination URL uses the <code>{url}</code> placeholder |
+| <code>ANILOT_DATA_DIR</code> | Overrides the application's data directory |
 
-Пример сборки с включённой проверкой обновлений:
+Example build with update checking enabled:
 
     ANILOT_UPDATE_REPO=vilefex/AniLot-rewrite cargo build --release -p anilot-app
 
-В GitHub Actions <code>ANILOT_UPDATE_REPO</code> автоматически задаётся текущим репозиторием.
+In GitHub Actions, <code>ANILOT_UPDATE_REPO</code> is automatically set to the current repository.
 
-Проверка обновлений только сообщает о найденном GitHub Release и показывает ссылку на подходящий файл. **Автоматической загрузки и установки обновления нет.** Раздел обновлений скрыт, когда репозиторий обновлений не задан при сборке.
+The update checker only reports a new GitHub Release and provides a link to a suitable asset. **It does not automatically download or install updates.** The Updates section is hidden when no update repository was configured at build time.
 
-Пользовательские настройки, сессия и часть служебных данных хранятся локально. По умолчанию используются следующие каталоги:
+User settings, the session, and some application data are stored locally. The default locations are:
 
-| Система | Каталог |
+| System | Directory |
 | --- | --- |
-| Linux | <code>$XDG_DATA_HOME/anilot</code> или <code>~/.local/share/anilot</code> |
-| Windows | <code>%APPDATA%\AniLot</code> |
+| Linux | <code>$XDG_DATA_HOME/anilot</code> or <code>~/.local/share/anilot</code> |
+| Windows | <code>%APPDATA%&#92;AniLot</code> |
 | macOS | <code>~/Library/Application Support/AniLot</code> |
-| Android / iOS | Каталог данных, предоставленный мобильным хостом |
+| Android / iOS | Data directory provided by the mobile host |
 
-На мобильных системах приложение использует приватный каталог данных платформы.
+On mobile platforms, the application uses the platform's private application-data directory.
 
 ---
 
-## Архитектура
+## Architecture
 
-Проект разделён на три уровня:
+The project is organized into three layers:
 
     AniLot-rewrite/
     ├── crates/
-    │   ├── anilot-core/          # бизнес-логика и сетевые интеграции
+    │   ├── anilot-core/           # business logic and network integrations
     │   │   └── src/
-    │   │       ├── anixart/      # API Anixart и модели
-    │   │       ├── sources.rs    # разбор видеоисточников
-    │   │       ├── subtitles.rs  # поиск и парсинг субтитров
-    │   │       ├── aniskip.rs    # метки опенинга / эндинга / рекапа
-    │   │       ├── shikimori.rs  # OAuth2 и синхронизация списков
-    │   │       ├── titlematch.rs # сопоставление релизов
-    │   │       ├── download.rs   # загрузка видео
-    │   │       ├── hls.rs        # разбор HLS-плейлистов
-    │   │       ├── images.rs     # загрузка и обработка изображений
-    │   │       ├── http.rs       # HTTP-клиент
-    │   │       ├── settings.rs   # настройки приложения
-    │   │       ├── storage.rs    # локальное JSON-хранилище
-    │   │       └── update.rs     # проверка GitHub Releases
+    │   │       ├── anixart/       # Anixart API client and models
+    │   │       ├── sources.rs     # video-source parsing
+    │   │       ├── subtitles.rs   # subtitle discovery and parsing
+    │   │       ├── aniskip.rs     # opening / ending / recap markers
+    │   │       ├── shikimori.rs   # OAuth2 and list synchronization
+    │   │       ├── titlematch.rs  # release matching
+    │   │       ├── download.rs    # video downloads
+    │   │       ├── hls.rs         # HLS playlist parsing
+    │   │       ├── images.rs      # image loading and processing
+    │   │       ├── http.rs        # HTTP client
+    │   │       ├── settings.rs    # application settings
+    │   │       ├── storage.rs     # local JSON storage
+    │   │       └── update.rs      # GitHub Releases update checker
     │   │
-    │   └── anilot-app/           # графический интерфейс GPUI
+    │   └── anilot-app/            # GPUI graphical interface
     │       └── src/
-    │           ├── app.rs        # состояние приложения и вкладки
-    │           ├── views.rs      # основные экраны
-    │           ├── release.rs    # карточка релиза и воспроизведение
-    │           ├── playback.rs   # запуск внешних плееров
-    │           ├── downloads.rs  # очередь загрузок
-    │           ├── settings_ui.rs  # настройки и Shikimori UI
-    │           ├── backend.rs    # фоновые запросы и кэш изображений
-    │           └── host.rs       # мост к функциям платформы
+    │           ├── app.rs         # application state and tabs
+    │           ├── views.rs       # main screens
+    │           ├── release.rs     # release details and playback
+    │           ├── playback.rs    # external player launching
+    │           ├── downloads.rs   # download queue
+    │           ├── settings_ui.rs # settings and Shikimori UI
+    │           ├── backend.rs     # background requests and image cache
+    │           └── host.rs        # bridge to platform functions
     │
     ├── platform/
-    │   ├── android/              # Android-проект и нативный хост
-    │   ├── ios/                  # XcodeGen-проект и iOS entry point
-    │   └── mobile/               # общая Rust-обвязка GPUI Mobile
+    │   ├── android/               # Android project and native host
+    │   ├── ios/                   # XcodeGen project and iOS entry point
+    │   └── mobile/                # shared GPUI Mobile Rust wrapper
     │
-    ├── scripts/                  # скрипты сборки Android и iOS
-    ├── docs/                     # техническая документация
-    ├── assets/                   # общие ресурсы
-    └── .github/workflows/        # CI и публикация релизов
+    ├── scripts/                   # Android and iOS build scripts
+    ├── docs/                      # technical documentation
+    ├── assets/                    # shared resources
+    └── .github/workflows/         # CI and release publishing
 
 ### <code>anilot-core</code>
 
-Независимый от графического интерфейса слой на Rust. Он отвечает за:
+A Rust layer independent of the graphical interface. It is responsible for:
 
-- HTTP-запросы и обработку ошибок;
-- модели и клиент API Anixart;
-- источники видео и HLS;
-- субтитры и AniSkip;
-- OAuth2 и синхронизацию Shikimori;
-- скачивание серий;
-- настройки, кэш и локальное хранение;
-- проверку новых версий.
+- HTTP requests and error handling;
+- Anixart API models and client;
+- video sources and HLS;
+- subtitles and AniSkip;
+- OAuth2 and Shikimori synchronization;
+- episode downloads;
+- settings, cache, and local storage;
+- update checking.
 
-Ядро можно тестировать отдельно от GPUI и мобильных платформ.
+The core can be tested independently of GPUI and the mobile platforms.
 
 ### <code>anilot-app</code>
 
-GPUI-приложение, которое управляет вкладками, экранами, навигацией, отображением релизов, очередью загрузок и вызовом платформенных функций. Блокирующая сетевая работа выполняется в фоновых задачах, а результаты возвращаются в поток интерфейса.
+The GPUI application manages tabs, screens, navigation, release views, the download queue, and calls to platform-specific functions. Blocking network operations run in background tasks, and their results are passed back to the UI thread.
 
 ### <code>platform/mobile</code>
 
-Общий слой запуска GPUI на Android и iOS. Он связывает Rust-приложение с нативным окружением: системной клавиатурой, safe areas, открытием URL, буфером обмена и другими платформенными возможностями.
+The shared GPUI startup layer for Android and iOS. It connects the Rust application to the native environment, including the system keyboard, safe areas, URL opening, clipboard access, and other platform capabilities.
 
-Мобильная обвязка выделена в отдельный Cargo workspace: используемая версия <code>gpui-mobile</code> собрана под <code>gpui-pre 0.3.12</code>, тогда как настольное приложение использует GPUI <code>0.2.2</code>. Это позволяет не смешивать две разные версии UI-зависимости в настольной сборке.
+The mobile wrapper is a separate Cargo workspace. The version of <code>gpui-mobile</code> used here is built against <code>gpui-pre 0.3.12</code>, while the desktop application uses GPUI <code>0.2.2</code>. Keeping the mobile wrapper separate avoids mixing these two different UI dependency versions into the desktop build.
 
-Подробности реализации и дополнительные технические замечания находятся в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Implementation details and additional technical notes are available in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
-## Проверки и CI
+## Testing and CI
 
-GitHub Actions запускает workflow при push в <code>main</code> / <code>master</code>, создании pull request, запуске вручную и публикации тега вида <code>v*</code>.
+GitHub Actions runs the workflow on pushes to <code>main</code> / <code>master</code>, pull requests, manual dispatches, and tags matching <code>v*</code>.
 
-Текущая конфигурация включает:
+The current configuration includes:
 
-| Задача | Что делает |
+| Job | What it does |
 | --- | --- |
-| Core | Запускает <code>cargo test -p anilot-core</code> на Linux |
-| Windows | Собирает настольный бинарник и упаковывает его в ZIP |
-| Linux | Собирает настольный бинарник и упаковывает его в TAR.GZ |
-| macOS | Собирает Intel-бинарник и упаковывает его в TAR.GZ |
-| Android | Пытается собрать debug APK |
-| iOS | Пытается собрать неподписанный IPA |
-| Release | При теге <code>v*</code> публикует доступные артефакты и автоматически формирует release notes |
+| Core | Runs <code>cargo test -p anilot-core</code> on Linux |
+| Windows | Builds the desktop binary and packages it as a ZIP |
+| Linux | Builds the desktop binary and packages it as a TAR.GZ |
+| macOS | Builds the Intel binary and packages it as a TAR.GZ |
+| Android | Attempts to build a debug APK |
+| iOS | Attempts to build an unsigned IPA |
+| Release | On a <code>v*</code> tag, publishes available artifacts and automatically generates release notes |
 
-Задания Android и iOS помечены <code>continue-on-error</code>: их сбой не блокирует настольную часть релиза. Поэтому наличие опубликованного desktop-релиза не означает, что APK и IPA обязательно присутствуют.
+The Android and iOS jobs are marked <code>continue-on-error</code>: their failures do not block the desktop portion of a release. Therefore, a published desktop release does not necessarily include an APK or IPA.
 
-Артефакты настольных сборок содержат исполняемый файл, README и лицензию. В текущем workflow для Windows создаётся ZIP, для Linux и macOS — TAR.GZ.
-
----
-
-## Известные ограничения
-
-- **Нет встроенного видеоплеера.** Для просмотра необходимо внешнее приложение.
-- **Нет Picture-in-Picture.** Эта возможность оригинального iOS-клиента в текущей GPUI-реализации отсутствует.
-- **AniSkip и позиция просмотра зависят от плеера.** Полная интеграция с автопропуском и возвратом позиции реализована для mpv на настольных системах; остальные плееры имеют разные возможности.
-- **Зашифрованный HLS не скачивается.** Поддерживается загрузка прямых видеофайлов и HLS без шифрования.
-- **API Anixart неофициальный.** Пути и форматы запросов основаны на открытых исследованиях API и могут перестать работать после изменений на стороне сервиса.
-- **Видеоисточники нестабильны.** Провайдеры могут менять страницы, параметры подписи, ссылки, заголовки и доступность потоков.
-- **Android-сборка ограничена ARM64.** Другие ABI в текущей конфигурации не включены.
-- **iOS IPA не подписан.** Для установки потребуется самостоятельная подпись.
-- **Нет полноценной поддержки уведомлений и торрент-модуля.** Эти возможности не реализованы в текущей версии.
-- **Текстовое поле однострочное.** Есть базовое редактирование, выделение, вставка и IME-композиция; произвольное позиционирование курсора мышью внутри строки пока не поддерживается.
+Desktop build artifacts contain the executable, README, and license. The current workflow creates a ZIP for Windows and TAR.GZ archives for Linux and macOS.
 
 ---
 
-## Безопасность и конфиденциальность
+## Known limitations
 
-AniLot сохраняет настройки, сессию, кэш и пользовательские данные локально в каталоге приложения. Для сетевых запросов используются сервисы Anixart, Shikimori, AniSkip и выбранные поставщики видео и изображений.
-
-**Важно о сохранённых паролях:** пароль Anixart в локальном хранилище обфусцируется с помощью Base64 и XOR. Это не криптографическое шифрование и не должно рассматриваться как надёжная защита от доступа к файлам приложения. Client ID, Client Secret и данные авторизации Shikimori также сохраняются локально. Не публикуйте файл хранилища, резервные копии каталога данных и диагностические материалы, если они могут содержать учётные данные или токены.
-
-На Android предусмотрена интеграция с системным Autofill / менеджером паролей. На iOS для неподписанной сборки доступно внутреннее запоминание пароля; системная интеграция с iCloud Passwords требует дополнительной настройки Associated Domains и подписи приложения.
+- **No built-in video player.** An external application is required for playback.
+- **No Picture-in-Picture.** This feature from the original iOS client is not implemented in the current GPUI version.
+- **AniSkip and playback position depend on the player.** Full auto-skip and playback-position reporting are implemented for mpv on desktop; other players have different capabilities.
+- **Encrypted HLS cannot be downloaded.** Direct video files and unencrypted HLS streams are supported.
+- **The Anixart API is unofficial.** Request paths and formats are based on public API research and may stop working if the service changes.
+- **Video sources can be unstable.** Providers may change their pages, signature parameters, URLs, headers, or stream availability.
+- **Android builds target ARM64 only.** Other ABIs are not included in the current configuration.
+- **The iOS IPA is unsigned.** You must sign it yourself before installation.
+- **Notifications and the torrent module are not fully supported.** These features are not implemented in the current version.
+- **The text field is single-line.** Basic editing, selection, paste, and IME composition are supported; positioning the cursor inside a line with the mouse is not currently supported.
 
 ---
 
-## Лицензия и сторонние компоненты
+## Security and privacy
 
-Исходный код AniLot распространяется по лицензии **MIT**. Полный текст находится в файле [LICENSE](LICENSE).
+AniLot stores settings, session information, cache data, and user data locally in the application's data directory. Network requests are made to Anixart, Shikimori, AniSkip, and the selected video and image providers.
 
-В проекте используются сторонние библиотеки и компоненты со своими лицензиями. Значки интерфейса взяты из [Lucide](https://lucide.dev) и распространяются по лицензии ISC; сведения об авторских правах находятся в [crates/anilot-app/assets/icons/LICENSE.txt](crates/anilot-app/assets/icons/LICENSE.txt).
+**Important note about saved passwords:** Anixart passwords in local storage are obfuscated using Base64 and XOR. This is not cryptographic encryption and must not be considered reliable protection against someone accessing the application's files. Shikimori Client ID, Client Secret, and authorization data are also stored locally. Do not publish the storage file, backups of the application-data directory, or diagnostic files if they may contain credentials or tokens.
 
-Полезные ссылки:
+Android includes integration with the system Autofill framework / password managers. On iOS, an unsigned build supports internal password storage; system integration with iCloud Passwords requires additional Associated Domains configuration and application signing.
 
-- [Репозиторий AniLot](https://github.com/vilefex/AniLot-rewrite)
-- [Issues — сообщить об ошибке](https://github.com/vilefex/AniLot-rewrite/issues)
+---
+
+## License and third-party components
+
+AniLot is distributed under the **MIT** license. The full license text is available in [LICENSE](LICENSE).
+
+The project uses third-party libraries and components that have their own licenses. The interface icons come from [Lucide](https://lucide.dev) and are distributed under the ISC license. Copyright information is available in [crates/anilot-app/assets/icons/LICENSE.txt](crates/anilot-app/assets/icons/LICENSE.txt).
+
+Useful links:
+
+- [AniLot repository](https://github.com/vilefex/AniLot-rewrite)
+- [Issues — report a problem](https://github.com/vilefex/AniLot-rewrite/issues)
 - [Releases](https://github.com/vilefex/AniLot-rewrite/releases)
-- [Документация по архитектуре](docs/ARCHITECTURE.md)
+- [Architecture documentation](docs/ARCHITECTURE.md)
 - [GPUI](https://gpui.rs)
 - [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile)
