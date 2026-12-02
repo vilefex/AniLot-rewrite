@@ -1,18 +1,20 @@
 //! Корневое представление: вкладки, стек экранов, асинхронные запросы, кэш обложек.
 
 use crate::backend::{image_key, Backend, LOGIN_KEY, PROFILE_KEY, TOKEN_KEY};
+use crate::downloads::DownloadJob;
 use crate::host;
 use crate::icons::{self, Icon};
-use crate::text_field::{TextField, TextFieldEvent};
+use crate::text_field::{dismiss_keyboard, TextField, TextFieldEvent};
 use crate::theme::{self, pal, Palette};
 use anilot_core::anixart::*;
 use anilot_core::aniskip::SkipMarkers;
+use anilot_core::download::{self, DownloadedEpisode};
 use anilot_core::settings::{self, SavedAccount, Settings};
 use anilot_core::sources::ResolvedMedia;
 use anilot_core::update::UpdateInfo;
 use gpui::{
-    div, img, prelude::*, px, AnyElement, App, Context, Entity, ObjectFit, Rgba, ScrollHandle,
-    SharedString, StyledImage, Window,
+    div, img, prelude::*, px, AnyElement, App, Context, Entity, MouseButton, ObjectFit, Rgba,
+    ScrollHandle, ScrollWheelEvent, SharedString, StyledImage, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
@@ -21,6 +23,10 @@ use std::time::{Duration, Instant};
 
 /// Через сколько секунд повторять неудавшуюся загрузку обложки.
 const IMAGE_RETRY: Duration = Duration::from_secs(20);
+
+/// Как часто собирать готовые обложки в один кадр. На телефоне реже: каждая перерисовка
+/// пересобирает всё дерево интерфейса, а обложки приходят десятками.
+const IMAGE_POLL: Duration = Duration::from_millis(if cfg!(any(target_os = "android", target_os = "ios")) { 150 } else { 60 });
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -130,8 +136,6 @@ pub struct PlayerState {
     pub markers: Option<SkipMarkers>,
     pub mal_id: Option<i64>,
     pub status: String,
-    pub download_progress: Option<f64>,
-    pub download_cancel: Arc<AtomicBool>,
     pub playing: bool,
 }
 
@@ -204,6 +208,15 @@ pub struct AniLotApp {
     pub shiki: ShikiUi,
     pub update: Option<Result<UpdateInfo, String>>,
     pub update_busy: bool,
+
+    /// Фоновые загрузки серий (см. `downloads.rs`).
+    pub jobs: Vec<DownloadJob>,
+    pub next_job_id: u64,
+    pub dl_poller: bool,
+    /// Скачанные серии в памяти: список не читается с диска при каждой отрисовке.
+    pub downloaded: Vec<DownloadedEpisode>,
+    /// Идёт ожидание выбора в системном менеджере паролей.
+    pub cred_poller: bool,
 }
 
 impl AniLotApp {
@@ -244,6 +257,7 @@ impl AniLotApp {
         let saved_accounts = settings::saved_accounts(&backend.storage);
         let login: String = backend.storage.get(LOGIN_KEY).unwrap_or_default();
         let profile_id: i64 = backend.storage.get(PROFILE_KEY).unwrap_or(0);
+        let downloaded = download::list(&backend.storage);
 
         let mut app = Self {
             backend,
@@ -289,6 +303,11 @@ impl AniLotApp {
             shiki,
             update: None,
             update_busy: false,
+            jobs: Vec::new(),
+            next_job_id: 0,
+            dl_poller: false,
+            downloaded,
+            cred_poller: false,
         };
         app.load_home(cx);
         app.revalidate_session(cx);
@@ -414,7 +433,7 @@ impl AniLotApp {
         }
         self.image_poller = true;
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(60)).await;
+            cx.background_executor().timer(IMAGE_POLL).await;
             let keep = this
                 .update(cx, |this, cx| {
                     let done = this.backend.images.take_done();
@@ -548,6 +567,7 @@ impl AniLotApp {
     pub fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
         match tab {
+            Tab::Downloads => self.refresh_downloads(),
             Tab::Schedule if matches!(self.schedule, Load::Idle | Load::Failed(_)) => self.load_schedule(cx),
             Tab::Lists if matches!(self.list, Load::Idle) && self.is_authorized() => {
                 let s = self.list_source;
@@ -683,6 +703,10 @@ impl AniLotApp {
         self.auth_busy = true;
         self.auth_error = None;
         cx.notify();
+        if !silent {
+            // Системный менеджер паролей (Android): начинаем сеанс, чтобы после входа он предложил сохранение.
+            host::credentials_begin();
+        }
         let remember = self.settings.remember_password;
         let typed = login.clone();
         let typed_password = password.clone();
@@ -699,6 +723,11 @@ impl AniLotApp {
                         this.backend.storage.set(LOGIN_KEY, &session.login);
                         if remember {
                             settings::remember_account(&this.backend.storage, &typed, &session.login, &typed_password);
+                        }
+                        // Вход — важные данные: не ждём фоновой записи.
+                        this.backend.storage.flush();
+                        if !silent {
+                            host::credentials_save(&typed, &typed_password);
                         }
                         this.saved_accounts = settings::saved_accounts(&this.backend.storage);
                         this.login = session.login;
@@ -720,6 +749,41 @@ impl AniLotApp {
                 }
             },
         );
+    }
+
+    /// Открывает системный список сохранённых паролей; выбранный вход выполняется сразу.
+    pub fn pick_from_password_manager(&mut self, cx: &mut Context<Self>) {
+        host::credentials_request();
+        if self.cred_poller {
+            return;
+        }
+        self.cred_poller = true;
+        cx.spawn(async move |this, cx| {
+            // Ждём выбора пользователя не дольше двух минут.
+            for _ in 0..240 {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let stop = this
+                    .update(cx, |this, cx| {
+                        if !matches!(this.stack.last(), Some(Screen::Auth)) {
+                            return true;
+                        }
+                        match host::credentials_take() {
+                            Some((login, password)) => {
+                                this.auth_login.update(cx, |f, cx| f.set_text(&login, cx));
+                                this.sign_in_with(login, password, false, cx);
+                                true
+                            }
+                            None => false,
+                        }
+                    })
+                    .unwrap_or(true);
+                if stop {
+                    break;
+                }
+            }
+            this.update(cx, |this, _| this.cred_poller = false).ok();
+        })
+        .detach();
     }
 
     /// При запуске проверяет, что запомненная сессия ещё жива. Если сервер отверг токен и пароль
@@ -946,6 +1010,14 @@ impl gpui::Render for AniLotApp {
         )
         // Всё, что не поместилось по ширине, обрезается, а не «вылезает» за экран.
         .overflow_x_hidden()
+        // Прокрутка списка прячет клавиатуру (как «потянуть вниз» в iOS-приложениях).
+        .on_scroll_wheel(cx.listener(|_, ev: &ScrollWheelEvent, window, cx| {
+            let _ = ev;
+            if host::is_mobile() && (host::input_active() || host::keyboard_height() > 1.0) {
+                dismiss_keyboard(window, cx);
+                cx.notify();
+            }
+        }))
         .px(px(gutter))
         .pt_3()
         .pb_4()
@@ -957,11 +1029,41 @@ impl gpui::Render for AniLotApp {
             .flex_col()
             .bg(p.bg)
             .text_color(p.text)
+            // Нажатие мимо поля ввода убирает клавиатуру. Само поле гасит это событие у себя.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, window, cx| {
+                    if host::is_mobile() && (host::input_active() || host::keyboard_height() > 1.0) {
+                        dismiss_keyboard(window, cx);
+                        cx.notify();
+                    }
+                }),
+            )
             .pl(px(inset.left))
             .pr(px(inset.right))
             // Подложка под статус-баром.
             .child(div().w_full().h(px(inset.top)).flex_shrink_0().bg(p.bg))
             .child(content);
+
+        // Кнопка «Готово» над клавиатурой: на iPhone без неё клавиатуру было нечем убрать.
+        if mobile && (keyboard_open || host::input_active()) {
+            root = root.child(
+                div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_end()
+                    .px_3()
+                    .py_1()
+                    .bg(p.surface)
+                    .border_t_1()
+                    .border_color(p.border)
+                    .child(theme::button("kb-done", "Готово", &p, true).on_click(cx.listener(|_, _, window, cx| {
+                        dismiss_keyboard(window, cx);
+                        cx.notify();
+                    }))),
+            );
+        }
 
         // Нижняя панель вкладок; при открытой клавиатуре она только занимает место — прячем.
         let tabs_visible = screen.is_none() && !keyboard_open;

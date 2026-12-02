@@ -152,6 +152,7 @@ impl TextField {
     /// Снимает фокус и прячет клавиатуру.
     fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
+        host::set_input_active(false);
         blur(window, cx);
         host::hide_keyboard();
     }
@@ -222,13 +223,20 @@ impl TextField {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-fn blur(window: &mut Window, cx: &mut App) {
+pub(crate) fn blur(window: &mut Window, cx: &mut App) {
     window.blur(cx);
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn blur(window: &mut Window, _cx: &mut App) {
+pub(crate) fn blur(window: &mut Window, _cx: &mut App) {
     window.blur();
+}
+
+/// Снимает фокус с любого поля и прячет экранную клавиатуру (нажатие мимо поля, «Готово», прокрутка).
+pub(crate) fn dismiss_keyboard(window: &mut Window, cx: &mut App) {
+    host::set_input_active(false);
+    blur(window, cx);
+    host::hide_keyboard();
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -355,8 +363,11 @@ impl gpui::Render for TextField {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     focus(&this.focus, window, cx);
+                    host::set_input_active(true);
                     // Если клавиатуру смахнули, а поле осталось в фокусе — вернём её по касанию.
                     host::show_keyboard();
+                    // Касание внутри поля не должно доходить до корня, который прячет клавиатуру.
+                    cx.stop_propagation();
                     cx.notify();
                 }),
             )

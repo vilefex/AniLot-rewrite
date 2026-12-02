@@ -35,8 +35,13 @@ pub fn list(storage: &Storage) -> Vec<DownloadedEpisode> {
 
 /// Загрузки, сгруппированные по названию аниме (как во вкладке «Загрузки»).
 pub fn grouped(storage: &Storage) -> Vec<(String, Vec<DownloadedEpisode>)> {
+    group(list(storage))
+}
+
+/// Группировка уже загруженного списка (без обращения к диску) — для кэша в интерфейсе.
+pub fn group(items: Vec<DownloadedEpisode>) -> Vec<(String, Vec<DownloadedEpisode>)> {
     let mut groups: Vec<(String, Vec<DownloadedEpisode>)> = Vec::new();
-    for d in list(storage) {
+    for d in items {
         match groups.iter_mut().find(|(title, _)| *title == d.release_title) {
             Some((_, items)) => items.push(d),
             None => groups.push((d.release_title.clone(), vec![d])),
@@ -130,6 +135,7 @@ pub fn download(
         v.retain(|d| d.path != item.path);
         v.push(item.clone());
     });
+    storage.flush();
     Ok(item)
 }
 

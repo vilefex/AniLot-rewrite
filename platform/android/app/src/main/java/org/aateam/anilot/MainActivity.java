@@ -11,10 +11,17 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.autofill.AutofillManager;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import java.util.List;
@@ -30,7 +37,9 @@ import dev.gpui.mobile.GpuiInputActivity;
  *  1. рисует приложение под системными панелями (edge-to-edge) и передаёт в Rust точные отступы:
  *     статус-бар / вырез сверху, кнопки навигации снизу, высоту клавиатуры;
  *  2. открывает ссылки и внешние плееры: mpv-android, VLC, системный (Intent.ACTION_VIEW);
- *  3. копирует текст в буфер обмена.
+ *  3. копирует текст в буфер обмена;
+ *  4. связывает вход с системным менеджером паролей (Android Autofill): поля ввода в интерфейсе
+ *     рисует Rust, и система о них ничего не знает, поэтому здесь есть скрытая форма «логин + пароль».
  */
 public class MainActivity extends GpuiInputActivity {
 
@@ -103,6 +112,124 @@ public class MainActivity extends GpuiInputActivity {
         } catch (UnsatisfiedLinkError ignored) {
             // Rust-библиотека ещё не загружена — отступы придут при следующем обновлении.
         }
+    }
+
+    // ───────────── менеджер паролей (Autofill) ─────────────
+
+    /** Реализована в Rust: platform/mobile/src/lib.rs. Вызывается, когда автозаполнение подставило оба поля. */
+    private static native void nativeCredentials(String login, String password);
+
+    private EditText credUser;
+    private EditText credPass;
+    /** true, пока значения в скрытой форме меняет само приложение (а не автозаполнение). */
+    private boolean credOwnEdit;
+
+    private void ensureCredentialViews() {
+        if (credUser != null) return;
+        credUser = new EditText(this);
+        credPass = new EditText(this);
+        credUser.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        credPass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        credUser.setShowSoftInputOnFocus(false);
+        credPass.setShowSoftInputOnFocus(false);
+        if (Build.VERSION.SDK_INT >= 26) {
+            credUser.setAutofillHints(View.AUTOFILL_HINT_USERNAME);
+            credPass.setAutofillHints(View.AUTOFILL_HINT_PASSWORD);
+            credUser.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+            credPass.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_YES);
+        }
+        TextWatcher watcher = new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            public void afterTextChanged(Editable e) {
+                if (credOwnEdit) return;
+                String login = credUser.getText().toString();
+                String password = credPass.getText().toString();
+                if (login.isEmpty() || password.isEmpty()) return;
+                try {
+                    nativeCredentials(login, password);
+                } catch (UnsatisfiedLinkError ignored) {
+                }
+                // Пароль не должен «висеть» в скрытом поле.
+                credPass.postDelayed(() -> clearCredentialViews(), 1000);
+            }
+        };
+        credUser.addTextChangedListener(watcher);
+        credPass.addTextChangedListener(watcher);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        // Почти прозрачная (alpha = 0 система считает невидимой и не предлагает автозаполнение).
+        box.setAlpha(0.01f);
+        box.addView(credUser, new LinearLayout.LayoutParams(2, 2));
+        box.addView(credPass, new LinearLayout.LayoutParams(2, 2));
+        addContentView(box, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    private void clearCredentialViews() {
+        if (credUser == null) return;
+        credOwnEdit = true;
+        credUser.setText("");
+        credPass.setText("");
+        credOwnEdit = false;
+    }
+
+    private AutofillManager autofill() {
+        if (Build.VERSION.SDK_INT < 26) return null;
+        AutofillManager afm = getSystemService(AutofillManager.class);
+        return (afm != null && afm.isEnabled()) ? afm : null;
+    }
+
+    /** Нажали «Войти»: начинаем сеанс автозаполнения, чтобы после успешного входа система предложила сохранить пароль. */
+    public void anilotCredentialsBegin() {
+        runOnUiThread(() -> {
+            try {
+                if (autofill() == null) return;
+                ensureCredentialViews();
+                clearCredentialViews();
+                credUser.requestFocus();
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    /** Вход удался: передаём логин и пароль системе («Сохранить пароль?»). */
+    public void anilotCredentialsSave(final String login, final String password) {
+        runOnUiThread(() -> {
+            try {
+                AutofillManager afm = autofill();
+                if (afm == null) return;
+                ensureCredentialViews();
+                credOwnEdit = true;
+                credUser.setText(login);
+                credPass.setText(password);
+                credOwnEdit = false;
+                afm.notifyValueChanged(credUser);
+                afm.notifyValueChanged(credPass);
+                afm.commit();
+                credPass.postDelayed(() -> clearCredentialViews(), 3000);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    /** Кнопка «Из менеджера паролей»: показать системный список сохранённых входов. */
+    public void anilotCredentialsRequest() {
+        runOnUiThread(() -> {
+            try {
+                AutofillManager afm = autofill();
+                if (afm == null) {
+                    toast("Включите автозаполнение (менеджер паролей) в настройках Android", true);
+                    return;
+                }
+                ensureCredentialViews();
+                clearCredentialViews();
+                credUser.requestFocus();
+                afm.requestAutofill(credUser);
+            } catch (Exception e) {
+                toast("Менеджер паролей недоступен: " + e.getMessage(), true);
+            }
+        });
     }
 
     private static final String MPV_PACKAGE = "is.xyz.mpv";

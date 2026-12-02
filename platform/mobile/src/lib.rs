@@ -11,10 +11,11 @@ use gpui::{App, Application};
 
 #[cfg(target_os = "android")]
 mod android_host {
-    use anilot_app::host::{Hooks, Insets};
+    use anilot_app::host::{CredentialHooks, Hooks, Insets};
     use gpui_mobile::android::jni as host_jni;
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Mutex;
 
     // Отступы в физических пикселях (биты f32) — приходят из MainActivity.java на UI-потоке.
     static TOP: AtomicU32 = AtomicU32::new(0);
@@ -58,6 +59,81 @@ mod android_host {
         // Просим перерисовать окно: отступы или клавиатура изменились.
         gpui_mobile::set_keyboard_height(ime.max(0) as f32 / self::density());
         gpui_mobile::TEXT_INPUT_DIRTY.store(true, Ordering::Release);
+    }
+
+    /// Логин и пароль, которые пользователь выбрал в системном менеджере паролей (Android Autofill).
+    static AUTOFILLED: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+    /// `MainActivity.nativeCredentials(String login, String password)` — вызывается, когда
+    /// автозаполнение подставило оба поля скрытой формы.
+    #[no_mangle]
+    pub extern "C" fn Java_org_aateam_anilot_MainActivity_nativeCredentials(
+        _env: *mut c_void,
+        _class: *mut c_void,
+        login: *mut c_void,
+        password: *mut c_void,
+    ) {
+        let _ = host_jni::with_env(|env| {
+            let login = unsafe { jni::objects::JObject::from_raw(env, login as jni::sys::jobject) };
+            let password = unsafe { jni::objects::JObject::from_raw(env, password as jni::sys::jobject) };
+            let pair = (host_jni::get_string(env, &login), host_jni::get_string(env, &password));
+            if !pair.0.is_empty() && !pair.1.is_empty() {
+                if let Ok(mut slot) = AUTOFILLED.lock() {
+                    *slot = Some(pair);
+                }
+            }
+            Ok(())
+        });
+    }
+
+    fn take_credentials() -> Option<(String, String)> {
+        AUTOFILLED.lock().ok().and_then(|mut slot| slot.take())
+    }
+
+    /// Вызывает метод `MainActivity` без аргументов.
+    macro_rules! call_activity {
+        ($name:literal) => {{
+            let r = host_jni::with_env(|env| {
+                let activity = host_jni::activity(env)?;
+                let res = env.call_method(&activity, jni::jni_str!($name), jni::jni_sig!("()V"), &[]);
+                if res.is_err() {
+                    env.exception_clear();
+                }
+                res.map(|_| ()).map_err(|e| e.to_string())
+            });
+            if let Err(e) = r {
+                log::warn!("{}: {e}", $name);
+            }
+        }};
+    }
+
+    fn credentials_begin() {
+        call_activity!("anilotCredentialsBegin");
+    }
+
+    fn credentials_request() {
+        call_activity!("anilotCredentialsRequest");
+    }
+
+    fn credentials_save(login: &str, password: &str) {
+        let r = host_jni::with_env(|env| {
+            let activity = host_jni::activity(env)?;
+            let login = env.new_string(login).map_err(|e| e.to_string())?;
+            let password = env.new_string(password).map_err(|e| e.to_string())?;
+            let res = env.call_method(
+                &activity,
+                jni::jni_str!("anilotCredentialsSave"),
+                jni::jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                &[jni::objects::JValue::Object(&login), jni::objects::JValue::Object(&password)],
+            );
+            if res.is_err() {
+                env.exception_clear();
+            }
+            res.map(|_| ()).map_err(|e| e.to_string())
+        });
+        if let Err(e) = r {
+            log::warn!("credentials_save: {e}");
+        }
     }
 
     fn safe_area() -> Insets {
@@ -139,6 +215,12 @@ mod android_host {
             open_url: Some(open_url),
             copy_text: Some(copy_text),
             set_light_status_icons: Some(set_light_status_icons),
+            credentials: Some(CredentialHooks {
+                begin: credentials_begin,
+                save: credentials_save,
+                request: credentials_request,
+                take: take_credentials,
+            }),
         });
     }
 }
@@ -188,6 +270,8 @@ fn install_ios_hooks() {
         open_url: None,
         copy_text: None,
         set_light_status_icons: None,
+        // Системный менеджер паролей на iOS требует Associated Domains — неподписанный IPA их не имеет.
+        credentials: None,
     });
 }
 

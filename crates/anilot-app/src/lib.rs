@@ -5,6 +5,7 @@
 
 mod app;
 mod backend;
+mod downloads;
 pub mod host;
 mod icons;
 mod playback;
