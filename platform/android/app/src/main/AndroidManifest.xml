@@ -7,7 +7,7 @@
 
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
 
-    <!-- Нужно для проверки наличия внешних плееров (Android 11+). -->
+    <!-- Нужно для поиска внешних плееров (Android 11+): queryIntentActivities видит только перечисленное. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -15,8 +15,22 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
-            <data android:mimeType="video/*" />
+            <data android:scheme="https" android:mimeType="video/*" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" android:mimeType="application/x-mpegURL" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" android:mimeType="application/vnd.apple.mpegurl" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" android:mimeType="video/*" />
+        </intent>
+        <package android:name="is.xyz.mpv" />
+        <package android:name="org.videolan.vlc" />
     </queries>
 
     <!-- hasCode=true (по умолчанию): нужен Java-код — экранная клавиатура, отступы, ссылки. -->

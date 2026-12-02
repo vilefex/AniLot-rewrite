@@ -54,7 +54,7 @@ fn header(media: &ResolvedMedia, name: &str) -> Option<String> {
     media.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
 }
 
-/// Ссылка для мобильных плееров (URL-схемы).
+/// Ссылка для мобильных плееров iOS (URL-схемы).
 #[allow(dead_code)]
 pub fn external_url(player: DefaultPlayer, url: &str) -> Option<String> {
     let enc: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
@@ -189,12 +189,50 @@ pub fn launch(player: DefaultPlayer, req: &PlayRequest, data_dir: &Path) -> Resu
     }
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+/// Android: Kotlin/Java-хост (`MainActivity.anilotOpenUrl`) понимает ссылку вида
+/// `anilot-play://<mpv|vlc|system>?u=<ссылка>&t=<название>&s=<старт, с>&sub=<субтитры>` и сам собирает
+/// нужный `Intent`: mpv-android (`is.xyz.mpv`) и VLC — с явным пакетом, «системный» — через выбор
+/// приложения с проверкой, что подходящее приложение вообще есть.
+#[cfg(target_os = "android")]
+pub fn android_play_url(target: &str, req: &PlayRequest) -> String {
+    let mut q = url::form_urlencoded::Serializer::new(String::new());
+    q.append_pair("u", &req.url);
+    q.append_pair("t", &req.title);
+    q.append_pair("s", &(req.start.max(0.0) as i64).to_string());
+    for sub in &req.subtitle_urls {
+        q.append_pair("sub", sub);
+    }
+    format!("anilot-play://{target}?{}", q.finish())
+}
+
+#[cfg(target_os = "android")]
+pub fn launch(player: DefaultPlayer, req: &PlayRequest, _data_dir: &Path) -> Result<Launched, String> {
+    match player {
+        DefaultPlayer::CopyLink => Ok(Launched::CopyLink(req.url.clone())),
+        DefaultPlayer::Mpv => Ok(Launched::OpenUrl(android_play_url("mpv", req))),
+        DefaultPlayer::Vlc => Ok(Launched::OpenUrl(android_play_url("vlc", req))),
+        // Outplayer и nPlayer — только iOS; на Android открываем системным способом.
+        DefaultPlayer::System | DefaultPlayer::Outplayer | DefaultPlayer::NPlayer => {
+            Ok(Launched::OpenUrl(android_play_url("system", req)))
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
 pub fn launch(player: DefaultPlayer, req: &PlayRequest, _data_dir: &Path) -> Result<Launched, String> {
     match player {
         DefaultPlayer::CopyLink => Ok(Launched::CopyLink(req.url.clone())),
         other => Ok(Launched::OpenUrl(external_url(other, &req.url).unwrap_or_else(|| req.url.clone()))),
     }
+}
+
+/// Какие плееры показывать в настройках на этой платформе.
+pub fn available_players() -> Vec<DefaultPlayer> {
+    DefaultPlayer::ALL
+        .iter()
+        .copied()
+        .filter(|p| !cfg!(target_os = "android") || !matches!(p, DefaultPlayer::Outplayer | DefaultPlayer::NPlayer))
+        .collect()
 }
 
 /// Читает `позиция длительность` из файла, записанного скриптом mpv.

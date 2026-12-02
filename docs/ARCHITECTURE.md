@@ -62,3 +62,19 @@ platform/     Android (NativeActivity + Gradle), iOS (XcodeGen), mobile — cdyl
   поэтому «Открыть в плеере», OAuth Shikimori и «Скачать обновление» идут через `MainActivity.anilotOpenUrl`.
 * **Сеть.** `AnixartClient` пробует зеркала `api-s`, `api-s2`, `api` по очереди и запоминает рабочее; подключение
   к недоступному адресу прерывается через 8 с. На главной при ошибке есть кнопка «Повторить».
+
+## Внешние плееры на Android, значки, прокрутка
+
+* **Плееры.** Rust строит ссылку `anilot-play://<mpv|vlc|system>?u=…&t=…&s=…&sub=…` и отдаёт её в `MainActivity.anilotOpenUrl`
+  (тот же хук `open_url`, менять JNI не пришлось). Java собирает `Intent`: mpv — `is.xyz.mpv`, тип `video/any`, extras
+  `position` (мс), `title`, `subs`; VLC — `org.videolan.vlc`; «системный» — перебор типов `video/*`, `application/x-mpegURL`, …
+  с проверкой `queryIntentActivities`, при отсутствии плееров — браузер. Если mpv/VLC не установлены — открывается страница в магазине.
+  Заголовки (Referer) mpv-android через intent не принимает.
+* **Значки** — Lucide (`crates/anilot-app/assets/icons`), один стиль для всех вкладок. На ПК читаются через `AssetSource`,
+  на Android/iOS байты SVG передаются прямо в элемент (`Svg::data`), хосту ничего регистрировать не нужно.
+* **Прокрутка.** Область содержимого и горизонтальные ленты используют `restrict_scroll_to_axis` (блокировка оси жеста),
+  у каждой вкладки/экрана своё положение прокрутки (`AniLotApp::scrolls`).
+* **Вёрстка.** Текст в GPUI не переносится при расчёте min-content, поэтому у элементов `flex`-строк с текстом нужен `min_w_0()` —
+  иначе экран настроек «вылезал» за край телефона.
+* **Рекомендации.** Эндпоинт `discover/recommendations/{page}` требует `?previous_page=`; при ошибке/пустом ответе
+  используется запасной вариант `personal_recommendations` («Похожее» по закладкам и истории).

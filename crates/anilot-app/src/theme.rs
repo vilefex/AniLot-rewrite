@@ -66,6 +66,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: &Pale
         .id(id)
         .px_4()
         .h(px(if cfg!(any(target_os = "android", target_os = "ios")) { 44. } else { 40. }))
+        .flex_shrink_0()
         .flex()
         .items_center()
         .justify_center()
@@ -96,7 +97,7 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: 
 }
 
 pub fn card(p: &Palette) -> Div {
-    div().bg(p.surface).rounded_xl().border_1().border_color(p.border).p_3()
+    div().bg(p.surface).rounded_xl().border_1().border_color(p.border).p_3().min_w_0()
 }
 
 pub fn heading(text: impl Into<SharedString>, p: &Palette) -> Div {
@@ -115,4 +116,12 @@ pub fn section(text: impl Into<SharedString>, p: &Palette) -> Div {
 
 pub fn muted(text: impl Into<SharedString>, p: &Palette) -> Div {
     div().text_sm().text_color(p.muted).child(text.into())
+}
+
+/// Блокирует прокрутку по «чужой» оси: вертикальный свайп не крутит горизонтальную ленту,
+/// а горизонтальный не сдвигает страницу вверх-вниз. Без этого вложенные прокручиваемые
+/// области перехватывали жесты друг у друга, и прокрутка на телефоне «дёргалась».
+pub fn lock_axis<T: gpui::Styled>(mut el: T) -> T {
+    el.style().restrict_scroll_to_axis = Some(true);
+    el
 }

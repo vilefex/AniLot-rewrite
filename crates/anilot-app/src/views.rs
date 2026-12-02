@@ -78,11 +78,19 @@ impl AniLotApp {
 
         col = col.child(theme::section("Рекомендации", &p));
         match &self.home_recs {
+            Load::Ready(page) if page.items.is_empty() => {
+                col = col.child(theme::muted("Рекомендаций пока нет — оцените несколько тайтлов или добавьте их в закладки.", &p));
+            }
             Load::Ready(page) => {
                 let items = page.items.clone();
                 col = col.child(self.strip("recs", &items, cx));
             }
-            Load::Failed(e) => col = col.child(self.error_box(e, cx)),
+            Load::Failed(e) => {
+                let e = e.clone();
+                col = col.child(self.error_box(&e, cx)).child(
+                    theme::button("recs-retry", "↻ Повторить", &p, false).on_click(cx.listener(|this, _, _, cx| this.load_home(cx))),
+                )
+            }
             Load::Loading => col = col.child(self.loading_box(cx)),
             Load::Idle => {
                 col = col.child(theme::muted("Войдите в аккаунт Anixart, чтобы видеть персональные рекомендации.", &p)).child(

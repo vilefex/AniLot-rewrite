@@ -244,6 +244,11 @@ impl AnixartClient {
         self.check(resp)
     }
 
+    fn post_value_q(&self, path: &str, query: &[(&str, String)], body: &Value) -> Result<Value> {
+        let resp = self.failover(|c| c.http.post_json(&c.url(path, query), body, &Self::headers()))?;
+        self.check(resp)
+    }
+
     fn field<T: DeserializeOwned + Default>(value: &Value, key: &str) -> Result<T> {
         match value.get(key) {
             None | Some(Value::Null) => Ok(T::default()),
@@ -355,9 +360,64 @@ impl AnixartClient {
         Self::page(&v)
     }
 
-    pub fn discover_recommendations(&self, page: i32) -> Result<Page<Release>> {
-        let v = self.post_value(&format!("/discover/recommendations/{page}"), &json!({}))?;
+    /// Рекомендации главной. Сервер требует параметр `previous_page` (номер предыдущей
+    /// загруженной страницы, для первой — 0): без него приложение Anixart получало ошибку,
+    /// и блок «Рекомендации» оставался пустым. Если POST отвергнут — пробуем GET.
+    pub fn discover_recommendations(&self, page: i32, previous_page: i32) -> Result<Page<Release>> {
+        let path = format!("/discover/recommendations/{page}");
+        let query = [("previous_page", previous_page.to_string())];
+        let v = match self.post_value_q(&path, &query, &json!({})) {
+            Ok(v) => v,
+            Err(first) => match self.get_value(&path, &query) {
+                Ok(v) => v,
+                Err(_) => return Err(first),
+            },
+        };
         Self::page(&v)
+    }
+
+    /// Запасной вариант, если серверные рекомендации недоступны или пусты (мало оценок):
+    /// «Похожее» у тайтлов, которые пользователь смотрит / досмотрел / открывал,
+    /// без тех, что уже лежат в его списках.
+    pub fn personal_recommendations(&self) -> Result<Page<Release>> {
+        let mut seeds: Vec<Release> = Vec::new();
+        for status in [ListStatus::Completed, ListStatus::Watching] {
+            if let Ok(page) = self.my_list(status, 0) {
+                seeds.extend(page.items.into_iter().take(3));
+            }
+        }
+        if seeds.len() < 3 {
+            if let Ok(page) = self.history(0) {
+                seeds.extend(page.items.into_iter().take(4));
+            }
+        }
+        if seeds.is_empty() {
+            return Err(Error::msg("Пока не на чем строить рекомендации: добавьте тайтлы в закладки или поставьте оценки."));
+        }
+        let mut seen: std::collections::HashSet<i64> = seeds.iter().map(|r| r.id).collect();
+        let mut items: Vec<Release> = Vec::new();
+        let mut loaded = 0;
+        let mut queue: Vec<i64> = Vec::new();
+        for r in &seeds {
+            if !queue.contains(&r.id) {
+                queue.push(r.id);
+            }
+        }
+        for id in queue.into_iter().take(6) {
+            let Ok(release) = self.release(id) else { continue };
+            loaded += 1;
+            for rec in release.recommended_releases {
+                if rec.profile_list_status == 0 && seen.insert(rec.id) {
+                    items.push(rec);
+                }
+            }
+        }
+        if items.is_empty() {
+            return Err(if loaded == 0 { Error::msg("не удалось загрузить рекомендации") } else { Error::msg("Рекомендаций пока нет") });
+        }
+        items.truncate(30);
+        let total = items.len() as i64;
+        Ok(Page { items, page: 0, total_pages: 1, total_count: total })
     }
 
     pub fn schedule(&self) -> Result<Schedule> {
