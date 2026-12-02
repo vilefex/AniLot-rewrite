@@ -1,11 +1,21 @@
 //! Простое хранилище «ключ → JSON» (аналог `NSUserDefaults`).
-//! Запись атомарная: сначала временный файл, затем переименование.
+//!
+//! Данные держатся в памяти, а на диск пишутся **в фоне** и пачками: раньше каждый `set` синхронно
+//! сериализовал и перезаписывал весь файл прямо в потоке интерфейса, что на телефоне давало заметные
+//! подлагивания (позиция просмотра, список загрузок, кэш и т. д.). Запись по-прежнему атомарная:
+//! сначала временный файл, затем переименование. Критичные данные (вход) можно сбросить сразу
+//! через [`Storage::flush`].
 
 use crate::Result;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once};
+use std::time::Duration;
+
+/// Сколько ждать перед записью, чтобы объединить серию быстрых изменений в одну запись.
+const FLUSH_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Clone)]
 pub struct Storage {
@@ -15,6 +25,53 @@ pub struct Storage {
 struct Inner {
     path: Option<PathBuf>,
     data: Mutex<Map<String, Value>>,
+    /// Есть изменения, которых ещё нет на диске.
+    dirty: AtomicBool,
+    /// Сигнал фоновому потоку записи.
+    signal: (Mutex<bool>, Condvar),
+    writer: Once,
+    writer_ok: AtomicBool,
+    /// Одновременно пишет только один поток.
+    write_lock: Mutex<()>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Inner {
+    fn new(path: Option<PathBuf>, data: Map<String, Value>) -> Arc<Self> {
+        Arc::new(Self {
+            path,
+            data: Mutex::new(data),
+            dirty: AtomicBool::new(false),
+            signal: (Mutex::new(false), Condvar::new()),
+            writer: Once::new(),
+            writer_ok: AtomicBool::new(false),
+            write_lock: Mutex::new(()),
+        })
+    }
+
+    /// Пишет файл, если есть несохранённые изменения.
+    fn write_now(&self) -> Result<()> {
+        let Some(path) = &self.path else { return Ok(()) };
+        let _guard = lock(&self.write_lock);
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let result = (|| -> Result<()> {
+            // Компактный JSON: в разы меньше байт, чем `to_vec_pretty`.
+            let bytes = serde_json::to_vec(&*lock(&self.data))?;
+            let tmp = path.with_extension("json.tmp");
+            std::fs::write(&tmp, bytes)?;
+            std::fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            self.dirty.store(true, Ordering::Release);
+        }
+        result
+    }
 }
 
 impl Storage {
@@ -31,17 +88,24 @@ impl Storage {
                 _ => None,
             })
             .unwrap_or_default();
-        Ok(Self { inner: Arc::new(Inner { path: Some(path), data: Mutex::new(data) }) })
+        Ok(Self { inner: Inner::new(Some(path), data) })
     }
 
     /// Хранилище только в памяти (тесты).
     pub fn memory() -> Self {
-        Self { inner: Arc::new(Inner { path: None, data: Mutex::new(Map::new()) }) }
+        Self { inner: Inner::new(None, Map::new()) }
     }
 
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         let data = self.inner.data.lock().ok()?;
-        data.get(key).and_then(|v| serde_json::from_value(v.clone()).ok())
+        // Читаем прямо из `&Value`, без копирования всего значения.
+        data.get(key).and_then(|v| T::deserialize(v).ok())
+    }
+
+    /// Достаёт одно поле словаря, не разбирая и не копируя остальные (для горячих мест отрисовки).
+    pub fn get_in<T: DeserializeOwned>(&self, key: &str, field: &str) -> Option<T> {
+        let data = self.inner.data.lock().ok()?;
+        data.get(key)?.get(field).and_then(|v| T::deserialize(v).ok())
     }
 
     pub fn get_or<T: DeserializeOwned>(&self, key: &str, default: T) -> T {
@@ -53,7 +117,7 @@ impl Storage {
             if let Ok(mut data) = self.inner.data.lock() {
                 data.insert(key.to_string(), v);
             }
-            let _ = self.flush();
+            self.schedule_flush();
         }
     }
 
@@ -61,7 +125,7 @@ impl Storage {
         if let Ok(mut data) = self.inner.data.lock() {
             data.remove(key);
         }
-        let _ = self.flush();
+        self.schedule_flush();
     }
 
     /// Изменяет значение «на месте» (словарь кэша и т.п.).
@@ -75,16 +139,42 @@ impl Storage {
         self.set(key, &value);
     }
 
-    fn flush(&self) -> Result<()> {
-        let Some(path) = &self.inner.path else { return Ok(()) };
-        let bytes = {
-            let data = self.inner.data.lock().map_err(|_| crate::Error::msg("storage poisoned"))?;
-            serde_json::to_vec_pretty(&*data)?
-        };
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+    /// Немедленно записывает всё на диск (вход, выход из приложения).
+    pub fn flush(&self) {
+        let _ = self.inner.write_now();
+    }
+
+    /// Помечает данные изменёнными и будит поток записи (он создаётся при первом обращении).
+    fn schedule_flush(&self) {
+        if self.inner.path.is_none() {
+            return;
+        }
+        self.inner.dirty.store(true, Ordering::Release);
+        let inner = self.inner.clone();
+        self.inner.writer.call_once(|| {
+            let worker = inner.clone();
+            let spawned = std::thread::Builder::new().name("anilot-store".into()).spawn(move || loop {
+                {
+                    let (flag, cv) = &worker.signal;
+                    let mut pending = lock(flag);
+                    while !*pending {
+                        pending = cv.wait(pending).unwrap_or_else(|e| e.into_inner());
+                    }
+                    *pending = false;
+                }
+                std::thread::sleep(FLUSH_DELAY);
+                let _ = worker.write_now();
+            });
+            inner.writer_ok.store(spawned.is_ok(), Ordering::Release);
+        });
+        if !self.inner.writer_ok.load(Ordering::Acquire) {
+            // Поток записи не запустился — пишем синхронно, как раньше.
+            let _ = self.inner.write_now();
+            return;
+        }
+        let (flag, cv) = &self.inner.signal;
+        *lock(flag) = true;
+        cv.notify_one();
     }
 }
 
@@ -108,5 +198,35 @@ mod tests {
         assert_eq!(s.get::<Vec<i32>>("a").unwrap().len(), 4);
         s.remove("a");
         assert!(s.get::<Vec<i32>>("a").is_none());
+    }
+
+    #[test]
+    fn get_in_reads_single_field() {
+        let s = Storage::memory();
+        let mut m = std::collections::HashMap::new();
+        m.insert("1:2:3".to_string(), 42.5_f64);
+        m.insert("9".to_string(), 1.0);
+        s.set("positions", &m);
+        assert_eq!(s.get_in::<f64>("positions", "1:2:3"), Some(42.5));
+        assert_eq!(s.get_in::<f64>("positions", "nope"), None);
+        assert_eq!(s.get_in::<f64>("missing", "x"), None);
+    }
+
+    #[test]
+    fn background_write_is_persisted_and_flush_is_immediate() {
+        let dir = std::env::temp_dir().join(format!("anilot-store-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Storage::open(&dir).unwrap();
+        s.set("k", &"v");
+        s.flush();
+        let on_disk: Value = serde_json::from_slice(&std::fs::read(dir.join("store.json")).unwrap()).unwrap();
+        assert_eq!(on_disk["k"], "v");
+        // фоновая запись без явного flush
+        s.set("k2", &1);
+        std::thread::sleep(Duration::from_millis(900));
+        let reopened = Storage::open(&dir).unwrap();
+        assert_eq!(reopened.get::<i32>("k2"), Some(1));
+        assert_eq!(reopened.get::<String>("k").as_deref(), Some("v"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

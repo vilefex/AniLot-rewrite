@@ -1,7 +1,8 @@
 //! Страница релиза, выбор озвучки/источника/серии, экран воспроизведения, комментарии, видео.
 
 use crate::app::*;
-use crate::backend::{format_size, format_time};
+use crate::backend::format_time;
+use crate::downloads::{DownloadRequest, Phase};
 use crate::playback::{self, Launched, PlayRequest};
 use crate::theme::{self, pal};
 use anilot_core::anixart::*;
@@ -9,9 +10,6 @@ use anilot_core::settings::{self, DefaultPlayer, RememberedSource};
 use anilot_core::sources::{self, ResolvedMedia};
 use anilot_core::{aniskip, download};
 use gpui::{div, prelude::*, px, AnyElement, Context};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 
 impl AniLotApp {
     // ───────────────────────── Релиз ─────────────────────────
@@ -341,29 +339,51 @@ impl AniLotApp {
             Load::Ready(eps) => {
                 col = col.child(theme::section(format!("Серии ({})", eps.len()), &p));
                 let mut list = div().flex().flex_col().gap_1();
+                let sid = w.sel_source.as_ref().map(|s| s.id).unwrap_or(0);
                 for (i, e) in eps.iter().enumerate() {
-                    let saved = settings::saved_position(&self.backend.storage, id, w.sel_source.as_ref().map(|s| s.id).unwrap_or(0), e.position as i64);
-                    let mut row = div()
+                    let saved = settings::saved_position(&self.backend.storage, id, sid, e.position as i64);
+                    // Основная часть строки открывает плеер, отдельная кнопка справа — скачивает серию.
+                    let mut main = div()
                         .id(("ep", i))
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap_3()
-                        .px_3()
                         .py_2()
-                        .rounded_lg()
-                        .bg(p.surface)
                         .cursor_pointer()
-                        .hover(move |s| s.bg(p.surface2))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_player(i, false, cx)))
                         .child(div().w(px(22.)).text_color(if e.is_watched { p.success } else { p.muted }).child(if e.is_watched { "✓" } else { "○" }))
-                        .child(div().flex_1().child(e.display_name()));
+                        .child(div().flex_1().min_w_0().child(e.display_name()));
                     if saved > 5.0 {
-                        row = row.child(theme::muted(format_time(saved), &p));
+                        main = main.child(theme::muted(format_time(saved), &p));
                     }
                     if e.is_filler {
-                        row = row.child(theme::muted("филлер", &p));
+                        main = main.child(theme::muted("филлер", &p));
                     }
-                    list = list.child(row);
+                    let dl: AnyElement = if self.is_downloaded(id, sid, e.position) {
+                        div().px_2().text_color(p.success).child("✓ Скачано").into_any_element()
+                    } else if let Some(job) = self.active_job(id, sid, e.position) {
+                        let text = match job.shared.phase() {
+                            Phase::Downloading => format!("{:.0}%", job.shared.fraction() * 100.0),
+                            _ => "В очереди".to_string(),
+                        };
+                        theme::chip(("ep-dl", i), text, true, &p).on_click(cx.listener(|this, _, _, cx| this.open_downloads(cx))).into_any_element()
+                    } else {
+                        theme::chip(("ep-dl", i), "⇩", false, &p).on_click(cx.listener(move |this, _, _, cx| this.download_episode(i, cx))).into_any_element()
+                    };
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .pl_3()
+                            .pr_2()
+                            .rounded_lg()
+                            .bg(p.surface)
+                            .child(main)
+                            .child(dl),
+                    );
                 }
                 col = col.child(list);
             }
@@ -401,8 +421,6 @@ impl AniLotApp {
             markers: None,
             mal_id: None,
             status: String::new(),
-            download_progress: None,
-            download_cancel: Arc::new(AtomicBool::new(false)),
             playing: false,
         });
         if !matches!(self.stack.last(), Some(Screen::Player)) {
@@ -569,57 +587,32 @@ impl AniLotApp {
         self.launch(player, media, item.path.clone(), title, start, self.settings.playback_speed, vec![], markers, false, cx);
     }
 
+    /// «Скачать серию»: ставит загрузку в очередь и сразу возвращается. Идёт она в фоне,
+    /// прогресс виден во вкладке «Загрузки» (см. `downloads.rs`).
     fn start_download(&mut self, cx: &mut Context<Self>) {
-        let Some(pl) = &mut self.player else { return };
-        let Load::Ready(media) = &pl.media else { return };
-        let Some(variant) = media.pick(&pl.quality).cloned() else { return };
-        let Some(ep) = pl.episodes.get(pl.index).cloned() else { return };
-        if variant.label == "file" {
-            return;
-        }
-        let media = media.clone();
-        let (rid, title, image, sid, mal) = (pl.release_id, pl.release_title.clone(), pl.image.clone(), pl.source_id, pl.mal_id);
-        let progress = Arc::new(AtomicU64::new(0));
-        let cancel = Arc::new(AtomicBool::new(false));
-        pl.download_progress = Some(0.0);
-        pl.download_cancel = cancel.clone();
-        let (p2, c2) = (progress.clone(), cancel.clone());
-
-        self.bg(
-            cx,
-            move |b| {
-                let dir = download::default_dir(&b.data_dir);
-                let req = download::Request { dir: &dir, release_id: rid, release_title: &title, image: &image, source_id: sid, position: ep.position, episode_name: &ep.display_name(), mal_id: mal };
-                download::download(&b.http, &b.storage, &media, &variant, &req, &|f| p2.store(f.to_bits(), Ordering::Relaxed), &c2).map_err(|e| e.to_string())
-            },
-            |this, r, cx| {
-                if let Some(pl) = &mut this.player {
-                    pl.download_progress = None;
-                }
-                match r {
-                    Ok(item) => this.toast(format!("Скачано: {} ({})", item.episode_name, format_size(item.size)), cx),
-                    Err(e) => this.toast(format!("Загрузка не удалась: {e}"), cx),
-                }
-            },
-        );
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(400)).await;
-            let alive = this
-                .update(cx, |this, cx| {
-                    let Some(pl) = &mut this.player else { return false };
-                    if pl.download_progress.is_none() {
-                        return false;
-                    }
-                    pl.download_progress = Some(f64::from_bits(progress.load(Ordering::Relaxed)));
-                    cx.notify();
-                    true
+        let req = {
+            let Some(pl) = &self.player else { return };
+            let Load::Ready(media) = &pl.media else { return };
+            let Some(variant) = media.pick(&pl.quality) else { return };
+            if variant.label == "file" {
+                None
+            } else {
+                pl.episodes.get(pl.index).cloned().map(|episode| DownloadRequest {
+                    release_id: pl.release_id,
+                    release_title: pl.release_title.clone(),
+                    image: pl.image.clone(),
+                    source_id: pl.source_id,
+                    episode,
+                    quality: pl.quality.clone(),
+                    mal_id: pl.mal_id,
+                    media: Some(media.clone()),
                 })
-                .unwrap_or(false);
-            if !alive {
-                break;
             }
-        })
-        .detach();
+        };
+        match req {
+            Some(req) => self.enqueue_download(req, cx),
+            None => self.toast("Эта серия уже скачана", cx),
+        }
     }
 
     pub fn render_player(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -749,18 +742,17 @@ impl AniLotApp {
 
         // загрузка и отметка
         let mut tools = div().flex().flex_wrap().gap_2();
-        match pl.download_progress {
-            Some(f) => {
-                tools = tools.child(theme::button("dl-cancel", format!("Загрузка {:.0}% · отмена", f * 100.0), &p, false).on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(pl) = &this.player {
-                        pl.download_cancel.store(true, Ordering::Relaxed);
-                    }
-                    cx.notify();
-                })));
-            }
-            None => {
-                tools = tools.child(theme::button("dl", "⇩ Скачать серию", &p, false).on_click(cx.listener(|this, _, _, cx| this.start_download(cx))));
-            }
+        let cur = ep.as_ref().map(|e| e.position).unwrap_or(0);
+        if self.is_downloaded(pl.release_id, pl.source_id, cur) {
+            tools = tools.child(theme::button("dl-done", "✓ Скачано", &p, false));
+        } else if let Some(job) = self.active_job(pl.release_id, pl.source_id, cur) {
+            let label = match job.shared.phase() {
+                Phase::Downloading => format!("Загрузка {:.0}% · открыть «Загрузки»", job.shared.fraction() * 100.0),
+                _ => "В очереди · открыть «Загрузки»".to_string(),
+            };
+            tools = tools.child(theme::button("dl-active", label, &p, false).on_click(cx.listener(|this, _, _, cx| this.open_downloads(cx))));
+        } else {
+            tools = tools.child(theme::button("dl", "⇩ Скачать серию", &p, false).on_click(cx.listener(|this, _, _, cx| this.start_download(cx))));
         }
         if self.is_authorized() {
             if let Some(e) = ep {

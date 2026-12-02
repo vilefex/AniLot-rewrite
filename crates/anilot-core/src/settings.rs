@@ -131,9 +131,7 @@ pub struct RememberedSource {
 }
 
 pub fn remembered_source(storage: &Storage, release_id: i64) -> Option<RememberedSource> {
-    let map: std::collections::HashMap<String, RememberedSource> =
-        storage.get("remembered_sources")?;
-    map.get(&release_id.to_string()).cloned()
+    storage.get_in("remembered_sources", &release_id.to_string())
 }
 
 pub fn remember_source(storage: &Storage, release_id: i64, source: RememberedSource) {
@@ -147,9 +145,9 @@ pub fn remember_source(storage: &Storage, release_id: i64, source: RememberedSou
 
 /// Позиция просмотра серии в секундах («Запоминание позиции»).
 pub fn saved_position(storage: &Storage, release_id: i64, source_id: i64, position: i64) -> f64 {
-    let map: std::collections::HashMap<String, f64> =
-        storage.get("positions").unwrap_or_default();
-    map.get(&format!("{release_id}:{source_id}:{position}")).copied().unwrap_or(0.0)
+    // Вызывается для каждой строки списка серий в каждом кадре — читаем одно поле,
+    // а не копируем и не разбираем всю карту позиций.
+    storage.get_in("positions", &format!("{release_id}:{source_id}:{position}")).unwrap_or(0.0)
 }
 
 pub fn save_position(storage: &Storage, release_id: i64, source_id: i64, position: i64, secs: f64) {

@@ -213,7 +213,9 @@ impl ImageJob {
 }
 
 /// Параллельных загрузок обложек. Лента главной — это 50–100 картинок сразу.
-const IMAGE_WORKERS: usize = if cfg!(any(target_os = "android", target_os = "ios")) { 8 } else { 12 };
+/// На телефоне потоков меньше: декодирование и уменьшение картинок грузит процессор и отнимает
+/// время у потока интерфейса (раньше на 8 потоках лента заметно «подтормаживала»).
+const IMAGE_WORKERS: usize = if cfg!(any(target_os = "android", target_os = "ios")) { 3 } else { 12 };
 
 #[derive(Default)]
 struct LoaderInner {

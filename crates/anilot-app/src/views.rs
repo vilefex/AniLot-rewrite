@@ -486,16 +486,27 @@ impl AniLotApp {
 
     fn render_downloads(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let groups = download::grouped(&self.backend.storage);
-        let total = download::total_size(&self.backend.storage);
+        // Список лежит в памяти (обновляется при загрузке/удалении) — диск при отрисовке не трогаем.
+        let groups = download::group(self.downloaded.clone());
+        let total: u64 = self.downloaded.iter().map(|d| d.size).sum();
+        let active = self.render_active_downloads(cx);
         let mut col = div()
             .flex()
             .flex_col()
             .gap_3()
             .child(theme::heading("Загрузки", &p))
             .child(theme::muted(format!("Занято: {}", format_size(total)), &p));
-        if groups.is_empty() {
-            col = col.child(theme::muted("Скачанных серий пока нет. Загрузить серию можно на экране воспроизведения.", &p));
+        if !active.is_empty() {
+            col = col.child(theme::section(format!("Идёт загрузка ({})", active.len()), &p));
+            for card in active {
+                col = col.child(card);
+            }
+            if !groups.is_empty() {
+                col = col.child(theme::section("Скачано", &p));
+            }
+        }
+        if groups.is_empty() && !self.has_jobs() {
+            col = col.child(theme::muted("Скачанных серий пока нет. Загрузить серию можно из списка серий (кнопка ⇩) или на экране воспроизведения.", &p));
         }
         for (gi, (title, items)) in groups.into_iter().enumerate() {
             let first = items.first().cloned();
@@ -516,10 +527,7 @@ impl AniLotApp {
                         .gap_2()
                         .child(div().flex_1().child(format!("{} · {}", item.episode_name, format_size(item.size))))
                         .child(theme::chip(("dl-play", gi * 1000 + ei), "▶ Смотреть", true, &p).on_click(cx.listener(move |this, _, _, cx| this.play_downloaded(play_item.clone(), cx))))
-                        .child(theme::chip(("dl-del", gi * 1000 + ei), "Удалить", false, &p).on_click(cx.listener(move |this, _, _, cx| {
-                            download::remove(&this.backend.storage, &del_item);
-                            cx.notify();
-                        }))),
+                        .child(theme::chip(("dl-del", gi * 1000 + ei), "Удалить", false, &p).on_click(cx.listener(move |this, _, _, cx| this.remove_downloaded(&del_item, cx)))),
                 );
             }
             col = col.child(theme::card(&p).child(block));
@@ -634,6 +642,12 @@ impl AniLotApp {
         col = col.child(self.toggle_row("t-remember-auth", "Запомнить пароль на этом устройстве", remember, cx, |t| t.settings.remember_password = !t.settings.remember_password));
         if let Some(e) = &self.auth_error {
             col = col.child(self.error_box(e, cx));
+        }
+        if crate::host::has_password_manager() {
+            col = col.child(
+                theme::button("auth-pm", "🔑 Из менеджера паролей", &p, false)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_from_password_manager(cx))),
+            );
         }
         col = col.child(
             theme::button("auth-go", if self.auth_busy { "Входим…" } else { "Войти" }, &p, true)

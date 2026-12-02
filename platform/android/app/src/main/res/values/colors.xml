@@ -2,4 +2,6 @@
 <resources>
     <!-- Фон окна до первого кадра Rust-интерфейса (совпадает с тёмной темой приложения). -->
     <color name="anilot_bg">#0B0B0D</color>
+    <!-- Фон адаптивной иконки (цвет фона самой картинки). -->
+    <color name="ic_launcher_background">#010101</color>
 </resources>
