@@ -360,6 +360,34 @@ impl AnixartClient {
         Self::page(&v)
     }
 
+    /// Баннеры «Интересное» для блока «Обзор». Эндпоинт устаревший — вызывающий код должен
+    /// спокойно переживать ошибку и пустой ответ.
+    pub fn discover_interesting(&self) -> Result<Vec<Interesting>> {
+        let v = self.post_value("/discover/interesting", &json!({}))?;
+        Ok(Self::page::<Interesting>(&v)?.items)
+    }
+
+    /// «Обсуждаемое» (тоже устаревший эндпоинт, см. выше).
+    pub fn discover_discussing(&self) -> Result<Page<Release>> {
+        let v = self.post_value("/discover/discussing", &json!({}))?;
+        Self::page(&v)
+    }
+
+    /// Готовая выборка каталога (онгоинги, анонсы, вышедшее, популярное…).
+    pub fn catalog(&self, kind: Catalog, page: i32) -> Result<Page<Release>> {
+        self.filter_releases(&kind.filter(), page)
+    }
+
+    /// Проверка сессии: `Ok(true)` — токен рабочий, `Ok(false)` — сервер его отверг
+    /// (истёк / отозван), `Err` — сеть недоступна, и делать выводы рано.
+    pub fn session_valid(&self, profile_id: i64) -> Result<bool> {
+        match self.profile(profile_id) {
+            Ok(_) => Ok(true),
+            Err(Error::Api(_)) | Err(Error::Status(401)) | Err(Error::Status(403)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Рекомендации главной. Сервер требует параметр `previous_page` (номер предыдущей
     /// загруженной страницы, для первой — 0): без него приложение Anixart получало ошибку,
     /// и блок «Рекомендации» оставался пустым. Если POST отвергнут — пробуем GET.
@@ -597,6 +625,30 @@ mod tests {
         let c = AnixartClient::new(Http::new(), false).with_token(Some("a b".into()));
         let u = c.url("/x/1", &[("sort", "2".into())]);
         assert_eq!(u, format!("{BASE_URL}/x/1?token=a+b&sort=2"));
+    }
+
+    #[test]
+    fn catalog_filters_use_expected_status_ids() {
+        assert_eq!(Catalog::Ongoing.filter()["status_id"], 2);
+        assert_eq!(Catalog::Announced.filter()["status_id"], 3);
+        assert_eq!(Catalog::Finished.filter()["status_id"], 1);
+        assert!(Catalog::Popular.filter()["status_id"].is_null());
+        assert_eq!(Catalog::Movies.filter()["category_id"], 2);
+        assert_eq!(Catalog::Ova.filter()["category_id"], 3);
+        assert_eq!(Catalog::Ongoing.filter()["episodes_to"], 48);
+    }
+
+    #[test]
+    fn interesting_banners() {
+        let v = json!({"code":0,"content":[
+            {"id":1,"type":1,"title":"A","image":"https://x/a.jpg","action":"123"},
+            {"id":2,"type":3,"title":"B","action":"9"},
+            {"id":3,"type":1,"title":"C","action":""}]});
+        let items = AnixartClient::page::<Interesting>(&v).unwrap().items;
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].release_id(), Some(123));
+        assert_eq!(items[1].release_id(), None);
+        assert_eq!(items[2].release_id(), None);
     }
 
     #[test]

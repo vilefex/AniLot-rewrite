@@ -3,10 +3,10 @@
 use crate::app::*;
 use crate::backend::format_size;
 use crate::theme::{self, pal};
-use anilot_core::settings::{self, Theme};
+use anilot_core::settings::{self, DefaultPlayer, Theme};
 use anilot_core::shikimori::{self, Shikimori};
 use anilot_core::{download, update, APP_VERSION};
-use gpui::{div, prelude::*, px, rgb, AnyElement, Context, ElementId};
+use gpui::{div, prelude::*, px, rgb, AnyElement, App, Context, ElementId, Rgba, SharedString};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,7 +30,7 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> u32 {
 }
 
 impl AniLotApp {
-    fn toggle_row(
+    pub(crate) fn toggle_row(
         &mut self,
         id: impl Into<ElementId>,
         label: &str,
@@ -73,91 +73,261 @@ impl AniLotApp {
             .into_any_element()
     }
 
-    fn nav_row(&mut self, id: &'static str, title: &str, subtitle: &str, screen: Screen, cx: &mut Context<Self>) -> AnyElement {
+    /// Пункт-раздел настроек: значок, название, пояснение, стрелка.
+    fn nav_row(&mut self, id: &'static str, icon: &str, title: &str, subtitle: String, screen: Screen, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         div()
             .id(id)
             .flex()
             .items_center()
-            .justify_between()
             .gap_3()
             .w_full()
             .min_w_0()
             .px_3()
-            .py_3()
-            .rounded_lg()
+            .py_2p5()
+            .rounded_xl()
             .bg(p.surface)
+            .border_1()
+            .border_color(p.border)
             .cursor_pointer()
             .hover(move |s| s.bg(p.surface2))
             .on_click(cx.listener(move |this, _, _, cx| this.push(screen.clone(), cx)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(40.))
+                    .rounded_lg()
+                    .bg(Rgba { a: 0.16, ..p.accent })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_lg()
+                    .child(icon.to_string()),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().child(title.to_string()))
-                    .child(theme::muted(subtitle.to_string(), &p)),
+                    .child(div().font_weight(gpui::FontWeight::MEDIUM).truncate().child(title.to_string()))
+                    .child(div().text_sm().text_color(p.muted).truncate().child(subtitle)),
             )
             .child(div().flex_shrink_0().text_xl().text_color(p.muted).child("›"))
             .into_any_element()
+    }
+
+    /// Подзаголовок раздела внутри экрана настроек.
+    fn group_title(&self, text: &str, cx: &App) -> AnyElement {
+        theme::section(text.to_string(), &pal(cx)).into_any_element()
+    }
+
+    /// Пояснение под переключателями.
+    fn note(&self, text: impl Into<SharedString>, cx: &App) -> AnyElement {
+        div().px_1().child(theme::muted(text, &pal(cx))).into_any_element()
+    }
+
+    /// Работает ли возврат позиции из плеера: только mpv на ПК записывает состояние, которое мы читаем.
+    fn tracking_supported(&self) -> bool {
+        cfg!(not(any(target_os = "android", target_os = "ios"))) && self.settings.player == DefaultPlayer::Mpv
     }
 
     pub fn render_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let mut col = div().flex().flex_col().gap_2().child(theme::heading("Настройки", &p));
 
-        // аккаунт
-        let account = if self.is_authorized() {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(div().flex_1().min_w_0().flex().flex_col().child(div().font_weight(gpui::FontWeight::BOLD).truncate().child(self.login.clone())).child(theme::muted("Anixart", &p)))
-                .child(theme::button("logout", "Выйти", &p, false).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))))
+        // Карточка аккаунта
+        let authorized = self.is_authorized();
+        let initial = if authorized { self.login.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default() } else { "?".into() };
+        let (title, sub) = if authorized {
+            (self.login.clone(), "Аккаунт Anixart".to_string())
         } else {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .child(div().flex_1().min_w_0().flex().flex_col().child(div().font_weight(gpui::FontWeight::BOLD).child("Вы не вошли")).child(theme::muted("Нужен для закладок, истории и синхронизации", &p)))
-                .child(theme::button("login", "Войти", &p, true).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| this.push(Screen::Auth, cx))))
+            ("Вы не вошли".to_string(), "Нужен для закладок, истории и синхронизации".to_string())
         };
-        col = col.child(theme::card(&p).child(account));
+        let action = if authorized {
+            theme::button("logout", "Выйти", &p, false).on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))
+        } else {
+            theme::button("login", "Войти", &p, true).on_click(cx.listener(|this, _, _, cx| this.push(Screen::Auth, cx)))
+        };
+        col = col.child(
+            theme::card(&p).flex().items_center().gap_3().child(avatar(&initial, 48., &p)).child(
+                div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().font_weight(gpui::FontWeight::BOLD).truncate().child(title))
+                    .child(theme::muted(sub, &p)),
+            ).child(action.flex_shrink_0()),
+        );
 
-        col = col.child(theme::section("Приложение", &p));
-        col = col.child(self.nav_row("nav-look", "Внешний вид", "Тема и акцентный цвет", Screen::Appearance, cx));
-        col = col.child(self.nav_row("nav-play", "Плеер", "Плеер, качество, AniSkip, следующая серия", Screen::PlaybackSettings, cx));
-        col = col.child(self.nav_row("nav-shiki", "Shikimori", "Двусторонняя синхронизация списков", Screen::Shikimori, cx));
+        // Основное
+        col = col.child(self.group_title("Основное", cx));
+        let acc_sub = match self.saved_accounts.len() {
+            0 => "Вход и запомненные пароли".to_string(),
+            n => format!("Запомнено аккаунтов: {n}"),
+        };
+        col = col.child(self.nav_row("nav-account", "👤", "Аккаунт", acc_sub, Screen::SettingsAccount, cx));
+        let look = format!("{} тема, свой цвет акцента", if self.settings.theme == Theme::Dark { "Тёмная" } else { "Светлая" });
+        col = col.child(self.nav_row("nav-look", "🎨", "Внешний вид", look, Screen::Appearance, cx));
 
-        col = col.child(theme::section("Данные", &p));
+        // Просмотр
+        col = col.child(self.group_title("Просмотр", cx));
+        let quality = if self.settings.preferred_quality == "auto" { "авто".to_string() } else { format!("{}p", self.settings.preferred_quality) };
+        col = col.child(self.nav_row("nav-play", "🎬", "Плеер", format!("{} · качество {quality}", self.settings.player.label()), Screen::PlaybackSettings, cx));
+        col = col.child(self.nav_row("nav-behavior", "⏭", "Воспроизведение", "Источник, AniSkip, следующая серия".into(), Screen::SettingsBehavior, cx));
+
+        // Сервисы
+        col = col.child(self.group_title("Сервисы", cx));
+        let shiki = self.shikimori(cx, "", "").nickname().map(|n| format!("Подключён: {n}")).unwrap_or_else(|| "Синхронизация списков".into());
+        col = col.child(self.nav_row("nav-shiki", "🔄", "Shikimori", shiki, Screen::Shikimori, cx));
+        col = col.child(self.nav_row("nav-net", "🌐", "Сеть и картинки", "Резервный адрес API, прокси для обложек".into(), Screen::SettingsNetwork, cx));
+
+        // Приложение
+        col = col.child(self.group_title("Приложение", cx));
+        col = col.child(self.nav_row("nav-data", "💾", "Данные и кэш", "Обложки, загрузки, история поиска".into(), Screen::SettingsData, cx));
+        // Раздел обновлений показываем только если сборка знает, где искать релизы.
+        if update::update_repo().is_some() {
+            let sub = match &self.update {
+                Some(Ok(info)) if info.is_newer => format!("Доступна версия {}", info.tag),
+                _ => format!("Установлена версия {APP_VERSION}"),
+            };
+            col = col.child(self.nav_row("nav-upd", "⬇", "Обновления", sub, Screen::SettingsUpdates, cx));
+        }
+        col = col.child(self.nav_row("nav-about", "ℹ", "О приложении", format!("AniLot {APP_VERSION}"), Screen::SettingsAbout, cx));
+        col.into_any_element()
+    }
+
+    // ───────────────────────── Аккаунт ─────────────────────────
+
+    pub fn render_settings_account(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Аккаунт", cx));
+        if self.is_authorized() {
+            col = col.child(
+                theme::card(&p).flex().items_center().gap_3()
+                    .child(avatar(&self.login.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), 44., &p))
+                    .child(div().flex_1().min_w_0().flex().flex_col()
+                        .child(div().font_weight(gpui::FontWeight::BOLD).truncate().child(self.login.clone()))
+                        .child(div().text_sm().text_color(p.success).child("Вы вошли в Anixart")))
+                    .child(theme::button("acc-logout", "Выйти", &p, false).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| this.sign_out(cx)))),
+            );
+        } else {
+            col = col.child(
+                theme::card(&p).flex().items_center().gap_3()
+                    .child(div().flex_1().min_w_0().flex().flex_col()
+                        .child(div().font_weight(gpui::FontWeight::BOLD).child("Вы не вошли"))
+                        .child(theme::muted("Закладки, история и оценки доступны после входа", &p)))
+                    .child(theme::button("acc-login", "Войти", &p, true).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| this.push(Screen::Auth, cx)))),
+            );
+        }
+
+        col = col.child(self.group_title("Запомненный вход", cx));
+        let remember = self.settings.remember_password;
+        col = col.child(self.toggle_row("t-remember-pass", "Запоминать пароль на этом устройстве", remember, cx, |t| t.settings.remember_password = !t.settings.remember_password));
+        col = col.child(self.note("После выхода можно войти снова одним нажатием: выберите аккаунт на экране входа. Пароль хранится только в закрытой папке приложения на этом устройстве.", cx));
+
+        let accounts = self.saved_accounts.clone();
+        if !accounts.is_empty() {
+            col = col.child(self.group_title("Сохранённые аккаунты", cx));
+            for (i, acc) in accounts.into_iter().enumerate() {
+                let (login_in, login_del) = (acc.login.clone(), acc.login.clone());
+                col = col.child(
+                    theme::card(&p).flex().items_center().gap_3()
+                        .child(avatar(&acc.display_name().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), 36., &p))
+                        .child(div().flex_1().min_w_0().flex().flex_col()
+                            .child(div().font_weight(gpui::FontWeight::MEDIUM).truncate().child(acc.display_name().to_string()))
+                            .child(div().text_sm().text_color(p.muted).truncate().child(acc.login.clone())))
+                        .child(theme::chip(("acc-use", i), "Войти", true, &p).on_click(cx.listener(move |this, _, _, cx| this.sign_in_saved(&login_in, cx))))
+                        .child(theme::chip(("acc-del", i), "Забыть", false, &p).on_click(cx.listener(move |this, _, _, cx| this.forget_saved(&login_del, cx)))),
+                );
+            }
+        }
+        col.into_any_element()
+    }
+
+    // ───────────────────────── Воспроизведение ─────────────────────────
+
+    pub fn render_settings_behavior(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let s = self.settings.clone();
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Воспроизведение", cx));
+
+        col = col.child(self.group_title("Серии", cx));
+        col = col.child(self.toggle_row("t-remember", "Запоминать озвучку и источник", s.remember_source, cx, |t| t.settings.remember_source = !t.settings.remember_source));
+
+        col = col.child(self.group_title("AniSkip", cx));
+        col = col.child(self.toggle_row("t-aniskip", "Искать метки опенингов и эндингов", s.aniskip, cx, |t| t.settings.aniskip = !t.settings.aniskip));
+
+        if self.tracking_supported() {
+            col = col.child(self.toggle_row("t-autoskip", "Автоматически пропускать опенинг и эндинг", s.auto_skip, cx, |t| t.settings.auto_skip = !t.settings.auto_skip));
+            col = col.child(self.group_title("Прогресс просмотра", cx));
+            col = col.child(self.toggle_row("t-next", "Автоматически запускать следующую серию", s.auto_next, cx, |t| t.settings.auto_next = !t.settings.auto_next));
+            col = col.child(self.toggle_row("t-pos", "Запоминать позицию просмотра", s.save_position, cx, |t| t.settings.save_position = !t.settings.save_position));
+            col = col.child(self.toggle_row("t-mark", "Отмечать серию просмотренной в конце", s.mark_watched, cx, |t| t.settings.mark_watched = !t.settings.mark_watched));
+        } else {
+            // Эти параметры физически не работают без возврата позиции из плеера — не показываем «мёртвые» переключатели.
+            col = col.child(
+                theme::card(&p).flex().flex_col().gap_1()
+                    .child(div().font_weight(gpui::FontWeight::MEDIUM).child("Автопропуск и учёт прогресса недоступны"))
+                    .child(theme::muted(
+                        format!("Автопропуск опенинга, автоматическая следующая серия, запоминание позиции и отметка «просмотрено» работают, только когда серия открыта в mpv на компьютере: именно он сообщает приложению, где остановился просмотр. Сейчас выбран плеер «{}».", s.player.label()),
+                        &p,
+                    )),
+            );
+        }
+        col.into_any_element()
+    }
+
+    // ───────────────────────── Сеть ─────────────────────────
+
+    pub fn render_settings_network(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Сеть и картинки", cx));
+        col = col.child(self.group_title("Подключение к Anixart", cx));
+        let alt = self.settings.alternative_connection;
+        col = col.child(self.toggle_row("alt-conn", "Альтернативное подключение", alt, cx, |this| this.settings.alternative_connection = !this.settings.alternative_connection));
+        col = col.child(self.note("Использует резервный адрес API. Включите, если приложение не может загрузить ленту или войти в аккаунт.", cx));
+
+        col = col.child(self.group_title("Обложки", cx));
+        let proxy = self.settings.image_proxy_enabled;
+        col = col.child(self.toggle_row("img-proxy", "Прокси, если CDN обложек недоступен", proxy, cx, |this| this.settings.image_proxy_enabled = !this.settings.image_proxy_enabled));
+        col = col.child(self.note("Обложки загружаются параллельно и сохраняются на устройстве в уменьшенном виде, поэтому лента открывается быстро, а повторные просмотры не требуют сети. Прокси подключается только если основной адрес не отвечает.", cx));
+        col.into_any_element()
+    }
+
+    // ───────────────────────── Данные ─────────────────────────
+
+    pub fn render_settings_data(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
         let cache_size = dir_size(&self.backend.image_dir());
         let dl = download::total_size(&self.backend.storage);
-        col = col.child(theme::card(&p).flex().flex_col().gap_2()
-            .child(theme::muted(format!("Кэш обложек: {} · Загрузки: {}", format_size(cache_size), format_size(dl)), &p))
-            .child(
-                div().flex().flex_wrap().gap_2()
-                    .child(theme::button("clear-img", "Очистить кэш обложек", &p, false).on_click(cx.listener(|this, _, _, cx| {
-                        let freed = this.backend.clear_image_cache();
-                        this.requested_images.clear();
-                        this.ready_images.clear();
-                        this.failed_images.clear();
-                        this.toast(format!("Освобождено {}", format_size(freed)), cx);
-                    })))
-                    .child(theme::button("clear-hist", "Очистить историю поиска", &p, false).on_click(cx.listener(|this, _, _, cx| {
-                        settings::clear_search_history(&this.backend.storage);
-                        this.toast("История поиска очищена", cx);
-                    }))),
-            ));
-        let alt = self.settings.alternative_connection;
-        col = col.child(self.toggle_row("alt-conn", "Альтернативное подключение (резервный адрес API)", alt, cx, |this| this.settings.alternative_connection = !this.settings.alternative_connection));
-        let proxy = self.settings.image_proxy_enabled;
-        col = col.child(self.toggle_row("img-proxy", "Прокси для обложек, если CDN недоступен (HTTPS-апгрейд включён всегда)", proxy, cx, |this| this.settings.image_proxy_enabled = !this.settings.image_proxy_enabled));
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Данные и кэш", cx));
+        col = col.child(
+            theme::card(&p).flex().flex_col().gap_2()
+                .child(stat_line("Кэш обложек", format_size(cache_size), &p))
+                .child(stat_line("Скачанные серии", format_size(dl), &p))
+                .child(stat_line("Лимит кэша обложек", format_size(self.settings.max_cache_bytes), &p)),
+        );
+        col = col.child(self.group_title("Очистка", cx));
+        col = col.child(
+            div().flex().flex_wrap().gap_2()
+                .child(theme::button("clear-img", "Очистить кэш обложек", &p, false).on_click(cx.listener(|this, _, _, cx| {
+                    let freed = this.backend.clear_image_cache();
+                    this.requested_images.clear();
+                    this.ready_images.clear();
+                    this.failed_images.clear();
+                    this.toast(format!("Освобождено {}", format_size(freed)), cx);
+                })))
+                .child(theme::button("clear-hist", "Очистить историю поиска", &p, false).on_click(cx.listener(|this, _, _, cx| {
+                    settings::clear_search_history(&this.backend.storage);
+                    this.toast("История поиска очищена", cx);
+                }))),
+        );
+        col = col.child(self.note("Скачанные серии удаляются на вкладке «Загрузки».", cx));
+        col.into_any_element()
+    }
 
-        // обновления
-        col = col.child(theme::section("Обновления", &p));
+    // ───────────────────────── Обновления ─────────────────────────
+
+    pub fn render_settings_updates(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Обновления", cx));
         let mut upd = div().flex().flex_col().gap_2().child(theme::muted(format!("Установлена версия {APP_VERSION}"), &p));
         match &self.update {
             Some(Ok(info)) => {
@@ -180,17 +350,24 @@ impl AniLotApp {
             upd = upd.child(theme::muted(format!("Последняя проверка: {}", ago(self.settings.last_update_check)), &p));
         }
         col = col.child(theme::card(&p).child(upd));
+        col.into_any_element()
+    }
 
-        col = col.child(theme::section("О приложении", &p));
+    // ───────────────────────── О приложении ─────────────────────────
+
+    pub fn render_settings_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("О приложении", cx));
         col = col.child(
             theme::card(&p).flex().flex_col().gap_2()
-                .child(div().child("AniLot — неофициальный клиент Anixart. Rust + GPUI."))
-                .child(theme::muted("Не является официальным приложением Anixart или Shikimori. Исходный iOS-клиент: vilefex/AniLot (MIT).", &p))
-                .child(
-                    div().flex().flex_wrap().gap_2()
-                        .child(theme::button("repo", "Репозиторий оригинала", &p, false).on_click(cx.listener(|_, _, _, cx| crate::host::open_url(cx, REPO_URL))))
-                        .child(theme::button("issues", "Сообщить о проблеме", &p, false).on_click(cx.listener(|_, _, _, cx| crate::host::open_url(cx, &format!("{REPO_URL}/issues"))))),
-                ),
+                .child(div().text_lg().font_weight(gpui::FontWeight::BOLD).child(format!("AniLot {APP_VERSION}")))
+                .child(div().child("Неофициальный клиент Anixart. Rust + GPUI."))
+                .child(theme::muted("Не является официальным приложением Anixart или Shikimori. Исходный iOS-клиент: vilefex/AniLot (MIT).", &p)),
+        );
+        col = col.child(
+            div().flex().flex_wrap().gap_2()
+                .child(theme::button("repo", "Репозиторий оригинала", &p, false).on_click(cx.listener(|_, _, _, cx| crate::host::open_url(cx, REPO_URL))))
+                .child(theme::button("issues", "Сообщить о проблеме", &p, false).on_click(cx.listener(|_, _, _, cx| crate::host::open_url(cx, &format!("{REPO_URL}/issues"))))),
         );
         col.into_any_element()
     }
@@ -275,19 +452,6 @@ impl AniLotApp {
         }
         col = col.child(q);
 
-        col = col.child(theme::section("Поведение", &p));
-        let s = self.settings.clone();
-        let rows: [(&str, &str, bool, fn(&mut AniLotApp)); 6] = [
-            ("t-next", "Автоматически следующая серия", s.auto_next, |t| t.settings.auto_next = !t.settings.auto_next),
-            ("t-remember", "Запоминать источник", s.remember_source, |t| t.settings.remember_source = !t.settings.remember_source),
-            ("t-aniskip", "AniSkip: искать метки опенингов и эндингов", s.aniskip, |t| t.settings.aniskip = !t.settings.aniskip),
-            ("t-autoskip", "Автоматически пропускать опенинг и эндинг", s.auto_skip, |t| t.settings.auto_skip = !t.settings.auto_skip),
-            ("t-pos", "Запоминать позицию просмотра", s.save_position, |t| t.settings.save_position = !t.settings.save_position),
-            ("t-mark", "Отмечать серию просмотренной в конце", s.mark_watched, |t| t.settings.mark_watched = !t.settings.mark_watched),
-        ];
-        for (id, label, value, f) in rows {
-            col = col.child(self.toggle_row(id, label, value, cx, f));
-        }
         col.into_any_element()
     }
 
@@ -479,6 +643,31 @@ impl AniLotApp {
         }
         col.into_any_element()
     }
+}
+
+/// Круглая заглушка-аватар с первой буквой логина.
+pub fn avatar(initial: &str, size: f32, p: &theme::Palette) -> gpui::Div {
+    div()
+        .flex_shrink_0()
+        .size(px(size))
+        .rounded_full()
+        .bg(p.accent)
+        .text_color(p.on_accent)
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_weight(gpui::FontWeight::BOLD)
+        .child(initial.to_string())
+}
+
+fn stat_line(label: &str, value: String, p: &theme::Palette) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(div().flex_1().min_w_0().text_sm().text_color(p.muted).child(label.to_string()))
+        .child(div().flex_shrink_0().font_weight(gpui::FontWeight::MEDIUM).child(value))
 }
 
 fn dir_size(dir: &std::path::Path) -> u64 {

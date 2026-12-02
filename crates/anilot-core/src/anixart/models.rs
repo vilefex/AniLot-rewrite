@@ -367,6 +367,95 @@ pub struct VideoBlock {
     pub videos: Vec<Video>,
 }
 
+/// Баннер «Интересное» (блок «Обзор» на главной).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Interesting {
+    #[serde(deserialize_with = "lenient_i64")]
+    pub id: i64,
+    /// 1 — релиз, 2 — ссылка, 3 — коллекция.
+    #[serde(rename = "type", deserialize_with = "lenient_i32")]
+    pub kind: i32,
+    #[serde(deserialize_with = "lenient_string")]
+    pub title: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub description: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub image: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub action: String,
+}
+
+impl Interesting {
+    /// Релиз, который открывает баннер (для ссылок и коллекций — `None`).
+    pub fn release_id(&self) -> Option<i64> {
+        if matches!(self.kind, 2 | 3) {
+            return None;
+        }
+        self.action.trim().parse::<i64>().ok().filter(|id| *id > 0)
+    }
+}
+
+/// Готовые выборки каталога: то, что на главной в блоках «Онгоинги», «Анонсы», «Вышедшее» и т. д.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Catalog {
+    Ongoing,
+    Announced,
+    Finished,
+    Popular,
+    Movies,
+    Ova,
+}
+
+impl Catalog {
+    pub const ALL: [Catalog; 6] =
+        [Catalog::Ongoing, Catalog::Announced, Catalog::Finished, Catalog::Popular, Catalog::Movies, Catalog::Ova];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Catalog::Ongoing => "Онгоинги",
+            Catalog::Announced => "Анонсы",
+            Catalog::Finished => "Вышедшее",
+            Catalog::Popular => "Популярное",
+            Catalog::Movies => "Фильмы",
+            Catalog::Ova => "OVA",
+        }
+    }
+
+    /// Тело запроса `/filter/{page}` (поля как в приложении Anixart).
+    pub fn filter(self) -> Value {
+        // sort: 0 — по обновлению, 1 — по оценке, 2 — по году, 3 — по популярности
+        let (status, category, sort, episodes) = match self {
+            Catalog::Ongoing => (Some(2), None, 3, Some((1, 48))),
+            Catalog::Announced => (Some(3), None, 3, None),
+            Catalog::Finished => (Some(1), None, 0, None),
+            Catalog::Popular => (None, None, 3, None),
+            Catalog::Movies => (None, Some(2), 3, None),
+            Catalog::Ova => (None, Some(3), 3, None),
+        };
+        serde_json::json!({
+            "country": null,
+            "season": null,
+            "sort": sort,
+            "source": null,
+            "studio": null,
+            "age_ratings": [],
+            "category_id": category,
+            "end_year": null,
+            "episode_duration_from": null,
+            "episode_duration_to": null,
+            "episodes_from": episodes.map(|e| e.0),
+            "episodes_to": episodes.map(|e| e.1),
+            "genres": [],
+            "is_genres_exclude_mode_enabled": false,
+            "profile_list_exclusions": [],
+            "start_year": null,
+            "status_id": status,
+            "types": [],
+        })
+    }
+}
+
 /// Дни недели в расписании.
 #[derive(Clone, Debug, Default)]
 pub struct Schedule {

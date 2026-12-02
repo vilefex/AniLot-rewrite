@@ -96,6 +96,19 @@ pub fn chip(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: 
         .child(label.into())
 }
 
+/// Маленькая плашка поверх обложки (оценка, статус). Читается на любой картинке.
+pub fn badge(text: impl Into<SharedString>, _p: &Palette) -> Div {
+    div()
+        .px_1p5()
+        .py_0p5()
+        .rounded_md()
+        .bg(Rgba { a: 0.72, ..rgb(0x000000) })
+        .text_xs()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(0xFFFFFF))
+        .child(text.into())
+}
+
 pub fn card(p: &Palette) -> Div {
     div().bg(p.surface).rounded_xl().border_1().border_color(p.border).p_3().min_w_0()
 }

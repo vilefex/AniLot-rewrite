@@ -13,3 +13,5 @@ base64.workspace = true
 url.workspace = true
 thiserror.workspace = true
 ureq.workspace = true
+# Уменьшение обложек перед сохранением в кэш (быстрее декодирование и отрисовка)
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

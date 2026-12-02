@@ -149,13 +149,40 @@ fn run_attempt(http: &Http, a: &Attempt) -> Result<Vec<u8>> {
     Ok(resp.body)
 }
 
+/// Уменьшает изображение так, чтобы большая сторона не превышала `max_side`, и перекодирует в JPEG.
+///
+/// Оригинальные постеры — это сотни килобайт и тысячи пикселей, а на экране они занимают ~150 px:
+/// GPUI декодирует каждую картинку целиком и заливает её в видеопамять, поэтому лента с десятками
+/// постеров «тормозила». Миниатюра весит в разы меньше и декодируется мгновенно.
+///
+/// `None` — картинка уже маленькая, анимированная (GIF) или формат не поддержан: в кэш кладётся оригинал.
+pub fn downscale(bytes: &[u8], max_side: u32) -> Option<Vec<u8>> {
+    use image::{codecs::jpeg::JpegEncoder, ExtendedColorType, GenericImageView, ImageReader};
+
+    if max_side == 0 || bytes.starts_with(b"GIF8") {
+        return None;
+    }
+    let img = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?;
+    let (w, h) = img.dimensions();
+    if w.max(h) <= max_side {
+        return None;
+    }
+    let rgb = img.thumbnail(max_side, max_side).to_rgb8();
+    let (w, h) = rgb.dimensions();
+    let mut out = Vec::with_capacity(48 * 1024);
+    JpegEncoder::new_with_quality(&mut out, 84).encode(rgb.as_raw(), w, h, ExtendedColorType::Rgb8).ok()?;
+    // Если перекодирование не дало выигрыша — оставляем оригинал.
+    (out.len() < bytes.len()).then_some(out)
+}
+
 /// Скачивает изображение по цепочке попыток (блокирующий вызов).
 pub fn fetch(http: &Http, url: &str, opts: &ImageOptions) -> Result<Vec<u8>> {
     if url.trim().is_empty() {
         return Err(Error::msg("пустая ссылка"));
     }
     let attempts = plan(url, opts);
-    let stagger = Duration::from_millis(if opts.alternative { 600 } else { 2500 });
+    // Запасной путь стартует, если основной не ответил за это время (первый удачный ответ побеждает).
+    let stagger = Duration::from_millis(if opts.alternative { 400 } else { 1200 });
     let (tx, rx) = mpsc::channel::<Result<Vec<u8>>>();
     let total = attempts.len();
     let (mut launched, mut finished) = (0usize, 0usize);
@@ -227,6 +254,26 @@ mod tests {
         let off = ImageOptions { proxy_enabled: false, ..Default::default() };
         assert!(plan("https://cdn.x/a.jpg", &off).iter().all(|a| a.label != "proxy"));
         assert_eq!(plan("https://cdn.x/a.jpg", &off).len(), 2);
+    }
+
+    #[test]
+    fn downscale_shrinks_large_images_only() {
+        let mut big = image::RgbImage::new(900, 1350);
+        for (x, y, px) in big.enumerate_pixels_mut() {
+            *px = image::Rgb([(x % 251) as u8, (y % 241) as u8, ((x + y) % 239) as u8]);
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgb8(big)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let small = downscale(&png, 400).expect("большая картинка должна уменьшаться");
+        assert!(looks_like_image(&small) && small.len() < png.len());
+        let decoded = image::load_from_memory(&small).unwrap();
+        assert_eq!(decoded.height(), 400);
+        assert_eq!(decoded.width(), 267);
+        // Маленькую картинку и мусор не трогаем.
+        assert!(downscale(&small, 400).is_none());
+        assert!(downscale(b"<html>not an image at all</html>", 400).is_none());
     }
 
     #[test]
