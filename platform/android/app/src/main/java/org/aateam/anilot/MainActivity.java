@@ -1,9 +1,12 @@
 package org.aateam.anilot;
 
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
@@ -13,6 +16,8 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.Toast;
+
+import java.util.List;
 
 import dev.gpui.mobile.GpuiInputActivity;
 
@@ -24,7 +29,7 @@ import dev.gpui.mobile.GpuiInputActivity;
  * которых не умеет чистая NativeActivity:
  *  1. рисует приложение под системными панелями (edge-to-edge) и передаёт в Rust точные отступы:
  *     статус-бар / вырез сверху, кнопки навигации снизу, высоту клавиатуры;
- *  2. открывает ссылки и внешние плееры (Intent.ACTION_VIEW);
+ *  2. открывает ссылки и внешние плееры: mpv-android, VLC, системный (Intent.ACTION_VIEW);
  *  3. копирует текст в буфер обмена.
  */
 public class MainActivity extends GpuiInputActivity {
@@ -100,28 +105,183 @@ public class MainActivity extends GpuiInputActivity {
         }
     }
 
-    /** Вызывается из Rust (хук open_url). Видео-ссылки предлагаются во внешние плееры. */
+    private static final String MPV_PACKAGE = "is.xyz.mpv";
+    private static final String VLC_PACKAGE = "org.videolan.vlc";
+
+    /**
+     * Вызывается из Rust (хук open_url).
+     *
+     * Ссылки вида {@code anilot-play://<mpv|vlc|system>?u=…&t=…&s=…&sub=…} — запуск внешнего плеера;
+     * все остальные открываются как обычные ссылки (браузер, видео-ссылки — через выбор приложения).
+     */
     public void anilotOpenUrl(final String url) {
         runOnUiThread(() -> {
             try {
-                Uri uri = Uri.parse(url);
-                Intent intent = new Intent(Intent.ACTION_VIEW);
-                String lower = url.toLowerCase();
-                if (lower.contains(".m3u8")) {
-                    intent.setDataAndType(uri, "application/x-mpegURL");
-                } else if (lower.contains(".mp4")) {
-                    intent.setDataAndType(uri, "video/mp4");
+                if (url.startsWith("anilot-play://")) {
+                    playExternal(Uri.parse(url));
                 } else {
-                    intent.setData(uri);
+                    openLink(url);
                 }
-                boolean video = intent.getType() != null;
-                Intent launch = video ? Intent.createChooser(intent, "Открыть в плеере") : intent;
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(launch);
             } catch (Exception e) {
-                Toast.makeText(this, "Не нашлось приложения для этой ссылки", Toast.LENGTH_LONG).show();
+                toast("Не удалось открыть ссылку: " + e.getMessage(), true);
             }
         });
+    }
+
+    private void toast(String text, boolean longDuration) {
+        Toast.makeText(this, text, longDuration ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
+    }
+
+    private void openLink(String url) {
+        Uri uri = Uri.parse(url);
+        String lower = url.toLowerCase();
+        boolean video = lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".webm") || lower.contains(".mkv");
+        if (video) {
+            openInSystemPlayer(uri, null, 0, null);
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            toast("Не нашлось приложения для этой ссылки", true);
+        }
+    }
+
+    private void playExternal(Uri spec) {
+        String target = spec.getHost() == null ? "system" : spec.getHost();
+        String link = spec.getQueryParameter("u");
+        if (link == null || link.isEmpty()) {
+            toast("Нет ссылки на видео", false);
+            return;
+        }
+        String title = spec.getQueryParameter("t");
+        int startSec = 0;
+        try {
+            String s = spec.getQueryParameter("s");
+            if (s != null) startSec = Integer.parseInt(s);
+        } catch (NumberFormatException ignored) {
+        }
+        List<String> subs = spec.getQueryParameters("sub");
+        Uri media = Uri.parse(link);
+        if (media.getScheme() == null) {
+            // Локальный файл (загрузка) без схемы.
+            media = Uri.fromFile(new java.io.File(link));
+        }
+
+        switch (target) {
+            case "mpv":
+                launchMpv(media, title, startSec, subs);
+                break;
+            case "vlc":
+                launchVlc(media, title, startSec, subs);
+                break;
+            default:
+                openInSystemPlayer(media, title, startSec, subs);
+                break;
+        }
+    }
+
+    /** mpv-android: https://mpv-android.github.io/mpv-android/intent.html */
+    private void launchMpv(Uri media, String title, int startSec, List<String> subs) {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(media, "video/any");
+        intent.setPackage(MPV_PACKAGE);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (title != null) intent.putExtra("title", title);
+        if (startSec > 5) intent.putExtra("position", startSec * 1000); // миллисекунды
+        if (subs != null && !subs.isEmpty()) {
+            Uri[] uris = new Uri[subs.size()];
+            for (int i = 0; i < uris.length; i++) uris[i] = Uri.parse(subs.get(i));
+            intent.putExtra("subs", uris);
+            intent.putExtra("subs.enable", new Uri[] { uris[0] });
+        }
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            offerInstall(MPV_PACKAGE, "mpv-android");
+        }
+    }
+
+    /** VLC для Android: extras title / position (мс) / subtitles_location. */
+    private void launchVlc(Uri media, String title, int startSec, List<String> subs) {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(media, "video/*");
+        intent.setPackage(VLC_PACKAGE);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (title != null) intent.putExtra("title", title);
+        if (startSec > 5) intent.putExtra("position", (long) startSec * 1000L);
+        if (subs != null && !subs.isEmpty()) intent.putExtra("subtitles_location", subs.get(0));
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            offerInstall(VLC_PACKAGE, "VLC");
+        }
+    }
+
+    /**
+     * «Системный» плеер: любое установленное приложение, которое умеет открывать видео по ссылке.
+     * Раньше выбор строился только по MIME application/x-mpegURL, которого нет почти ни у кого,
+     * поэтому ничего не открывалось. Теперь перебираем несколько типов, и только если подходящего
+     * приложения нет — открываем ссылку в браузере (современный Chrome сам играет mp4 и HLS).
+     */
+    private void openInSystemPlayer(Uri media, String title, int startSec, List<String> subs) {
+        String lower = media.toString().toLowerCase();
+        String[] types = lower.contains(".m3u8")
+                ? new String[] { "video/*", "application/x-mpegURL", "application/vnd.apple.mpegurl", "*/*" }
+                : new String[] { "video/*", "*/*" };
+        PackageManager pm = getPackageManager();
+        for (String type : types) {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(media, type);
+            if (title != null) intent.putExtra("title", title);
+            if (startSec > 5) intent.putExtra("position", startSec * 1000);
+            List<ResolveInfo> handlers = pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY);
+            boolean usable = false;
+            for (ResolveInfo ri : handlers) {
+                if (ri.activityInfo != null && !getPackageName().equals(ri.activityInfo.packageName)) {
+                    usable = true;
+                    break;
+                }
+            }
+            if (!usable) continue;
+            Intent chooser = Intent.createChooser(intent, "Открыть в плеере");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                startActivity(chooser);
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // пробуем следующий тип
+            }
+        }
+        // Плееров нет — ссылку откроет браузер.
+        Intent browser = new Intent(Intent.ACTION_VIEW, media);
+        browser.addCategory(Intent.CATEGORY_BROWSABLE);
+        browser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(browser);
+            toast("Видеоплеер не найден — открываю в браузере. Лучше установить mpv или VLC.", true);
+        } catch (ActivityNotFoundException e) {
+            toast("На устройстве нет приложения для воспроизведения видео. Установите mpv или VLC.", true);
+        }
+    }
+
+    private void offerInstall(String pkg, String name) {
+        toast(name + " не установлен — открываю страницу установки", true);
+        try {
+            Intent market = new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + pkg));
+            market.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(market);
+        } catch (ActivityNotFoundException e) {
+            try {
+                Intent web = new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + pkg));
+                web.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(web);
+            } catch (ActivityNotFoundException ignored) {
+                toast("Установите " + name + " из магазина приложений", true);
+            }
+        }
     }
 
     /** Вызывается из Rust (хук copy_text). */

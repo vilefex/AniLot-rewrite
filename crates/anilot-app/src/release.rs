@@ -146,7 +146,7 @@ impl AniLotApp {
             col = col.child(chips);
 
             col = col.child(theme::section("Моя оценка", &p));
-            let mut stars = div().flex().gap_2();
+            let mut stars = div().flex().flex_wrap().gap_2();
             for n in 1..=5 {
                 let selected = release.my_vote == n;
                 stars = stars.child(theme::chip(("vote", n as usize), format!("{n} ★"), selected, &p).on_click(cx.listener(move |this, _, _, cx| {
@@ -174,7 +174,7 @@ impl AniLotApp {
         if !release.screenshot_images.is_empty() {
             col = col.child(theme::section("Кадры", &p));
             let urls = release.screenshot_images.clone();
-            let mut row = div().id("shots").flex().gap_3().overflow_x_scroll().pb_2();
+            let mut row = theme::lock_axis(div().id("shots").flex().gap_3().overflow_x_scroll().pb_2());
             for (i, u) in urls.iter().enumerate() {
                 let all = urls.clone();
                 let shot = self.poster(u, 220.0, 124.0, cx);
@@ -735,8 +735,7 @@ impl AniLotApp {
 
         // другие плееры
         let mut others = div().flex().flex_wrap().gap_2();
-        for (i, other) in DefaultPlayer::ALL.iter().enumerate() {
-            let other = *other;
+        for (i, other) in playback::available_players().into_iter().enumerate() {
             if other == self.settings.player {
                 continue;
             }

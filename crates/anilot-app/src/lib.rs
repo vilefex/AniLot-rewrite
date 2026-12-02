@@ -6,6 +6,7 @@
 mod app;
 mod backend;
 pub mod host;
+mod icons;
 mod playback;
 mod release;
 mod settings_ui;
@@ -41,5 +42,5 @@ pub fn init_app(cx: &mut App) {
 /// Точка входа настольных систем (Windows / Linux / macOS).
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn run() {
-    Application::new().run(init_app);
+    Application::new().with_assets(icons::Assets).run(init_app);
 }

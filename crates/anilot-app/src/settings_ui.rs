@@ -3,7 +3,7 @@
 use crate::app::*;
 use crate::backend::format_size;
 use crate::theme::{self, pal};
-use anilot_core::settings::{self, DefaultPlayer, Theme};
+use anilot_core::settings::{self, Theme};
 use anilot_core::shikimori::{self, Shikimori};
 use anilot_core::{download, update, APP_VERSION};
 use gpui::{div, prelude::*, px, rgb, AnyElement, Context, ElementId};
@@ -44,8 +44,11 @@ impl AniLotApp {
             .flex()
             .items_center()
             .justify_between()
+            .gap_3()
+            .w_full()
+            .min_w_0()
             .px_3()
-            .py_2()
+            .py_3()
             .rounded_lg()
             .bg(p.surface)
             .cursor_pointer()
@@ -53,9 +56,10 @@ impl AniLotApp {
                 on_toggle(this);
                 this.save_settings(cx);
             }))
-            .child(div().flex_1().child(label.to_string()))
+            .child(div().flex_1().min_w_0().text_sm().child(label.to_string()))
             .child(
                 div()
+                    .flex_shrink_0()
                     .w(px(44.))
                     .h(px(24.))
                     .rounded_full()
@@ -76,6 +80,9 @@ impl AniLotApp {
             .flex()
             .items_center()
             .justify_between()
+            .gap_3()
+            .w_full()
+            .min_w_0()
             .px_3()
             .py_3()
             .rounded_lg()
@@ -83,8 +90,16 @@ impl AniLotApp {
             .cursor_pointer()
             .hover(move |s| s.bg(p.surface2))
             .on_click(cx.listener(move |this, _, _, cx| this.push(screen.clone(), cx)))
-            .child(div().flex().flex_col().child(div().child(title.to_string())).child(theme::muted(subtitle.to_string(), &p)))
-            .child(div().text_color(p.muted).child("›"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().child(title.to_string()))
+                    .child(theme::muted(subtitle.to_string(), &p)),
+            )
+            .child(div().flex_shrink_0().text_xl().text_color(p.muted).child("›"))
             .into_any_element()
     }
 
@@ -98,15 +113,17 @@ impl AniLotApp {
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().flex().flex_col().child(div().font_weight(gpui::FontWeight::BOLD).child(self.login.clone())).child(theme::muted("Anixart", &p)))
-                .child(theme::button("logout", "Выйти", &p, false).on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))))
+                .gap_3()
+                .child(div().flex_1().min_w_0().flex().flex_col().child(div().font_weight(gpui::FontWeight::BOLD).truncate().child(self.login.clone())).child(theme::muted("Anixart", &p)))
+                .child(theme::button("logout", "Выйти", &p, false).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))))
         } else {
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().flex().flex_col().child(div().font_weight(gpui::FontWeight::BOLD).child("Вы не вошли")).child(theme::muted("Нужен для закладок, истории и синхронизации", &p)))
-                .child(theme::button("login", "Войти", &p, true).on_click(cx.listener(|this, _, _, cx| this.push(Screen::Auth, cx))))
+                .gap_3()
+                .child(div().flex_1().min_w_0().flex().flex_col().child(div().font_weight(gpui::FontWeight::BOLD).child("Вы не вошли")).child(theme::muted("Нужен для закладок, истории и синхронизации", &p)))
+                .child(theme::button("login", "Войти", &p, true).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| this.push(Screen::Auth, cx))))
         };
         col = col.child(theme::card(&p).child(account));
 
@@ -170,7 +187,7 @@ impl AniLotApp {
                 .child(div().child("AniLot — неофициальный клиент Anixart. Rust + GPUI."))
                 .child(theme::muted("Не является официальным приложением Anixart или Shikimori. Исходный iOS-клиент: vilefex/AniLot (MIT).", &p))
                 .child(
-                    div().flex().gap_2()
+                    div().flex().flex_wrap().gap_2()
                         .child(theme::button("repo", "Репозиторий оригинала", &p, false).on_click(cx.listener(|_, _, _, cx| crate::host::open_url(cx, REPO_URL))))
                         .child(theme::button("issues", "Сообщить о проблеме", &p, false).on_click(cx.listener(|_, _, _, cx| crate::host::open_url(cx, &format!("{REPO_URL}/issues"))))),
                 ),
@@ -233,14 +250,18 @@ impl AniLotApp {
         let mut col = div().flex().flex_col().gap_2().child(self.back_header("Плеер", cx));
         col = col.child(theme::section("Плеер", &p));
         let mut players = div().flex().flex_wrap().gap_2();
-        for (i, pl) in DefaultPlayer::ALL.iter().enumerate() {
-            let pl = *pl;
+        for (i, pl) in crate::playback::available_players().into_iter().enumerate() {
             players = players.child(theme::chip(("player", i), pl.label(), self.settings.player == pl, &p).on_click(cx.listener(move |this, _, _, cx| {
                 this.settings.player = pl;
                 this.save_settings(cx);
             })));
         }
-        col = col.child(players).child(theme::muted("GPUI не содержит видеодекодера: видео открывается во внешнем плеере. mpv (ПК) поддерживает метки AniSkip, автопропуск и возврат позиции просмотра.", &p));
+        let hint = if cfg!(target_os = "android") {
+            "Видео открывается во внешнем плеере. mpv — приложение mpv-android (is.xyz.mpv), VLC — VLC для Android, «Системный» — любое установленное приложение, умеющее воспроизводить видео по ссылке. Если нужного плеера нет, AniLot подскажет, что установить."
+        } else {
+            "GPUI не содержит видеодекодера: видео открывается во внешнем плеере. mpv (ПК) поддерживает метки AniSkip, автопропуск и возврат позиции просмотра."
+        };
+        col = col.child(players).child(theme::muted(hint, &p));
 
         col = col.child(theme::section("Качество по умолчанию", &p));
         let mut q = div().flex().flex_wrap().gap_2();

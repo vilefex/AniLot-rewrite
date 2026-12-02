@@ -2,6 +2,7 @@
 
 use crate::backend::{Backend, LOGIN_KEY, PROFILE_KEY, TOKEN_KEY};
 use crate::host;
+use crate::icons::{self, Icon};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, pal, Palette};
 use anilot_core::anixart::*;
@@ -10,8 +11,8 @@ use anilot_core::settings::{self, Settings};
 use anilot_core::sources::ResolvedMedia;
 use anilot_core::update::UpdateInfo;
 use gpui::{
-    div, img, prelude::*, px, AnyElement, App, Context, Entity, ObjectFit, SharedString,
-    StyledImage, Window,
+    div, img, prelude::*, px, AnyElement, App, Context, Entity, ObjectFit, Rgba, ScrollHandle,
+    SharedString, StyledImage, Window,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
@@ -45,14 +46,14 @@ impl Tab {
         }
     }
 
-    pub fn icon(self) -> &'static str {
+    pub fn icon(self) -> Icon {
         match self {
-            Tab::Home => "◉",
-            Tab::Schedule => "▦",
-            Tab::Search => "⌕",
-            Tab::Lists => "★",
-            Tab::Downloads => "⇩",
-            Tab::Settings => "⚙",
+            Tab::Home => Icon::Home,
+            Tab::Schedule => Icon::Schedule,
+            Tab::Search => Icon::Search,
+            Tab::Lists => Icon::Bookmarks,
+            Tab::Downloads => Icon::Downloads,
+            Tab::Settings => Icon::Settings,
         }
     }
 }
@@ -148,6 +149,8 @@ pub struct AniLotApp {
     /// Неудачные загрузки: повтор не раньше чем через `IMAGE_RETRY`.
     pub failed_images: HashMap<String, Instant>,
     pub image_poller: bool,
+    /// Положение прокрутки у каждой вкладки / экрана (раньше все делили одно на всех).
+    pub scrolls: HashMap<String, ScrollHandle>,
 
     pub login: String,
     pub profile_id: i64,
@@ -231,6 +234,7 @@ impl AniLotApp {
             ready_images: HashSet::new(),
             failed_images: HashMap::new(),
             image_poller: false,
+            scrolls: HashMap::new(),
             login,
             profile_id,
             home_watching: Load::Idle,
@@ -301,12 +305,25 @@ impl AniLotApp {
         .detach();
     }
 
+    /// Ключ положения прокрутки: вкладка или экран на своей глубине стека.
+    fn scroll_key(&self) -> String {
+        match self.stack.last() {
+            Some(screen) => format!("screen:{}:{:?}", self.stack.len(), screen),
+            None => format!("tab:{:?}", self.tab),
+        }
+    }
+
     pub fn push(&mut self, screen: Screen, cx: &mut Context<Self>) {
         self.stack.push(screen);
+        // Новый экран всегда открывается с самого верха.
+        let key = self.scroll_key();
+        self.scrolls.remove(&key);
         cx.notify();
     }
 
     pub fn pop(&mut self, cx: &mut Context<Self>) {
+        let key = self.scroll_key();
+        self.scrolls.remove(&key);
         self.stack.pop();
         cx.notify();
     }
@@ -404,8 +421,24 @@ impl AniLotApp {
         if self.is_authorized() {
             self.bg(
                 cx,
-                |b| b.client().discover_recommendations(0).map_err(|e| e.to_string()),
-                |this, r, _| this.home_recs = r.map(Load::Ready).unwrap_or_else(Load::Failed),
+                |b| {
+                    let c = b.client();
+                    let primary = c.discover_recommendations(0, 0);
+                    if let Ok(page) = &primary {
+                        if !page.items.is_empty() {
+                            return Ok(page.clone());
+                        }
+                    }
+                    // Сервер не вернул рекомендации — строим их сами по закладкам и истории.
+                    match c.personal_recommendations() {
+                        Ok(page) => Ok(page),
+                        Err(e) => match primary {
+                            Ok(page) => Ok(page),
+                            Err(first) => Err(format!("{first}; {e}")),
+                        },
+                    }
+                },
+                |this, r: Result<Page<Release>, String>, _| this.home_recs = r.map(Load::Ready).unwrap_or_else(Load::Failed),
             );
         } else {
             self.home_recs = Load::Idle;
@@ -549,7 +582,7 @@ impl AniLotApp {
     /// Горизонтальная лента постеров (главная).
     pub fn strip(&mut self, id: &'static str, items: &[Release], cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let mut row = div().id(id).flex().gap_3().overflow_x_scroll().pb_2();
+        let mut row = theme::lock_axis(div().id(id).flex().gap_3().overflow_x_scroll().pb_2());
         for (i, r) in items.iter().enumerate() {
             let rid = r.id;
             let title = r.title().to_string();
@@ -633,7 +666,7 @@ impl AniLotApp {
             .gap_3()
             .pb_3()
             .child(theme::button("back", "‹ Назад", &p, false).on_click(cx.listener(|this, _, _, cx| this.pop(cx))))
-            .child(div().flex_1().text_lg().font_weight(gpui::FontWeight::BOLD).truncate().child(title.to_string()))
+            .child(div().flex_1().min_w_0().text_lg().font_weight(gpui::FontWeight::BOLD).truncate().child(title.to_string()))
             .into_any_element()
     }
 }
@@ -700,6 +733,26 @@ impl gpui::Render for AniLotApp {
         };
 
         let gutter = if mobile { 12. } else { 16. };
+        let scroll = {
+            let key = self.scroll_key();
+            self.scrolls.entry(key).or_default().clone()
+        };
+        let content = theme::lock_axis(
+            div()
+                .id("content")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_y_scroll()
+                .track_scroll(&scroll),
+        )
+        // Всё, что не поместилось по ширине, обрезается, а не «вылезает» за экран.
+        .overflow_x_hidden()
+        .px(px(gutter))
+        .pt_3()
+        .pb_4()
+        .child(div().w_full().min_w_0().max_w(px(920.)).mx_auto().flex().flex_col().gap_3().child(body));
+
         let mut root = div()
             .size_full()
             .flex()
@@ -710,24 +763,13 @@ impl gpui::Render for AniLotApp {
             .pr(px(inset.right))
             // Подложка под статус-баром.
             .child(div().w_full().h(px(inset.top)).flex_shrink_0().bg(p.bg))
-            .child(
-                div()
-                    .id("content")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .px(px(gutter))
-                    .pt_3()
-                    .pb_4()
-                    .child(div().w_full().max_w(px(920.)).mx_auto().flex().flex_col().gap_3().child(body)),
-            );
+            .child(content);
 
         // Нижняя панель вкладок; при открытой клавиатуре она только занимает место — прячем.
         let tabs_visible = screen.is_none() && !keyboard_open;
         let mut tab_bar_height = 0.;
         if tabs_visible {
-            tab_bar_height = 58. + bottom_pad;
+            tab_bar_height = 62. + bottom_pad;
             let mut bar = div()
                 .flex()
                 .flex_shrink_0()
@@ -736,22 +778,26 @@ impl gpui::Render for AniLotApp {
                 .border_t_1()
                 .border_color(p.border)
                 .pb(px(bottom_pad));
+            // Полупрозрачная «таблетка» под значком активной вкладки.
+            let pill = Rgba { a: 0.18, ..p.accent };
+            let clear = Rgba { a: 0.0, ..p.accent };
             for tab in Tab::ALL {
                 let active = self.tab == tab;
+                let color = if active { p.accent } else { p.muted };
                 bar = bar.child(
                     div()
                         .id(tab.label())
                         .flex_1()
                         .min_w_0()
-                        .h(px(58.))
+                        .h(px(62.))
                         .flex()
                         .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap_0p5()
+                        .gap_1()
                         .overflow_hidden()
                         .cursor_pointer()
-                        .text_color(if active { p.accent } else { p.muted })
+                        .text_color(color)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tab = tab;
                             match tab {
@@ -764,11 +810,22 @@ impl gpui::Render for AniLotApp {
                             }
                             cx.notify();
                         }))
-                        .child(div().text_xl().child(tab.icon()))
+                        .child(
+                            div()
+                                .w(px(48.))
+                                .h(px(28.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(if active { pill } else { clear })
+                                .child(icons::icon(tab.icon(), icons::tab_icon_size(), color)),
+                        )
                         .child(
                             div()
                                 .text_xs()
-                                .font_weight(if active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
+                                .font_weight(if active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::MEDIUM })
                                 .whitespace_nowrap()
                                 .child(tab_label(tab, mobile)),
                         ),
