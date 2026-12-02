@@ -3,6 +3,8 @@
 #   rustup target add aarch64-apple-ios
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# Keep native objects compatible with the deployment target declared in project.yml.
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-13.0}"
 cd "$ROOT/platform/mobile"
 cargo build --release --target aarch64-apple-ios
 mkdir -p "$ROOT/platform/ios/lib"
