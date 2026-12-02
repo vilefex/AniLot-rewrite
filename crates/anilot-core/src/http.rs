@@ -43,14 +43,32 @@ impl Default for Http {
 
 impl Http {
     pub fn new() -> Self {
+        // Быстро отказываемся от недоступного адреса — дальше сработает запасное зеркало.
+        Self::with_timeouts(5, 30)
+    }
+
+    /// Агент для обложек: отдельный пул соединений и короткие таймауты,
+    /// чтобы медленный CDN не мешал запросам к API (и входу в аккаунт).
+    pub fn for_images() -> Self {
+        Self::with_timeouts(4, 15)
+    }
+
+    /// Агент с заданными таймаутами (секунды): на соединение и на весь запрос.
+    pub fn with_timeouts(connect_secs: u64, global_secs: u64) -> Self {
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
-            // Быстро отказываемся от недоступного адреса — дальше сработает запасное зеркало.
-            .timeout_connect(Some(Duration::from_secs(8)))
+            .timeout_global(Some(Duration::from_secs(global_secs)))
+            .timeout_connect(Some(Duration::from_secs(connect_secs)))
             .user_agent(BROWSER_USER_AGENT)
             .build();
         Self { agent: config.into() }
+    }
+
+    /// Лёгкая проверка доступности (HEAD). Любой HTTP-ответ означает, что узел достижим
+    /// (включая TLS-рукопожатие), поэтому 404/405 тоже считаются успехом.
+    pub fn ping(&self, url: &str) -> Result<u16> {
+        let resp = self.agent.head(url).call()?;
+        Ok(resp.status().as_u16())
     }
 
     fn read_all(mut resp: ureq::http::Response<ureq::Body>) -> Result<Response> {

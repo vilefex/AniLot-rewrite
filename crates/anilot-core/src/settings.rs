@@ -72,6 +72,10 @@ pub struct Settings {
     pub max_cache_bytes: u64,
     /// Резервный адрес API.
     pub alternative_connection: bool,
+    /// Прокси-fallback для обложек, если CDN недоступен.
+    pub image_proxy_enabled: bool,
+    /// Свой прокси-шаблон для обложек (`https://proxy/?url={url}`); пусто — публичные.
+    pub image_proxy: String,
     pub shikimori_client_id: String,
     pub shikimori_client_secret: String,
     pub last_import_nickname: String,
@@ -97,6 +101,8 @@ impl Default for Settings {
             notifications: true,
             max_cache_bytes: 512 * 1024 * 1024,
             alternative_connection: false,
+            image_proxy_enabled: true,
+            image_proxy: String::new(),
             shikimori_client_id: String::new(),
             shikimori_client_secret: String::new(),
             last_import_nickname: String::new(),

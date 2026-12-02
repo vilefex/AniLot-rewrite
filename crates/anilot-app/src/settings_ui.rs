@@ -125,6 +125,8 @@ impl AniLotApp {
                     .child(theme::button("clear-img", "Очистить кэш обложек", &p, false).on_click(cx.listener(|this, _, _, cx| {
                         let freed = this.backend.clear_image_cache();
                         this.requested_images.clear();
+                        this.ready_images.clear();
+                        this.failed_images.clear();
                         this.toast(format!("Освобождено {}", format_size(freed)), cx);
                     })))
                     .child(theme::button("clear-hist", "Очистить историю поиска", &p, false).on_click(cx.listener(|this, _, _, cx| {
@@ -134,6 +136,8 @@ impl AniLotApp {
             ));
         let alt = self.settings.alternative_connection;
         col = col.child(self.toggle_row("alt-conn", "Альтернативное подключение (резервный адрес API)", alt, cx, |this| this.settings.alternative_connection = !this.settings.alternative_connection));
+        let proxy = self.settings.image_proxy_enabled;
+        col = col.child(self.toggle_row("img-proxy", "Прокси для обложек, если CDN недоступен (HTTPS-апгрейд включён всегда)", proxy, cx, |this| this.settings.image_proxy_enabled = !this.settings.image_proxy_enabled));
 
         // обновления
         col = col.child(theme::section("Обновления", &p));

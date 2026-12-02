@@ -13,10 +13,13 @@ use gpui::{
     div, img, prelude::*, px, AnyElement, App, Context, Entity, ObjectFit, SharedString,
     StyledImage, Window,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Через сколько секунд повторять неудавшуюся загрузку обложки.
+const IMAGE_RETRY: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -140,6 +143,11 @@ pub struct AniLotApp {
     pub stack: Vec<Screen>,
     pub toast: Option<String>,
     pub requested_images: HashSet<String>,
+    /// Обложки, уже лежащие в кэше (чтобы не обращаться к диску при каждой отрисовке).
+    pub ready_images: HashSet<String>,
+    /// Неудачные загрузки: повтор не раньше чем через `IMAGE_RETRY`.
+    pub failed_images: HashMap<String, Instant>,
+    pub image_poller: bool,
 
     pub login: String,
     pub profile_id: i64,
@@ -220,6 +228,9 @@ impl AniLotApp {
             stack: Vec::new(),
             toast: None,
             requested_images: HashSet::new(),
+            ready_images: HashSet::new(),
+            failed_images: HashMap::new(),
+            image_poller: false,
             login,
             profile_id,
             home_watching: Load::Idle,
@@ -302,7 +313,7 @@ impl AniLotApp {
 
     pub fn save_settings(&mut self, cx: &mut Context<Self>) {
         self.settings.save(&self.backend.storage);
-        self.backend.alternative = self.settings.alternative_connection;
+        self.backend.apply_settings(&self.settings);
         cx.set_global(Palette::from_settings(&self.settings));
         cx.notify();
     }
@@ -311,24 +322,75 @@ impl AniLotApp {
         self.backend.token.is_some()
     }
 
-    /// Обложка из кэша; если файла ещё нет — запускает загрузку и показывает заглушку.
+    /// Обложка из кэша; если файла ещё нет — ставит загрузку в очередь и показывает заглушку.
     pub fn poster(&mut self, url: &str, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal(cx);
-        let frame = div().w(px(w)).h(px(h)).flex_shrink_0().rounded_lg().overflow_hidden().bg(p.surface2);
-        if url.is_empty() {
-            return frame.into_any_element();
-        }
-        let path = self.backend.image_path(url);
-        if path.exists() {
-            return frame
+        let bg = pal(cx).surface2;
+        let frame = move || div().w(px(w)).h(px(h)).flex_shrink_0().rounded_lg().overflow_hidden().bg(bg);
+        let picture = move |path: std::path::PathBuf| {
+            frame()
                 .child(img(path).w(px(w)).h(px(h)).object_fit(ObjectFit::Cover))
-                .into_any_element();
+                .into_any_element()
+        };
+        if url.is_empty() {
+            return frame().into_any_element();
         }
-        if self.requested_images.insert(url.to_string()) {
-            let url = url.to_string();
-            self.bg(cx, move |b| b.fetch_image(&url), |_, _, _| {});
+        if self.ready_images.contains(url) {
+            return picture(self.backend.image_path(url));
         }
-        frame.into_any_element()
+        if let Some(at) = self.failed_images.get(url) {
+            if at.elapsed() < IMAGE_RETRY {
+                return frame().into_any_element();
+            }
+            self.failed_images.remove(url);
+            self.requested_images.remove(url);
+        }
+        if !self.requested_images.contains(url) {
+            let path = self.backend.image_path(url);
+            if path.exists() {
+                self.ready_images.insert(url.to_string());
+                return picture(path);
+            }
+            self.requested_images.insert(url.to_string());
+            self.backend.request_image(url);
+            self.ensure_image_poller(cx);
+        }
+        frame().into_any_element()
+    }
+
+    /// Опрашивает очередь загрузки обложек и обновляет экран пачкой (а не по разу на каждую картинку).
+    /// Работает, только пока есть незавершённые задания.
+    fn ensure_image_poller(&mut self, cx: &mut Context<Self>) {
+        if self.image_poller {
+            return;
+        }
+        self.image_poller = true;
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let keep = this
+                .update(cx, |this, cx| {
+                    let done = this.backend.images.take_done();
+                    if !done.is_empty() {
+                        for (url, ok) in done {
+                            if ok {
+                                this.ready_images.insert(url);
+                            } else {
+                                this.failed_images.insert(url, Instant::now());
+                            }
+                        }
+                        cx.notify();
+                    }
+                    let busy = this.backend.images.pending() > 0;
+                    if !busy {
+                        this.image_poller = false;
+                    }
+                    busy
+                })
+                .unwrap_or(false);
+            if !keep {
+                break;
+            }
+        })
+        .detach();
     }
 
     pub fn load_home(&mut self, cx: &mut Context<Self>) {
