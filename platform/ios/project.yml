@@ -33,4 +33,4 @@ targets:
     settings:
       base:
         LIBRARY_SEARCH_PATHS: ["$(SRCROOT)/lib"]
-        OTHER_LDFLAGS: ["-force_load", "$(SRCROOT)/lib/libanilot_mobile.a", "-lc++", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreText", "-framework", "UIKit", "-framework", "Security", "-framework", "SystemConfiguration"]
+        OTHER_LDFLAGS: ["-force_load", "$(SRCROOT)/lib/libanilot_mobile.a", "-lc++", "-framework", "Metal", "-framework", "QuartzCore", "-framework", "CoreGraphics", "-framework", "CoreText", "-framework", "UIKit", "-framework", "Security", "-framework", "SystemConfiguration"]
