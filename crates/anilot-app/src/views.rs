@@ -1,11 +1,12 @@
 //! Вкладки: главная, расписание, поиск, закладки, загрузки; галерея и вход.
 
 use crate::app::*;
+use crate::app::chrono_weekday;
 use crate::backend::{format_size, format_time};
 use crate::theme::{self, pal};
 use anilot_core::anixart::*;
 use anilot_core::{download, settings};
-use gpui::{div, prelude::*, px, AnyElement, Context};
+use gpui::{div, prelude::*, px, rgb, AnyElement, App, Context, Rgba, SharedString};
 
 impl AniLotApp {
     pub fn render_screen(&mut self, screen: Screen, cx: &mut Context<Self>) -> AnyElement {
@@ -17,9 +18,16 @@ impl AniLotApp {
             Screen::Videos(id) => self.render_videos(id, cx),
             Screen::Gallery { urls, index } => self.render_gallery(urls, index, cx),
             Screen::Auth => self.render_auth(cx),
-            Screen::Shikimori => self.render_shikimori(cx),
+            Screen::Catalog => self.render_catalog(cx),
+            Screen::SettingsAccount => self.render_settings_account(cx),
             Screen::Appearance => self.render_appearance(cx),
             Screen::PlaybackSettings => self.render_playback_settings(cx),
+            Screen::SettingsBehavior => self.render_settings_behavior(cx),
+            Screen::Shikimori => self.render_shikimori(cx),
+            Screen::SettingsNetwork => self.render_settings_network(cx),
+            Screen::SettingsData => self.render_settings_data(cx),
+            Screen::SettingsUpdates => self.render_settings_updates(cx),
+            Screen::SettingsAbout => self.render_settings_about(cx),
         }
     }
 
@@ -34,69 +42,315 @@ impl AniLotApp {
         }
     }
 
+    // ───────────────────────── Главная ─────────────────────────
+
+    /// Серая «заготовка» ленты постеров, пока данные грузятся.
+    fn skeleton_strip(&self, cx: &App) -> AnyElement {
+        let p = pal(cx);
+        let mut row = div().flex().gap_3().pb_2().overflow_hidden();
+        for _ in 0..6 {
+            row = row.child(
+                div()
+                    .w(px(124.))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().w(px(124.)).h(px(176.)).rounded_lg().bg(p.surface2))
+                    .child(div().w(px(96.)).h(px(12.)).rounded_md().bg(p.surface2))
+                    .child(div().w(px(60.)).h(px(10.)).rounded_md().bg(p.surface)),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// Заголовок блока главной: акцентная полоска, название и ссылка «Все ›».
+    fn home_header(&mut self, id: &'static str, title: &str, more: Option<HomeMore>, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let mut row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pt_3()
+            .pb_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(div().w(px(4.)).h(px(18.)).flex_shrink_0().rounded_full().bg(p.accent))
+                    .child(div().text_lg().font_weight(gpui::FontWeight::BOLD).truncate().child(title.to_string())),
+            );
+        if let Some(more) = more {
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("{id}-more")))
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .rounded_full()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(p.accent)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(p.surface2))
+                    .child("Все ›")
+                    .on_click(cx.listener(move |this, _, _, cx| match more {
+                        HomeMore::Catalog(kind) => this.open_catalog(kind, cx),
+                        HomeMore::Schedule => this.select_tab(Tab::Schedule, cx),
+                    })),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// Блок главной: заголовок + лента. `optional` — при ошибке или пустом ответе блок скрывается.
+    fn home_block(
+        &mut self,
+        id: &'static str,
+        title: &str,
+        feed: Feed,
+        more: Option<HomeMore>,
+        optional: bool,
+        empty_hint: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let p = pal(cx);
+        let header = self.home_header(id, title, more, cx);
+        let block = div().flex().flex_col().gap_1().child(header);
+        match feed {
+            Feed::Loading => Some(block.child(self.skeleton_strip(cx)).into_any_element()),
+            Feed::Items(items) => Some(block.child(self.strip(id, &items, cx)).into_any_element()),
+            Feed::Empty => match empty_hint {
+                Some(hint) if !optional => Some(block.child(theme::muted(hint.to_string(), &p)).into_any_element()),
+                _ => None,
+            },
+            Feed::Failed(e) if !optional => Some(
+                block
+                    .child(self.error_box(&e, cx))
+                    .child(
+                        div().flex().child(
+                            theme::chip(SharedString::from(format!("{id}-retry")), "↻ Повторить", false, &p)
+                                .on_click(cx.listener(|this, _, _, cx| this.load_home(cx))),
+                        ),
+                    )
+                    .into_any_element(),
+            ),
+            Feed::Failed(_) => None,
+        }
+    }
+
+    /// Быстрые переходы: популярное, расписание, случайное, каталог.
+    fn home_tiles(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let tile = |id: &'static str, icon: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_1()
+                .min_w_0()
+                .h(px(70.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .rounded_xl()
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
+                .cursor_pointer()
+                .hover(move |s| s.bg(p.surface2))
+                .child(div().text_xl().child(icon))
+                .child(div().text_xs().font_weight(gpui::FontWeight::MEDIUM).text_color(p.muted).truncate().child(label))
+        };
+        div()
+            .flex()
+            .gap_2()
+            .child(tile("tile-popular", "🔥", "Популярное").on_click(cx.listener(|this, _, _, cx| this.open_catalog(Catalog::Popular, cx))))
+            .child(tile("tile-schedule", "📅", "Расписание").on_click(cx.listener(|this, _, _, cx| this.select_tab(Tab::Schedule, cx))))
+            .child(tile("tile-random", "🎲", "Случайное").on_click(cx.listener(|this, _, _, cx| {
+                this.bg(
+                    cx,
+                    |b| b.client().random_release().map_err(|e| e.to_string()),
+                    |this, r, cx| match r {
+                        Ok(rel) => this.open_release(rel.id, cx),
+                        Err(e) => this.toast(e, cx),
+                    },
+                );
+            })))
+            .child(tile("tile-catalog", "📚", "Каталог").on_click(cx.listener(|this, _, _, cx| this.open_catalog(Catalog::Ongoing, cx))))
+            .into_any_element()
+    }
+
+    /// Баннеры «Обзор»: широкие карточки с подписью.
+    fn home_banners(&mut self, items: &[Interesting], cx: &mut Context<Self>) -> AnyElement {
+        let (bw, bh) = if crate::host::is_mobile() { (300.0, 168.0) } else { (380.0, 200.0) };
+        let mut row = theme::lock_axis(div().id("banners").flex().gap_3().overflow_x_scroll().pb_2());
+        for (i, it) in items.iter().enumerate() {
+            let Some(rid) = it.release_id() else { continue };
+            let picture = self.poster(&it.image, bw, bh, cx);
+            let mut caption = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_col()
+                .bg(Rgba { a: 0.66, ..rgb(0x000000) })
+                .child(div().font_weight(gpui::FontWeight::BOLD).text_color(rgb(0xFFFFFF)).truncate().child(it.title.clone()));
+            if !it.description.trim().is_empty() {
+                caption = caption.child(div().text_xs().text_color(rgb(0xDDDDE4)).line_clamp(2).child(it.description.trim().to_string()));
+            }
+            row = row.child(
+                div()
+                    .id(("banner", i))
+                    .relative()
+                    .w(px(bw))
+                    .h(px(bh))
+                    .flex_shrink_0()
+                    .rounded_xl()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_release(rid, cx)))
+                    .child(picture)
+                    .child(caption),
+            );
+        }
+        row.into_any_element()
+    }
+
     fn render_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let mut col = div().flex().flex_col().gap_2();
+        let mut col = div().flex().flex_col().gap_1();
         col = col.child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
+                .pb_2()
                 .child(theme::heading("AniLot", &p))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(theme::button("random", "🎲 Случайное", &p, false).on_click(cx.listener(|this, _, _, cx| {
-                            this.bg(
-                                cx,
-                                |b| b.client().random_release().map_err(|e| e.to_string()),
-                                |this, r, cx| match r {
-                                    Ok(rel) => this.open_release(rel.id, cx),
-                                    Err(e) => this.toast(e, cx),
-                                },
-                            );
-                        })))
-                        .child(theme::button("reload", "⟳", &p, false).on_click(cx.listener(|this, _, _, cx| this.load_home(cx)))),
-                ),
+                .child(theme::button("reload", "⟳", &p, false).on_click(cx.listener(|this, _, _, cx| this.load_home(cx)))),
         );
+        col = col.child(self.home_tiles(cx));
 
-        col = col.child(theme::section("Сейчас смотрят", &p));
-        match &self.home_watching {
-            Load::Ready(page) => {
-                let items = page.items.clone();
-                col = col.child(self.strip("watching", &items, cx));
+        // Обзор — баннеры «Интересное»; блок необязательный и пропадает при ошибке сервера.
+        match &self.home_interesting {
+            Load::Ready(items) if items.iter().any(|i| i.release_id().is_some()) => {
+                let items = items.clone();
+                let header = self.home_header("overview", "Обзор", None, cx);
+                col = col.child(header).child(self.home_banners(&items, cx));
             }
-            Load::Failed(e) => {
-                let e = e.clone();
-                col = col.child(self.error_box(&e, cx)).child(
-                    theme::button("home-retry", "↻ Повторить", &p, true).on_click(cx.listener(|this, _, _, cx| this.load_home(cx))),
-                )
+            Load::Loading => {
+                let header = self.home_header("overview", "Обзор", None, cx);
+                let (bw, bh) = if crate::host::is_mobile() { (300.0, 168.0) } else { (380.0, 200.0) };
+                col = col.child(header).child(div().w(px(bw)).h(px(bh)).rounded_xl().bg(p.surface2));
             }
-            _ => col = col.child(self.loading_box(cx)),
+            _ => {}
         }
 
-        col = col.child(theme::section("Рекомендации", &p));
-        match &self.home_recs {
-            Load::Ready(page) if page.items.is_empty() => {
-                col = col.child(theme::muted("Рекомендаций пока нет — оцените несколько тайтлов или добавьте их в закладки.", &p));
+        // Рекомендовано
+        if self.is_authorized() {
+            let feed = Feed::of(&self.home_recs);
+            let hint = "Рекомендаций пока нет — оцените несколько тайтлов или добавьте их в закладки.";
+            if let Some(el) = self.home_block("recs", "Рекомендовано", feed, None, false, Some(hint), cx) {
+                col = col.child(el);
             }
+        } else {
+            let header = self.home_header("recs", "Рекомендовано", None, cx);
+            col = col.child(header).child(
+                theme::card(&p)
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().child(theme::muted("Войдите в аккаунт Anixart, чтобы видеть персональные рекомендации.", &p)))
+                    .child(theme::button("home-login", "Войти", &p, true).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| this.push(Screen::Auth, cx)))),
+            );
+        }
+
+        // Онгоинги → сегодня в эфире → анонсы → вышедшее → популярное
+        let row_feed = |this: &Self, kind: Catalog| this.home_rows.get(&kind).map(Feed::of).unwrap_or(Feed::Loading);
+        let feed = row_feed(self, Catalog::Ongoing);
+        if let Some(el) = self.home_block("ongoing", "Онгоинги", feed, Some(HomeMore::Catalog(Catalog::Ongoing)), false, None, cx) {
+            col = col.child(el);
+        }
+
+        let today = match &self.schedule {
+            Load::Ready(sch) => {
+                let items = sch.days.get(chrono_weekday()).map(|d| d.1.clone()).unwrap_or_default();
+                if items.is_empty() { Feed::Empty } else { Feed::Items(items) }
+            }
+            Load::Failed(e) => Feed::Failed(e.clone()),
+            _ => Feed::Loading,
+        };
+        if let Some(el) = self.home_block("today", "Сегодня в эфире", today, Some(HomeMore::Schedule), true, None, cx) {
+            col = col.child(el);
+        }
+
+        for (id, title, kind) in [
+            ("announced", "Анонсы", Catalog::Announced),
+            ("finished", "Вышедшее", Catalog::Finished),
+            ("popular", "Популярное", Catalog::Popular),
+        ] {
+            let feed = row_feed(self, kind);
+            if let Some(el) = self.home_block(id, title, feed, Some(HomeMore::Catalog(kind)), false, None, cx) {
+                col = col.child(el);
+            }
+        }
+
+        let feed = Feed::of(&self.home_discussing);
+        if let Some(el) = self.home_block("discussing", "Обсуждаемое", feed, None, true, None, cx) {
+            col = col.child(el);
+        }
+        let feed = Feed::of(&self.home_watching);
+        if let Some(el) = self.home_block("watching", "Сейчас смотрят", feed, None, false, None, cx) {
+            col = col.child(el);
+        }
+        col.into_any_element()
+    }
+
+    // ───────────────────────── Каталог ─────────────────────────
+
+    fn render_catalog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap_3().child(self.back_header("Каталог", cx));
+        let mut chips = div().flex().flex_wrap().gap_2();
+        for (i, kind) in Catalog::ALL.into_iter().enumerate() {
+            chips = chips.child(
+                theme::chip(("catalog", i), kind.label(), self.catalog_kind == kind, &p)
+                    .on_click(cx.listener(move |this, _, _, cx| this.load_catalog(kind, 0, cx))),
+            );
+        }
+        col = col.child(chips);
+        match &self.catalog {
             Load::Ready(page) => {
-                let items = page.items.clone();
-                col = col.child(self.strip("recs", &items, cx));
+                let (items, has_next) = (page.items.clone(), page.has_next());
+                if items.is_empty() {
+                    col = col.child(theme::muted("Здесь пока пусто", &p));
+                }
+                for (i, r) in items.iter().enumerate() {
+                    col = col.child(self.release_row("catalog", i, r, cx));
+                }
+                if has_next {
+                    col = col.child(theme::button("more-catalog", "Показать ещё", &p, false).on_click(cx.listener(|this, _, _, cx| {
+                        let (k, n) = (this.catalog_kind, this.catalog_page + 1);
+                        this.load_catalog(k, n, cx)
+                    })));
+                }
             }
             Load::Failed(e) => {
                 let e = e.clone();
                 col = col.child(self.error_box(&e, cx)).child(
-                    theme::button("recs-retry", "↻ Повторить", &p, false).on_click(cx.listener(|this, _, _, cx| this.load_home(cx))),
-                )
+                    theme::button("catalog-retry", "↻ Повторить", &p, true).on_click(cx.listener(|this, _, _, cx| {
+                        let k = this.catalog_kind;
+                        this.load_catalog(k, 0, cx)
+                    })),
+                );
             }
-            Load::Loading => col = col.child(self.loading_box(cx)),
-            Load::Idle => {
-                col = col.child(theme::muted("Войдите в аккаунт Anixart, чтобы видеть персональные рекомендации.", &p)).child(
-                    theme::button("home-login", "Войти", &p, true).on_click(cx.listener(|this, _, _, cx| this.push(Screen::Auth, cx))),
-                )
-            }
+            _ => col = col.child(self.loading_box(cx)),
         }
         col.into_any_element()
     }
@@ -321,10 +575,63 @@ impl AniLotApp {
             .flex_col()
             .gap_3()
             .max_w(px(480.))
-            .child(self.back_header("Вход в Anixart", cx))
-            .child(theme::muted("Войдите в аккаунт Anixart: закладки, история, оценки и синхронизация с Shikimori работают только после входа.", &p))
-            .child(self.auth_login.clone())
-            .child(self.auth_password.clone());
+            .child(self.back_header("Вход в Anixart", cx));
+
+        // Запомненные аккаунты: достаточно нажать на нужный.
+        let accounts = self.saved_accounts.clone();
+        if !accounts.is_empty() {
+            col = col.child(theme::section("Сохранённые аккаунты", &p));
+            for (i, acc) in accounts.into_iter().enumerate() {
+                let (login_in, login_del) = (acc.login.clone(), acc.login.clone());
+                let initial = acc.display_name().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .p_2()
+                        .rounded_xl()
+                        .bg(p.surface)
+                        .border_1()
+                        .border_color(p.border)
+                        .child(
+                            div()
+                                .id(("saved-acc", i))
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .p_1()
+                                .rounded_lg()
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(p.surface2))
+                                .on_click(cx.listener(move |this, _, _, cx| this.sign_in_saved(&login_in, cx)))
+                                .child(crate::settings_ui::avatar(&initial, 40., &p))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).truncate().child(acc.display_name().to_string()))
+                                        .child(theme::muted(if self.auth_busy { "Входим…" } else { "Нажмите, чтобы войти" }, &p)),
+                                ),
+                        )
+                        .child(
+                            theme::chip(("saved-del", i), "Забыть", false, &p)
+                                .on_click(cx.listener(move |this, _, _, cx| this.forget_saved(&login_del, cx))),
+                        ),
+                );
+            }
+            col = col.child(theme::muted("или войдите с другим аккаунтом", &p));
+        } else {
+            col = col.child(theme::muted("Войдите в аккаунт Anixart: закладки, история, оценки и синхронизация с Shikimori работают только после входа.", &p));
+        }
+
+        col = col.child(self.auth_login.clone()).child(self.auth_password.clone());
+        let remember = self.settings.remember_password;
+        col = col.child(self.toggle_row("t-remember-auth", "Запомнить пароль на этом устройстве", remember, cx, |t| t.settings.remember_password = !t.settings.remember_password));
         if let Some(e) = &self.auth_error {
             col = col.child(self.error_box(e, cx));
         }
@@ -334,6 +641,32 @@ impl AniLotApp {
         );
         col = col.child(theme::muted("Регистрация и восстановление пароля — на сайте Anixart.", &p));
         col.into_any_element()
+    }
+}
+
+/// Куда ведёт ссылка «Все ›» в заголовке блока главной.
+#[derive(Clone, Copy)]
+pub enum HomeMore {
+    Catalog(Catalog),
+    Schedule,
+}
+
+/// Состояние ленты для отрисовки блока главной.
+pub enum Feed {
+    Loading,
+    Empty,
+    Failed(String),
+    Items(Vec<Release>),
+}
+
+impl Feed {
+    pub fn of(load: &Load<Page<Release>>) -> Feed {
+        match load {
+            Load::Ready(page) if page.items.is_empty() => Feed::Empty,
+            Load::Ready(page) => Feed::Items(page.items.clone()),
+            Load::Failed(e) => Feed::Failed(e.clone()),
+            Load::Idle | Load::Loading => Feed::Loading,
+        }
     }
 }
 

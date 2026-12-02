@@ -50,7 +50,17 @@ impl Http {
     /// Агент для обложек: отдельный пул соединений и короткие таймауты,
     /// чтобы медленный CDN не мешал запросам к API (и входу в аккаунт).
     pub fn for_images() -> Self {
-        Self::with_timeouts(4, 15)
+        // Много параллельных загрузок с одного CDN: держим пул открытых соединений, чтобы не
+        // проходить TLS-рукопожатие заново для каждой обложки (по умолчанию в ureq — всего 3 на хост).
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(15)))
+            .timeout_connect(Some(Duration::from_secs(4)))
+            .user_agent(BROWSER_USER_AGENT)
+            .max_idle_connections(64)
+            .max_idle_connections_per_host(16)
+            .build();
+        Self { agent: config.into() }
     }
 
     /// Агент с заданными таймаутами (секунды): на соединение и на весь запрос.

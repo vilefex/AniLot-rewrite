@@ -59,8 +59,6 @@ pub struct Settings {
     /// Предпочитаемое качество: «1080», «720», «auto»…
     pub preferred_quality: String,
     pub playback_speed: f32,
-    /// Размер «ручного» пропуска, секунд (по умолчанию 85).
-    pub default_skip_secs: u32,
     pub auto_next: bool,
     pub remember_source: bool,
     pub aniskip: bool,
@@ -68,7 +66,8 @@ pub struct Settings {
     pub save_position: bool,
     pub mark_watched: bool,
     pub sync_progress: bool,
-    pub notifications: bool,
+    /// Запоминать логин и пароль Anixart на устройстве, чтобы входить одним нажатием.
+    pub remember_password: bool,
     pub max_cache_bytes: u64,
     /// Резервный адрес API.
     pub alternative_connection: bool,
@@ -90,7 +89,6 @@ impl Default for Settings {
             player: DefaultPlayer::Mpv,
             preferred_quality: "1080".into(),
             playback_speed: 1.0,
-            default_skip_secs: 85,
             auto_next: true,
             remember_source: true,
             aniskip: true,
@@ -98,7 +96,7 @@ impl Default for Settings {
             save_position: true,
             mark_watched: true,
             sync_progress: true,
-            notifications: true,
+            remember_password: true,
             max_cache_bytes: 512 * 1024 * 1024,
             alternative_connection: false,
             image_proxy_enabled: true,
@@ -186,9 +184,124 @@ pub fn clear_search_history(storage: &Storage) {
     storage.remove("search_history");
 }
 
+// ───────────────────────── Сохранённые аккаунты ─────────────────────────
+
+/// Запомненный вход. Пароль хранится в закрытом каталоге данных приложения и не в открытом виде
+/// (лёгкая обфускация, **не** шифрование: защищает от случайного просмотра `store.json`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SavedAccount {
+    /// Логин или e-mail так, как их ввёл пользователь.
+    pub login: String,
+    /// Имя профиля, которое вернул сервер (для сопоставления с текущей сессией).
+    pub profile_login: String,
+    pub secret: String,
+    pub last_used: f64,
+}
+
+impl SavedAccount {
+    /// Подпись в списке: имя профиля, иначе введённый логин.
+    pub fn display_name(&self) -> &str {
+        if self.profile_login.is_empty() {
+            &self.login
+        } else {
+            &self.profile_login
+        }
+    }
+
+    /// Это тот же аккаунт, что и `name` (логин, e-mail или имя профиля, без учёта регистра).
+    pub fn matches(&self, name: &str) -> bool {
+        let name = name.trim();
+        !name.is_empty()
+            && (self.login.eq_ignore_ascii_case(name) || self.profile_login.eq_ignore_ascii_case(name))
+    }
+
+    pub fn password(&self) -> Option<String> {
+        deobfuscate(&self.secret)
+    }
+}
+
+const ACCOUNTS_KEY: &str = "saved_accounts";
+const MAX_ACCOUNTS: usize = 5;
+const OBFUSCATION_KEY: &[u8] = b"AniLot/saved-login/v1";
+
+fn xor(data: &[u8]) -> Vec<u8> {
+    data.iter().enumerate().map(|(i, b)| b ^ OBFUSCATION_KEY[i % OBFUSCATION_KEY.len()]).collect()
+}
+
+fn obfuscate(plain: &str) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(xor(plain.as_bytes()))
+}
+
+fn deobfuscate(text: &str) -> Option<String> {
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::STANDARD.decode(text).ok()?;
+    String::from_utf8(xor(&raw)).ok()
+}
+
+/// Сохранённые аккаунты: последние использованные — первыми.
+pub fn saved_accounts(storage: &Storage) -> Vec<SavedAccount> {
+    let mut list: Vec<SavedAccount> = storage.get(ACCOUNTS_KEY).unwrap_or_default();
+    list.retain(|a| !a.login.is_empty() && a.password().is_some());
+    list.sort_by(|a, b| b.last_used.partial_cmp(&a.last_used).unwrap_or(std::cmp::Ordering::Equal));
+    list
+}
+
+/// Запоминает (или обновляет) вход после успешной авторизации.
+pub fn remember_account(storage: &Storage, login: &str, profile_login: &str, password: &str) {
+    let login = login.trim();
+    if login.is_empty() || password.is_empty() {
+        return;
+    }
+    let entry = SavedAccount {
+        login: login.to_string(),
+        profile_login: profile_login.trim().to_string(),
+        secret: obfuscate(password),
+        last_used: crate::storage::now_secs(),
+    };
+    storage.update::<Vec<SavedAccount>, _>(ACCOUNTS_KEY, |list| {
+        list.retain(|a| !(a.matches(&entry.login) || (!entry.profile_login.is_empty() && a.matches(&entry.profile_login))));
+        list.insert(0, entry);
+        list.truncate(MAX_ACCOUNTS);
+    });
+}
+
+/// Забывает сохранённый пароль аккаунта.
+pub fn forget_account(storage: &Storage, login: &str) {
+    storage.update::<Vec<SavedAccount>, _>(ACCOUNTS_KEY, |list| list.retain(|a| !a.matches(login)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_accounts_roundtrip() {
+        let s = Storage::memory();
+        remember_account(&s, "me@mail.ru", "Neko", "p@ss вордЪ");
+        remember_account(&s, "other", "", "123");
+        let list = saved_accounts(&s);
+        assert_eq!(list.len(), 2);
+        let me = list.iter().find(|a| a.matches("neko")).unwrap();
+        assert_eq!(me.password().as_deref(), Some("p@ss вордЪ"));
+        assert_ne!(me.secret, "p@ss вордЪ", "пароль не должен лежать открытым текстом");
+        // повторный вход обновляет запись, а не дублирует
+        remember_account(&s, "me@mail.ru", "Neko", "new");
+        assert_eq!(saved_accounts(&s).len(), 2);
+        assert_eq!(saved_accounts(&s)[0].password().as_deref(), Some("new"));
+        forget_account(&s, "NEKO");
+        assert_eq!(saved_accounts(&s).len(), 1);
+    }
+
+    #[test]
+    fn old_settings_without_new_fields_still_load() {
+        let s = Storage::memory();
+        s.set("settings", &serde_json::json!({"theme": "Light", "notifications": true, "default_skip_secs": 85}));
+        let loaded = Settings::load(&s);
+        assert_eq!(loaded.theme, Theme::Light);
+        assert!(loaded.remember_password);
+    }
 
     #[test]
     fn history_is_deduplicated_and_capped() {

@@ -1,13 +1,13 @@
 //! Корневое представление: вкладки, стек экранов, асинхронные запросы, кэш обложек.
 
-use crate::backend::{Backend, LOGIN_KEY, PROFILE_KEY, TOKEN_KEY};
+use crate::backend::{image_key, Backend, LOGIN_KEY, PROFILE_KEY, TOKEN_KEY};
 use crate::host;
 use crate::icons::{self, Icon};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, pal, Palette};
 use anilot_core::anixart::*;
 use anilot_core::aniskip::SkipMarkers;
-use anilot_core::settings::{self, Settings};
+use anilot_core::settings::{self, SavedAccount, Settings};
 use anilot_core::sources::ResolvedMedia;
 use anilot_core::update::UpdateInfo;
 use gpui::{
@@ -67,9 +67,18 @@ pub enum Screen {
     Videos(i64),
     Gallery { urls: Vec<String>, index: usize },
     Auth,
-    Shikimori,
+    /// Подборки каталога: онгоинги, анонсы, вышедшее, популярное…
+    Catalog,
+    // Разделы настроек
+    SettingsAccount,
     Appearance,
     PlaybackSettings,
+    SettingsBehavior,
+    Shikimori,
+    SettingsNetwork,
+    SettingsData,
+    SettingsUpdates,
+    SettingsAbout,
 }
 
 pub enum Load<T> {
@@ -157,6 +166,15 @@ pub struct AniLotApp {
 
     pub home_watching: Load<Page<Release>>,
     pub home_recs: Load<Page<Release>>,
+    /// Баннеры «Обзор» (необязательный блок: при ошибке просто скрывается).
+    pub home_interesting: Load<Vec<Interesting>>,
+    /// Блоки главной: онгоинги, анонсы, вышедшее, популярное.
+    pub home_rows: HashMap<Catalog, Load<Page<Release>>>,
+    pub home_discussing: Load<Page<Release>>,
+
+    pub catalog_kind: Catalog,
+    pub catalog: Load<Page<Release>>,
+    pub catalog_page: i32,
     pub schedule: Load<Schedule>,
     pub schedule_day: usize,
 
@@ -180,6 +198,8 @@ pub struct AniLotApp {
     pub auth_password: Entity<TextField>,
     pub auth_error: Option<String>,
     pub auth_busy: bool,
+    /// Запомненные входы (выбираются одним нажатием на экране входа).
+    pub saved_accounts: Vec<SavedAccount>,
 
     pub shiki: ShikiUi,
     pub update: Option<Result<UpdateInfo, String>>,
@@ -221,6 +241,7 @@ impl AniLotApp {
         shiki.client_id.update(cx, |f, cx| f.set_text(&settings.shikimori_client_id, cx));
         shiki.client_secret.update(cx, |f, cx| f.set_text(&settings.shikimori_client_secret, cx));
 
+        let saved_accounts = settings::saved_accounts(&backend.storage);
         let login: String = backend.storage.get(LOGIN_KEY).unwrap_or_default();
         let profile_id: i64 = backend.storage.get(PROFILE_KEY).unwrap_or(0);
 
@@ -239,6 +260,12 @@ impl AniLotApp {
             profile_id,
             home_watching: Load::Idle,
             home_recs: Load::Idle,
+            home_interesting: Load::Idle,
+            home_rows: HashMap::new(),
+            home_discussing: Load::Idle,
+            catalog_kind: Catalog::Popular,
+            catalog: Load::Idle,
+            catalog_page: 0,
             schedule: Load::Idle,
             schedule_day: chrono_weekday(),
             search_field,
@@ -258,11 +285,13 @@ impl AniLotApp {
             auth_password,
             auth_error: None,
             auth_busy: false,
+            saved_accounts,
             shiki,
             update: None,
             update_busy: false,
         };
         app.load_home(cx);
+        app.revalidate_session(cx);
         let max = app.settings.max_cache_bytes;
         let b = app.backend.clone();
         cx.background_spawn(async move { b.trim_image_cache(max) }).detach();
@@ -340,6 +369,7 @@ impl AniLotApp {
     }
 
     /// Обложка из кэша; если файла ещё нет — ставит загрузку в очередь и показывает заглушку.
+    /// Небольшие картинки (постеры) хранятся в виде уменьшенных копий — так лента грузится и рисуется быстрее.
     pub fn poster(&mut self, url: &str, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
         let bg = pal(cx).surface2;
         let frame = move || div().w(px(w)).h(px(h)).flex_shrink_0().rounded_lg().overflow_hidden().bg(bg);
@@ -351,24 +381,26 @@ impl AniLotApp {
         if url.is_empty() {
             return frame().into_any_element();
         }
-        if self.ready_images.contains(url) {
-            return picture(self.backend.image_path(url));
+        let thumb = w.max(h) <= 420.0;
+        let key = image_key(url, thumb);
+        if self.ready_images.contains(&key) {
+            return picture(self.backend.image_path(url, thumb));
         }
-        if let Some(at) = self.failed_images.get(url) {
+        if let Some(at) = self.failed_images.get(&key) {
             if at.elapsed() < IMAGE_RETRY {
                 return frame().into_any_element();
             }
-            self.failed_images.remove(url);
-            self.requested_images.remove(url);
+            self.failed_images.remove(&key);
+            self.requested_images.remove(&key);
         }
-        if !self.requested_images.contains(url) {
-            let path = self.backend.image_path(url);
+        if !self.requested_images.contains(&key) {
+            let path = self.backend.image_path(url, thumb);
             if path.exists() {
-                self.ready_images.insert(url.to_string());
+                self.ready_images.insert(key);
                 return picture(path);
             }
-            self.requested_images.insert(url.to_string());
-            self.backend.request_image(url);
+            self.requested_images.insert(key);
+            self.backend.request_image(url, thumb);
             self.ensure_image_poller(cx);
         }
         frame().into_any_element()
@@ -382,7 +414,7 @@ impl AniLotApp {
         }
         self.image_poller = true;
         cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(Duration::from_millis(120)).await;
+            cx.background_executor().timer(Duration::from_millis(60)).await;
             let keep = this
                 .update(cx, |this, cx| {
                     let done = this.backend.images.take_done();
@@ -410,14 +442,43 @@ impl AniLotApp {
         .detach();
     }
 
+    /// Блоки главной, которые идут сразу после «Рекомендовано».
+    pub const HOME_ROWS: [Catalog; 4] = [Catalog::Ongoing, Catalog::Announced, Catalog::Finished, Catalog::Popular];
+
     pub fn load_home(&mut self, cx: &mut Context<Self>) {
         self.home_watching = Load::Loading;
         self.home_recs = Load::Loading;
+        self.home_interesting = Load::Loading;
+        self.home_discussing = Load::Loading;
+        for kind in Self::HOME_ROWS {
+            self.home_rows.insert(kind, Load::Loading);
+            self.bg(
+                cx,
+                move |b| b.client().catalog(kind, 0).map_err(|e| e.to_string()),
+                move |this, r, _| {
+                    this.home_rows.insert(kind, r.map(Load::Ready).unwrap_or_else(Load::Failed));
+                },
+            );
+        }
+        self.bg(
+            cx,
+            |b| b.client().discover_interesting().map_err(|e| e.to_string()),
+            |this, r, _| this.home_interesting = r.map(Load::Ready).unwrap_or_else(Load::Failed),
+        );
+        self.bg(
+            cx,
+            |b| b.client().discover_discussing().map_err(|e| e.to_string()),
+            |this, r, _| this.home_discussing = r.map(Load::Ready).unwrap_or_else(Load::Failed),
+        );
         self.bg(
             cx,
             |b| b.client().discover_watching(0).map_err(|e| e.to_string()),
             |this, r, _| this.home_watching = r.map(Load::Ready).unwrap_or_else(Load::Failed),
         );
+        // Расписание нужно главной для блока «Сегодня в эфире».
+        if !matches!(self.schedule, Load::Ready(_) | Load::Loading) {
+            self.load_schedule(cx);
+        }
         if self.is_authorized() {
             self.bg(
                 cx,
@@ -443,6 +504,58 @@ impl AniLotApp {
         } else {
             self.home_recs = Load::Idle;
         }
+    }
+
+    /// Открывает экран подборок каталога на выбранной вкладке.
+    pub fn open_catalog(&mut self, kind: Catalog, cx: &mut Context<Self>) {
+        self.push(Screen::Catalog, cx);
+        self.load_catalog(kind, 0, cx);
+    }
+
+    pub fn load_catalog(&mut self, kind: Catalog, page: i32, cx: &mut Context<Self>) {
+        self.catalog_kind = kind;
+        self.catalog_page = page;
+        if page == 0 {
+            self.catalog = Load::Loading;
+            self.scrolls.remove(&self.scroll_key());
+        }
+        self.bg(
+            cx,
+            move |b| b.client().catalog(kind, page).map_err(|e| e.to_string()),
+            move |this, r, _| {
+                // Пока грузилась страница, пользователь мог переключить вкладку.
+                if this.catalog_kind != kind {
+                    return;
+                }
+                match r {
+                    Ok(mut new) => {
+                        if page > 0 {
+                            if let Load::Ready(old) = &mut this.catalog {
+                                let mut items = std::mem::take(&mut old.items);
+                                items.append(&mut new.items);
+                                new.items = items;
+                            }
+                        }
+                        this.catalog = Load::Ready(new);
+                    }
+                    Err(e) => this.catalog = Load::Failed(e),
+                }
+            },
+        );
+    }
+
+    /// Переключение вкладки нижней панели (общий путь для панели и ссылок «Всё расписание»).
+    pub fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        match tab {
+            Tab::Schedule if matches!(self.schedule, Load::Idle | Load::Failed(_)) => self.load_schedule(cx),
+            Tab::Lists if matches!(self.list, Load::Idle) && self.is_authorized() => {
+                let s = self.list_source;
+                self.load_list(s, 0, cx)
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     pub fn load_schedule(&mut self, cx: &mut Context<Self>) {
@@ -531,6 +644,7 @@ impl AniLotApp {
         );
     }
 
+    /// Вход по тому, что введено в полях.
     pub fn sign_in(&mut self, cx: &mut Context<Self>) {
         let login = self.auth_login.read(cx).text().trim().to_string();
         let password = self.auth_password.read(cx).text().to_string();
@@ -539,12 +653,43 @@ impl AniLotApp {
             cx.notify();
             return;
         }
+        self.sign_in_with(login, password, false, cx);
+    }
+
+    /// Вход одним нажатием по запомненному аккаунту.
+    pub fn sign_in_saved(&mut self, login: &str, cx: &mut Context<Self>) {
+        if self.auth_busy {
+            return;
+        }
+        let Some(account) = self.saved_accounts.iter().find(|a| a.login == login).cloned() else { return };
+        let Some(password) = account.password() else {
+            self.auth_error = Some("Не удалось прочитать сохранённый пароль — введите его вручную".into());
+            cx.notify();
+            return;
+        };
+        self.auth_login.update(cx, |f, cx| f.set_text(&account.login, cx));
+        self.sign_in_with(account.login, password, false, cx);
+    }
+
+    /// Убирает сохранённый пароль (сам аккаунт Anixart остаётся как был).
+    pub fn forget_saved(&mut self, login: &str, cx: &mut Context<Self>) {
+        settings::forget_account(&self.backend.storage, login);
+        self.saved_accounts = settings::saved_accounts(&self.backend.storage);
+        self.toast("Сохранённый пароль удалён", cx);
+    }
+
+    /// `silent` — тихий повторный вход при истёкшей сессии: без закрытия экранов и лишних сообщений.
+    fn sign_in_with(&mut self, login: String, password: String, silent: bool, cx: &mut Context<Self>) {
         self.auth_busy = true;
         self.auth_error = None;
+        cx.notify();
+        let remember = self.settings.remember_password;
+        let typed = login.clone();
+        let typed_password = password.clone();
         self.bg(
             cx,
             move |b| b.client().sign_in(&login, &password).map_err(|e| e.to_string()),
-            |this, r, cx| {
+            move |this, r, cx| {
                 this.auth_busy = false;
                 match r {
                     Ok(session) => {
@@ -552,12 +697,24 @@ impl AniLotApp {
                         this.backend.storage.set(TOKEN_KEY, &session.token);
                         this.backend.storage.set(PROFILE_KEY, &session.profile_id);
                         this.backend.storage.set(LOGIN_KEY, &session.login);
+                        if remember {
+                            settings::remember_account(&this.backend.storage, &typed, &session.login, &typed_password);
+                        }
+                        this.saved_accounts = settings::saved_accounts(&this.backend.storage);
                         this.login = session.login;
                         this.profile_id = session.profile_id;
                         this.auth_password.update(cx, |f, cx| f.set_text("", cx));
-                        this.stack.clear();
-                        this.toast("Вы вошли в аккаунт", cx);
+                        if !silent {
+                            this.stack.clear();
+                            this.toast("Вы вошли в аккаунт", cx);
+                        }
+                        this.list = Load::Idle;
                         this.load_home(cx);
+                    }
+                    Err(e) if silent => {
+                        this.toast(format!("Сессия истекла, войдите снова ({e})"), cx);
+                        this.sign_out_quiet();
+                        this.push(Screen::Auth, cx);
                     }
                     Err(e) => this.auth_error = Some(e),
                 }
@@ -565,7 +722,33 @@ impl AniLotApp {
         );
     }
 
-    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+    /// При запуске проверяет, что запомненная сессия ещё жива. Если сервер отверг токен и пароль
+    /// сохранён — тихо входит заново, чтобы пользователю не приходилось вводить данные снова.
+    pub fn revalidate_session(&mut self, cx: &mut Context<Self>) {
+        if !self.is_authorized() || self.profile_id <= 0 {
+            return;
+        }
+        let pid = self.profile_id;
+        self.bg(
+            cx,
+            move |b| b.client().session_valid(pid),
+            |this, r, cx| {
+                // Нет сети (Err) или токен рабочий — ничего не делаем.
+                if !matches!(r, Ok(false)) {
+                    return;
+                }
+                let account = this.saved_accounts.iter().find(|a| a.matches(&this.login)).cloned();
+                match account.and_then(|a| a.password().map(|p| (a.login, p))) {
+                    Some((login, password)) => this.sign_in_with(login, password, true, cx),
+                    // Пароль не сохранён: код ответа сервера не даёт уверенности, что сессия
+                    // действительно истекла, поэтому пользователя не разлогиниваем.
+                    None => {}
+                }
+            },
+        );
+    }
+
+    fn sign_out_quiet(&mut self) {
         self.backend.token = None;
         self.backend.storage.remove(TOKEN_KEY);
         self.backend.storage.remove(PROFILE_KEY);
@@ -574,32 +757,45 @@ impl AniLotApp {
         self.profile = Load::Idle;
         self.list = Load::Idle;
         self.home_recs = Load::Idle;
+    }
+
+    /// Выход из аккаунта. Запомненные пароли остаются — войти снова можно одним нажатием.
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.sign_out_quiet();
         self.toast("Вы вышли из аккаунта", cx);
     }
 
     // ───────────── компоненты ─────────────
 
-    /// Горизонтальная лента постеров (главная).
+    /// Горизонтальная лента постеров (главная): оценка поверх обложки, под названием — серии или год.
     pub fn strip(&mut self, id: &'static str, items: &[Release], cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
+        let (pw, ph) = (124.0, 176.0);
         let mut row = theme::lock_axis(div().id(id).flex().gap_3().overflow_x_scroll().pb_2());
         for (i, r) in items.iter().enumerate() {
             let rid = r.id;
             let title = r.title().to_string();
-            let poster = self.poster(&r.image, 124.0, 176.0, cx);
-            row = row.child(
-                div()
-                    .id((id, i))
-                    .w(px(124.))
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_release(rid, cx)))
-                    .child(poster)
-                    .child(div().text_sm().text_color(p.text).line_clamp(2).child(title)),
-            );
+            let sub = if !r.episodes_text().is_empty() { r.episodes_text() } else { r.year.clone() };
+            let poster = self.poster(&r.image, pw, ph, cx);
+            let mut cover = div().relative().w(px(pw)).h(px(ph)).flex_shrink_0().child(poster);
+            if r.grade > 0.0 {
+                cover = cover.child(theme::badge(format!("★ {:.1}", r.grade), &p).absolute().top_1().left_1());
+            }
+            let mut card = div()
+                .id((id, i))
+                .w(px(pw))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.open_release(rid, cx)))
+                .child(cover)
+                .child(div().text_sm().text_color(p.text).line_clamp(2).child(title));
+            if !sub.is_empty() {
+                card = card.child(div().text_xs().text_color(p.muted).truncate().child(sub));
+            }
+            row = row.child(card);
         }
         row.into_any_element()
     }
@@ -685,7 +881,7 @@ fn card_text(text: &str, color: gpui::Rgba, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn chrono_weekday() -> usize {
+pub(crate) fn chrono_weekday() -> usize {
     // 0 — понедельник. Считаем по UNIX-времени (1 января 1970 — четверг).
     let days = (anilot_core::storage::now_secs() / 86400.0) as u64;
     ((days + 3) % 7) as usize
@@ -713,6 +909,8 @@ impl gpui::Render for AniLotApp {
 
         let p = pal(cx);
         let mobile = host::is_mobile();
+        // Обложки, запрошенные в этом кадре (текущий экран), обгоняют хвост предыдущей очереди.
+        self.backend.images.new_batch();
 
         // Значки статус-бара: светлые на тёмной теме и наоборот (меняем только при смене темы).
         let light_icons = self.settings.theme == settings::Theme::Dark;
@@ -798,18 +996,7 @@ impl gpui::Render for AniLotApp {
                         .overflow_hidden()
                         .cursor_pointer()
                         .text_color(color)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.tab = tab;
-                            match tab {
-                                Tab::Schedule if matches!(this.schedule, Load::Idle) => this.load_schedule(cx),
-                                Tab::Lists if matches!(this.list, Load::Idle) && this.is_authorized() => {
-                                    let s = this.list_source;
-                                    this.load_list(s, 0, cx)
-                                }
-                                _ => {}
-                            }
-                            cx.notify();
-                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| this.select_tab(tab, cx)))
                         .child(
                             div()
                                 .w(px(48.))

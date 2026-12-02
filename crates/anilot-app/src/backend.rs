@@ -6,7 +6,7 @@ use anilot_core::images::{self, ImageOptions};
 use anilot_core::settings::Settings;
 use anilot_core::storage::Storage;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once};
 
 #[derive(Clone)]
@@ -88,12 +88,15 @@ impl Backend {
         self.data_dir.join("images")
     }
 
-    /// Путь файла в кэше изображений для URL.
-    pub fn image_path(&self, url: &str) -> PathBuf {
+    /// Путь файла в кэше изображений. Миниатюры (`thumb`) лежат отдельно от оригиналов.
+    pub fn image_path(&self, url: &str, thumb: bool) -> PathBuf {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         // http/https-варианты одной ссылки делят один файл кэша
         images::upgrade_https(url).hash(&mut h);
+        if thumb {
+            return self.image_dir().join(format!("{:016x}_s.jpg", h.finish()));
+        }
         let ext = url
             .split(['?', '#'])
             .next()
@@ -104,12 +107,16 @@ impl Backend {
     }
 
     /// Ставит загрузку обложки в очередь (не блокирует вызывающий поток).
-    pub fn request_image(&self, url: &str) {
+    pub fn request_image(&self, url: &str, thumb: bool) {
         self.images.enqueue(ImageJob {
+            key: image_key(url, thumb),
             url: url.to_string(),
-            path: self.image_path(url),
+            path: self.image_path(url, thumb),
+            thumb,
             http: self.http_img.clone(),
             opts: self.image_opts.clone(),
+            batch: 0,
+            seq: 0,
         });
     }
 
@@ -161,12 +168,30 @@ fn image_options(settings: &Settings) -> ImageOptions {
     }
 }
 
+/// Большая сторона миниатюры, px. Постер в ленте — ~176 px; запас под экраны с плотностью 3×.
+pub const THUMB_SIDE: u32 = 560;
+
+/// Ключ изображения в таблицах состояния приложения: ссылка + размер (миниатюра / оригинал).
+pub fn image_key(url: &str, thumb: bool) -> String {
+    if thumb {
+        format!("{url}\u{1}s")
+    } else {
+        url.to_string()
+    }
+}
+
 /// Задание на загрузку обложки.
 pub struct ImageJob {
+    pub key: String,
     pub url: String,
     pub path: PathBuf,
+    /// Сохранить уменьшенную копию (для постеров), а не оригинал (для галереи).
+    pub thumb: bool,
     pub http: Http,
     pub opts: ImageOptions,
+    /// Заполняются очередью: пачка (новый экран важнее старого) и порядковый номер внутри неё.
+    pub batch: u64,
+    pub seq: u64,
 }
 
 impl ImageJob {
@@ -179,13 +204,16 @@ impl ImageJob {
             let _ = std::fs::create_dir_all(dir);
         }
         let Ok(bytes) = images::fetch(&self.http, &self.url, &self.opts) else { return false };
+        // Миниатюра: меньше байт на диске, быстрее декодирование и загрузка в видеопамять.
+        let bytes = if self.thumb { images::downscale(&bytes, THUMB_SIDE).unwrap_or(bytes) } else { bytes };
         // Атомарная запись: недокачанный файл не будет принят за готовую обложку.
         let tmp = self.path.with_extension("part");
         std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &self.path).is_ok()
     }
 }
 
-const IMAGE_WORKERS: usize = 6;
+/// Параллельных загрузок обложек. Лента главной — это 50–100 картинок сразу.
+const IMAGE_WORKERS: usize = if cfg!(any(target_os = "android", target_os = "ios")) { 8 } else { 12 };
 
 #[derive(Default)]
 struct LoaderInner {
@@ -194,6 +222,8 @@ struct LoaderInner {
     done: Mutex<Vec<(String, bool)>>,
     pending: AtomicUsize,
     started: Once,
+    batch: AtomicU64,
+    seq: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -201,15 +231,25 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Очередь загрузки обложек на собственных потоках (не на исполнителе GPUI).
-/// Последние запрошенные обложки грузятся первыми — это то, что сейчас на экране.
+///
+/// Приоритет: сначала самая свежая «пачка» (всё, что запросил последний кадр — то есть текущий экран),
+/// а внутри пачки — по порядку запроса (сверху вниз, слева направо). Раньше очередь была просто стеком,
+/// и первыми грузились последние постеры ленты — те, что за краем экрана.
 #[derive(Clone, Default)]
 pub struct ImageLoader {
     inner: Arc<LoaderInner>,
 }
 
 impl ImageLoader {
-    pub fn enqueue(&self, job: ImageJob) {
+    /// Начинает новую пачку: задания, поставленные дальше, обгонят всё, что ещё не успело начаться.
+    pub fn new_batch(&self) {
+        self.inner.batch.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn enqueue(&self, mut job: ImageJob) {
         self.start();
+        job.batch = self.inner.batch.load(Ordering::Relaxed);
+        job.seq = self.inner.seq.fetch_add(1, Ordering::Relaxed);
         self.inner.pending.fetch_add(1, Ordering::SeqCst);
         lock(&self.inner.queue).push(job);
         self.inner.wake.notify_one();
@@ -235,14 +275,19 @@ impl ImageLoader {
                         let job = {
                             let mut q = lock(&inner.queue);
                             loop {
-                                if let Some(job) = q.pop() {
-                                    break job;
+                                let next = q
+                                    .iter()
+                                    .enumerate()
+                                    .max_by_key(|(_, j)| (j.batch, std::cmp::Reverse(j.seq)))
+                                    .map(|(i, _)| i);
+                                if let Some(i) = next {
+                                    break q.swap_remove(i);
                                 }
                                 q = inner.wake.wait(q).unwrap_or_else(|e| e.into_inner());
                             }
                         };
                         let ok = job.run();
-                        lock(&inner.done).push((job.url, ok));
+                        lock(&inner.done).push((job.key, ok));
                         inner.pending.fetch_sub(1, Ordering::SeqCst);
                     });
             }
@@ -273,6 +318,12 @@ pub fn format_time(secs: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbs_and_originals_have_separate_keys() {
+        assert_ne!(image_key("https://x/a.jpg", true), image_key("https://x/a.jpg", false));
+        assert_eq!(image_key("https://x/a.jpg", false), "https://x/a.jpg");
+    }
 
     #[test]
     fn formats() {
