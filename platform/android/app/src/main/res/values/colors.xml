@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Фон окна до первого кадра Rust-интерфейса (совпадает с тёмной темой приложения). -->
+    <color name="anilot_bg">#0B0B0D</color>
+</resources>

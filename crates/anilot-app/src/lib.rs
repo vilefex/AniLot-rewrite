@@ -5,6 +5,7 @@
 
 mod app;
 mod backend;
+pub mod host;
 mod playback;
 mod release;
 mod settings_ui;

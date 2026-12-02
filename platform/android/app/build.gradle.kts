@@ -22,6 +22,10 @@ android {
             isMinifyEnabled = false
         }
     }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
     // .so кладёт cargo-ndk: scripts/build-android.sh → app/src/main/jniLibs
     sourceSets["main"].jniLibs.srcDirs("src/main/jniLibs")
 }

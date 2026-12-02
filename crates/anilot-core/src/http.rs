@@ -46,6 +46,8 @@ impl Http {
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(Some(Duration::from_secs(30)))
+            // Быстро отказываемся от недоступного адреса — дальше сработает запасное зеркало.
+            .timeout_connect(Some(Duration::from_secs(8)))
             .user_agent(BROWSER_USER_AGENT)
             .build();
         Self { agent: config.into() }

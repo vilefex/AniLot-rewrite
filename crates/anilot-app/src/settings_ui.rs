@@ -144,9 +144,9 @@ impl AniLotApp {
                 upd = upd.child(div().text_color(if info.is_newer { p.accent } else { p.success }).child(text));
                 if info.is_newer {
                     let page = info.page_url.clone();
-                    upd = upd.child(theme::button("upd-page", "Страница релиза", &p, false).on_click(cx.listener(move |_, _, _, cx| cx.open_url(&page))));
+                    upd = upd.child(theme::button("upd-page", "Страница релиза", &p, false).on_click(cx.listener(move |_, _, _, cx| crate::host::open_url(cx, &page))));
                     if let Some(asset) = info.asset_url.clone() {
-                        upd = upd.child(theme::button("upd-file", format!("Скачать {}", info.asset_name.clone().unwrap_or_default()), &p, true).on_click(cx.listener(move |_, _, _, cx| cx.open_url(&asset))));
+                        upd = upd.child(theme::button("upd-file", format!("Скачать {}", info.asset_name.clone().unwrap_or_default()), &p, true).on_click(cx.listener(move |_, _, _, cx| crate::host::open_url(cx, &asset))));
                     }
                 }
             }
@@ -167,8 +167,8 @@ impl AniLotApp {
                 .child(theme::muted("Не является официальным приложением Anixart или Shikimori. Исходный iOS-клиент: vilefex/AniLot (MIT).", &p))
                 .child(
                     div().flex().gap_2()
-                        .child(theme::button("repo", "Репозиторий оригинала", &p, false).on_click(cx.listener(|_, _, _, cx| cx.open_url(REPO_URL))))
-                        .child(theme::button("issues", "Сообщить о проблеме", &p, false).on_click(cx.listener(|_, _, _, cx| cx.open_url(&format!("{REPO_URL}/issues"))))),
+                        .child(theme::button("repo", "Репозиторий оригинала", &p, false).on_click(cx.listener(|_, _, _, cx| crate::host::open_url(cx, REPO_URL))))
+                        .child(theme::button("issues", "Сообщить о проблеме", &p, false).on_click(cx.listener(|_, _, _, cx| crate::host::open_url(cx, &format!("{REPO_URL}/issues"))))),
                 ),
         );
         col.into_any_element()
@@ -289,7 +289,7 @@ impl AniLotApp {
             return;
         }
         let s = self.shikimori(cx, &id, &secret);
-        cx.open_url(&s.authorize_url());
+        crate::host::open_url(cx, &s.authorize_url());
         if cfg!(any(target_os = "android", target_os = "ios")) {
             self.toast("После входа вставьте код авторизации ниже", cx);
             return;

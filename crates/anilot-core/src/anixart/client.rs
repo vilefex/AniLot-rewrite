@@ -11,8 +11,14 @@ use serde_json::{json, Value};
 
 pub const BASE_URL: &str = "https://api-s.anixsekai.com";
 pub const BASE_URL_ALT: &str = "https://api.anixsekai.com";
+/// Зеркало для России (из общего списка зеркал). Его ставят в очередь автоматически,
+/// если основной адрес недоступен (блокировка провайдера, сбой DNS и т. п.).
+pub const BASE_URL_RU: &str = "https://api-s2.anixsekai.com";
 const ENDPOINTS_URL: &str =
     "https://raw.githubusercontent.com/AnixHelper/pages/refs/heads/main/urls.json";
+
+/// Последний адрес, который ответил. Общий для всех клиентов процесса.
+static WORKING_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 #[derive(Clone)]
 pub struct AnixartClient {
@@ -76,6 +82,47 @@ impl AnixartClient {
         url
     }
 
+    /// Выполняет запрос и, если сервер недоступен (сеть, DNS, 5xx), пробует остальные зеркала.
+    /// Первым берётся последний рабочий адрес. Ошибки API (4xx, `code != 0`) не повторяются.
+    fn failover(
+        &self,
+        op: impl Fn(&AnixartClient) -> Result<crate::http::Response>,
+    ) -> Result<crate::http::Response> {
+        let mut bases: Vec<String> = Vec::new();
+        let mut add = |b: &str| {
+            let b = b.trim_end_matches('/').to_string();
+            if !b.is_empty() && !bases.contains(&b) {
+                bases.push(b);
+            }
+        };
+        if let Some(w) = WORKING_BASE.lock().ok().and_then(|g| g.clone()) {
+            add(&w);
+        }
+        add(&self.base);
+        for b in [BASE_URL, BASE_URL_RU, BASE_URL_ALT] {
+            add(b);
+        }
+        let mut last: Option<Error> = None;
+        for base in bases {
+            let mut c = self.clone();
+            c.base = base.clone();
+            match op(&c) {
+                Ok(resp) if resp.status < 500 => {
+                    if let Ok(mut g) = WORKING_BASE.lock() {
+                        *g = Some(base);
+                    }
+                    return Ok(resp);
+                }
+                Ok(resp) => last = Some(Error::Status(resp.status)),
+                Err(e) if matches!(e, Error::Network(_)) || matches!(e, Error::Status(s) if s >= 500) => {
+                    last = Some(e)
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| Error::msg("сервер недоступен")))
+    }
+
     fn headers() -> [(&'static str, &'static str); 2] {
         [("User-Agent", ANIXART_USER_AGENT), ("Accept", "application/json")]
     }
@@ -94,12 +141,12 @@ impl AnixartClient {
     }
 
     fn get_value(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
-        let resp = self.http.get_retry(&self.url(path, query), &Self::headers(), 2)?;
+        let resp = self.failover(|c| c.http.get_retry(&c.url(path, query), &Self::headers(), 1))?;
         self.check(resp)
     }
 
     fn post_value(&self, path: &str, body: &Value) -> Result<Value> {
-        let resp = self.http.post_json(&self.url(path, &[]), body, &Self::headers())?;
+        let resp = self.failover(|c| c.http.post_json(&c.url(path, &[]), body, &Self::headers()))?;
         self.check(resp)
     }
 
@@ -131,11 +178,13 @@ impl AnixartClient {
     // ───────────────────────── Авторизация ─────────────────────────
 
     pub fn sign_in(&self, login: &str, password: &str) -> Result<Session> {
-        let resp = self.http.post_form(
-            &format!("{}/auth/signIn", self.base),
-            &[("login", login), ("password", password)],
-            &Self::headers(),
-        )?;
+        let resp = self.failover(|c| {
+            c.http.post_form(
+                &format!("{}/auth/signIn", c.base),
+                &[("login", login), ("password", password)],
+                &Self::headers(),
+            )
+        })?;
         if !resp.ok() {
             return Err(Error::Status(resp.status));
         }
@@ -181,7 +230,7 @@ impl AnixartClient {
     }
 
     fn post_form_value(&self, path: &str, form: &[(&str, &str)]) -> Result<Value> {
-        let resp = self.http.post_form(&self.url(path, &[]), form, &Self::headers())?;
+        let resp = self.failover(|c| c.http.post_form(&c.url(path, &[]), form, &Self::headers()))?;
         self.check(resp)
     }
 
@@ -357,23 +406,23 @@ impl AnixartClient {
 
     /// Отметить серию просмотренной.
     pub fn mark_watched(&self, release_id: i64, source_id: i64, position: i32) -> Result<()> {
-        let url = self.url(&format!("/episode/watch/{release_id}/{source_id}/{position}"), &[]);
-        let resp = self.http.post_json(&url, &json!({}), &Self::headers())?;
+        let path = format!("/episode/watch/{release_id}/{source_id}/{position}");
+        let resp = self.failover(|c| c.http.post_json(&c.url(&path, &[]), &json!({}), &Self::headers()))?;
         self.check(resp)?;
         Ok(())
     }
 
     /// Отметить просмотренным весь источник.
     pub fn mark_all_watched(&self, release_id: i64, source_id: i64) -> Result<()> {
-        let url = self.url(&format!("/episode/watch/{release_id}/{source_id}"), &[]);
-        let resp = self.http.post_json(&url, &json!({}), &Self::headers())?;
+        let path = format!("/episode/watch/{release_id}/{source_id}");
+        let resp = self.failover(|c| c.http.post_json(&c.url(&path, &[]), &json!({}), &Self::headers()))?;
         self.check(resp)?;
         Ok(())
     }
 
     pub fn unmark_watched(&self, release_id: i64, source_id: i64, position: i32) -> Result<()> {
-        let url = self.url(&format!("/episode/unwatch/{release_id}/{source_id}/{position}"), &[]);
-        let resp = self.http.post_json(&url, &json!({}), &Self::headers())?;
+        let path = format!("/episode/unwatch/{release_id}/{source_id}/{position}");
+        let resp = self.failover(|c| c.http.post_json(&c.url(&path, &[]), &json!({}), &Self::headers()))?;
         self.check(resp)?;
         Ok(())
     }
