@@ -8,6 +8,8 @@ use crate::http::{Http, ANIXART_USER_AGENT};
 use crate::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+use std::sync::{mpsc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const BASE_URL: &str = "https://api-s.anixsekai.com";
 pub const BASE_URL_ALT: &str = "https://api.anixsekai.com";
@@ -18,7 +20,67 @@ const ENDPOINTS_URL: &str =
     "https://raw.githubusercontent.com/AnixHelper/pages/refs/heads/main/urls.json";
 
 /// Последний адрес, который ответил. Общий для всех клиентов процесса.
-static WORKING_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+struct Working {
+    base: String,
+    /// Адрес, который просил пользователь (настройка «альтернативное подключение»).
+    preferred: String,
+    at: Instant,
+}
+
+static WORKING_BASE: Mutex<Option<Working>> = Mutex::new(None);
+/// Чтобы параллельные запросы (главная грузит сразу два) не запускали проверку зеркал по нескольку раз.
+static PROBE_LOCK: Mutex<()> = Mutex::new(());
+/// Через сколько запомненный адрес считается устаревшим и зеркала проверяются заново.
+const WORKING_TTL: Duration = Duration::from_secs(5 * 60);
+/// Преимущество выбранного адреса в гонке зеркал.
+const PREFERRED_HEAD_START: Duration = Duration::from_millis(350);
+
+fn cached_base(preferred: &str) -> Option<String> {
+    let g = WORKING_BASE.lock().ok()?;
+    let w = g.as_ref()?;
+    (w.preferred == preferred && w.at.elapsed() < WORKING_TTL).then(|| w.base.clone())
+}
+
+fn remember_base(base: &str, preferred: &str) {
+    if let Ok(mut g) = WORKING_BASE.lock() {
+        *g = Some(Working { base: base.to_string(), preferred: preferred.to_string(), at: Instant::now() });
+    }
+}
+
+fn forget_base(base: &str) {
+    if let Ok(mut g) = WORKING_BASE.lock() {
+        if g.as_ref().is_some_and(|w| w.base == base) {
+            *g = None;
+        }
+    }
+}
+
+/// Параллельно проверяет зеркала и возвращает первое ответившее. Первый в списке
+/// (выбранный пользователем) получает небольшую фору. Вместо последовательных
+/// таймаутов по 8 с на каждый недоступный адрес выбор занимает один RTT.
+fn probe_fastest(bases: &[String]) -> Option<String> {
+    let (tx, rx) = mpsc::channel::<(String, bool)>();
+    for (i, base) in bases.iter().enumerate() {
+        let (base, tx) = (base.clone(), tx.clone());
+        std::thread::spawn(move || {
+            if i > 0 {
+                std::thread::sleep(PREFERRED_HEAD_START);
+            }
+            let ok = Http::with_timeouts(3, 5).ping(&format!("{base}/")).is_ok();
+            let _ = tx.send((base, ok));
+        });
+    }
+    drop(tx);
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok((base, true)) => return Some(base),
+            Ok(_) => continue,
+            Err(_) => break,
+        }
+    }
+    None
+}
 
 #[derive(Clone)]
 pub struct AnixartClient {
@@ -82,25 +144,55 @@ impl AnixartClient {
         url
     }
 
-    /// Выполняет запрос и, если сервер недоступен (сеть, DNS, 5xx), пробует остальные зеркала.
-    /// Первым берётся последний рабочий адрес. Ошибки API (4xx, `code != 0`) не повторяются.
-    fn failover(
-        &self,
-        op: impl Fn(&AnixartClient) -> Result<crate::http::Response>,
-    ) -> Result<crate::http::Response> {
+    fn candidate_bases(&self) -> Vec<String> {
         let mut bases: Vec<String> = Vec::new();
-        let mut add = |b: &str| {
+        for b in [self.base.as_str(), BASE_URL, BASE_URL_RU, BASE_URL_ALT] {
             let b = b.trim_end_matches('/').to_string();
             if !b.is_empty() && !bases.contains(&b) {
                 bases.push(b);
             }
-        };
-        if let Some(w) = WORKING_BASE.lock().ok().and_then(|g| g.clone()) {
-            add(&w);
         }
-        add(&self.base);
-        for b in [BASE_URL, BASE_URL_RU, BASE_URL_ALT] {
-            add(b);
+        bases
+    }
+
+    /// Самый быстрый доступный адрес: из кэша либо после параллельной проверки зеркал.
+    fn pick_base(&self) -> Option<String> {
+        let preferred = self.base.trim_end_matches('/').to_string();
+        if let Some(b) = cached_base(&preferred) {
+            return Some(b);
+        }
+        let _guard = PROBE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = cached_base(&preferred) {
+            return Some(b);
+        }
+        let found = probe_fastest(&self.candidate_bases());
+        if let Some(b) = &found {
+            remember_base(b, &preferred);
+        }
+        found
+    }
+
+    /// Прогрев: выбирает рабочий адрес заранее (при запуске), чтобы первый запрос
+    /// и вход в аккаунт не ждали проверки зеркал. Блокирующий — вызывать в фоне.
+    pub fn warm_up(&self) {
+        let _ = self.pick_base();
+    }
+
+    /// Выполняет запрос и, если сервер недоступен (сеть, DNS, 5xx), пробует остальные зеркала.
+    /// Первым берётся самый быстрый адрес (см. [`probe_fastest`]). Ошибки API (4xx, `code != 0`) не повторяются.
+    fn failover(
+        &self,
+        op: impl Fn(&AnixartClient) -> Result<crate::http::Response>,
+    ) -> Result<crate::http::Response> {
+        let preferred = self.base.trim_end_matches('/').to_string();
+        let mut bases: Vec<String> = Vec::new();
+        if let Some(fast) = self.pick_base() {
+            bases.push(fast);
+        }
+        for b in self.candidate_bases() {
+            if !bases.contains(&b) {
+                bases.push(b);
+            }
         }
         let mut last: Option<Error> = None;
         for base in bases {
@@ -108,13 +200,15 @@ impl AnixartClient {
             c.base = base.clone();
             match op(&c) {
                 Ok(resp) if resp.status < 500 => {
-                    if let Ok(mut g) = WORKING_BASE.lock() {
-                        *g = Some(base);
-                    }
+                    remember_base(&base, &preferred);
                     return Ok(resp);
                 }
-                Ok(resp) => last = Some(Error::Status(resp.status)),
+                Ok(resp) => {
+                    forget_base(&base);
+                    last = Some(Error::Status(resp.status));
+                }
                 Err(e) if matches!(e, Error::Network(_)) || matches!(e, Error::Status(s) if s >= 500) => {
+                    forget_base(&base);
                     last = Some(e)
                 }
                 Err(e) => return Err(e),
@@ -451,5 +545,28 @@ mod tests {
         let p: Page<Release> = AnixartClient::page(&v).unwrap();
         assert_eq!(p.items.len(), 2);
         assert!(p.has_next());
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[test]
+    fn unreachable_mirrors_give_up_quickly() {
+        let started = Instant::now();
+        let bases = vec!["https://127.0.0.1:1".to_string(), "https://nonexistent.invalid".to_string()];
+        assert_eq!(probe_fastest(&bases), None);
+        assert!(started.elapsed() < Duration::from_secs(7));
+    }
+
+    #[test]
+    fn forget_only_clears_matching_base() {
+        remember_base("https://a.test", "https://a.test");
+        forget_base("https://b.test");
+        assert_eq!(cached_base("https://a.test").as_deref(), Some("https://a.test"));
+        assert_eq!(cached_base("https://other").as_deref(), None);
+        forget_base("https://a.test");
+        assert_eq!(cached_base("https://a.test"), None);
     }
 }

@@ -7,6 +7,7 @@
 //! * [`aniskip`]   — метки опенингов и эндингов;
 //! * [`shikimori`] — двусторонняя синхронизация (замена `ShikimoriSync.mm`);
 //! * [`update`]    — проверка GitHub Releases (замена `AniLotVersion.mm`);
+//! * [`images`]    — обложки: HTTPS-апгрейд, альтернативное подключение, прокси-fallback;
 //! * [`download`]  — загрузка серий (mp4 и HLS без шифрования);
 //! * [`settings`] / [`storage`] — настройки и локальные данные.
 
@@ -16,6 +17,7 @@ pub mod download;
 pub mod error;
 pub mod hls;
 pub mod http;
+pub mod images;
 pub mod settings;
 pub mod shikimori;
 pub mod sources;

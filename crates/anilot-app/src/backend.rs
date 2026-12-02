@@ -2,13 +2,20 @@
 
 use anilot_core::anixart::AnixartClient;
 use anilot_core::http::Http;
+use anilot_core::images::{self, ImageOptions};
 use anilot_core::settings::Settings;
 use anilot_core::storage::Storage;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once};
 
 #[derive(Clone)]
 pub struct Backend {
     pub http: Http,
+    /// Отдельный агент и пул потоков для обложек: медленный CDN не блокирует API и вход.
+    pub http_img: Http,
+    pub images: ImageLoader,
+    pub image_opts: ImageOptions,
     pub storage: Storage,
     pub data_dir: PathBuf,
     pub token: Option<String>,
@@ -47,12 +54,30 @@ impl Backend {
         let token: Option<String> = storage.get(TOKEN_KEY);
         let backend = Self {
             http: Http::new(),
+            http_img: Http::for_images(),
+            images: ImageLoader::default(),
+            image_opts: image_options(&settings),
             storage,
             data_dir,
             token,
             alternative: settings.alternative_connection,
         };
+        backend.warm_up();
         (backend, settings)
+    }
+
+    /// Обновляет сетевые настройки после изменения в «Настройках».
+    pub fn apply_settings(&mut self, settings: &Settings) {
+        self.alternative = settings.alternative_connection;
+        self.image_opts = image_options(settings);
+    }
+
+    /// Выбирает самое быстрое зеркало API заранее, пока пользователь вводит логин.
+    fn warm_up(&self) {
+        let client = self.client();
+        let _ = std::thread::Builder::new()
+            .name("anilot-warmup".into())
+            .spawn(move || client.warm_up());
     }
 
     pub fn client(&self) -> AnixartClient {
@@ -67,7 +92,8 @@ impl Backend {
     pub fn image_path(&self, url: &str) -> PathBuf {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        url.hash(&mut h);
+        // http/https-варианты одной ссылки делят один файл кэша
+        images::upgrade_https(url).hash(&mut h);
         let ext = url
             .split(['?', '#'])
             .next()
@@ -77,17 +103,14 @@ impl Backend {
         self.image_dir().join(format!("{:016x}.{ext}", h.finish()))
     }
 
-    /// Скачивает изображение в кэш (блокирующий вызов — для фонового потока).
-    pub fn fetch_image(&self, url: &str) -> bool {
-        let path = self.image_path(url);
-        if path.exists() {
-            return true;
-        }
-        let _ = std::fs::create_dir_all(self.image_dir());
-        match self.http.get_retry(url, &[("Referer", "https://anixart.tv/")], 2) {
-            Ok(r) if r.ok() && !r.body.is_empty() => std::fs::write(&path, &r.body).is_ok(),
-            _ => false,
-        }
+    /// Ставит загрузку обложки в очередь (не блокирует вызывающий поток).
+    pub fn request_image(&self, url: &str) {
+        self.images.enqueue(ImageJob {
+            url: url.to_string(),
+            path: self.image_path(url),
+            http: self.http_img.clone(),
+            opts: self.image_opts.clone(),
+        });
     }
 
     /// Очистка кэша изображений. Возвращает освобождённый объём.
@@ -122,6 +145,108 @@ impl Backend {
                 total = total.saturating_sub(size);
             }
         }
+    }
+}
+
+fn image_options(settings: &Settings) -> ImageOptions {
+    let custom = if settings.image_proxy.trim().is_empty() {
+        std::env::var("ANILOT_IMAGE_PROXY").unwrap_or_default()
+    } else {
+        settings.image_proxy.clone()
+    };
+    ImageOptions {
+        alternative: settings.alternative_connection,
+        proxy_enabled: settings.image_proxy_enabled,
+        custom_proxy: custom,
+    }
+}
+
+/// Задание на загрузку обложки.
+pub struct ImageJob {
+    pub url: String,
+    pub path: PathBuf,
+    pub http: Http,
+    pub opts: ImageOptions,
+}
+
+impl ImageJob {
+    /// Скачивает файл в кэш: HTTPS-апгрейд → альтернативное подключение → прокси (см. `anilot_core::images`).
+    fn run(&self) -> bool {
+        if self.path.exists() {
+            return true;
+        }
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let Ok(bytes) = images::fetch(&self.http, &self.url, &self.opts) else { return false };
+        // Атомарная запись: недокачанный файл не будет принят за готовую обложку.
+        let tmp = self.path.with_extension("part");
+        std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &self.path).is_ok()
+    }
+}
+
+const IMAGE_WORKERS: usize = 6;
+
+#[derive(Default)]
+struct LoaderInner {
+    queue: Mutex<Vec<ImageJob>>,
+    wake: Condvar,
+    done: Mutex<Vec<(String, bool)>>,
+    pending: AtomicUsize,
+    started: Once,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Очередь загрузки обложек на собственных потоках (не на исполнителе GPUI).
+/// Последние запрошенные обложки грузятся первыми — это то, что сейчас на экране.
+#[derive(Clone, Default)]
+pub struct ImageLoader {
+    inner: Arc<LoaderInner>,
+}
+
+impl ImageLoader {
+    pub fn enqueue(&self, job: ImageJob) {
+        self.start();
+        self.inner.pending.fetch_add(1, Ordering::SeqCst);
+        lock(&self.inner.queue).push(job);
+        self.inner.wake.notify_one();
+    }
+
+    /// Сколько заданий ещё в работе (в очереди или выполняется).
+    pub fn pending(&self) -> usize {
+        self.inner.pending.load(Ordering::SeqCst)
+    }
+
+    /// Завершённые задания: `(url, успех)`.
+    pub fn take_done(&self) -> Vec<(String, bool)> {
+        std::mem::take(&mut *lock(&self.inner.done))
+    }
+
+    fn start(&self) {
+        self.inner.started.call_once(|| {
+            for i in 0..IMAGE_WORKERS {
+                let inner = self.inner.clone();
+                let _ = std::thread::Builder::new()
+                    .name(format!("anilot-img-{i}"))
+                    .spawn(move || loop {
+                        let job = {
+                            let mut q = lock(&inner.queue);
+                            loop {
+                                if let Some(job) = q.pop() {
+                                    break job;
+                                }
+                                q = inner.wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                            }
+                        };
+                        let ok = job.run();
+                        lock(&inner.done).push((job.url, ok));
+                        inner.pending.fetch_sub(1, Ordering::SeqCst);
+                    });
+            }
+        });
     }
 }
 
