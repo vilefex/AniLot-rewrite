@@ -1,6 +1,7 @@
 //! Корневое представление: вкладки, стек экранов, асинхронные запросы, кэш обложек.
 
 use crate::backend::{Backend, LOGIN_KEY, PROFILE_KEY, TOKEN_KEY};
+use crate::host;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{self, pal, Palette};
 use anilot_core::anixart::*;
@@ -595,48 +596,98 @@ fn chrono_weekday() -> usize {
     ((days + 3) % 7) as usize
 }
 
+/// Подпись вкладки: на телефоне короткая, чтобы шесть вкладок помещались в одну строку.
+fn tab_label(tab: Tab, mobile: bool) -> &'static str {
+    if !mobile {
+        return tab.label();
+    }
+    match tab {
+        Tab::Home => "Главная",
+        Tab::Schedule => "Эфир",
+        Tab::Search => "Поиск",
+        Tab::Lists => "Закладки",
+        Tab::Downloads => "Загрузки",
+        Tab::Settings => "Ещё",
+    }
+}
+
 impl gpui::Render for AniLotApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static ICONS: AtomicU8 = AtomicU8::new(2);
+
         let p = pal(cx);
+        let mobile = host::is_mobile();
+
+        // Значки статус-бара: светлые на тёмной теме и наоборот (меняем только при смене темы).
+        let light_icons = self.settings.theme == settings::Theme::Dark;
+        if ICONS.swap(light_icons as u8, Ordering::Relaxed) != light_icons as u8 {
+            host::set_light_status_icons(light_icons);
+        }
+
+        // Системные области: вырез / статус-бар сверху, кнопки навигации снизу, клавиатура.
+        let inset = host::safe_area();
+        let keyboard = host::keyboard_height();
+        let keyboard_open = keyboard > 1.0;
+        let bottom_pad = if keyboard_open { keyboard } else { inset.bottom };
+
         let screen = self.stack.last().cloned();
         let body = match &screen {
             Some(s) => self.render_screen(s.clone(), cx),
             None => self.render_tab(cx),
         };
 
+        let gutter = if mobile { 12. } else { 16. };
         let mut root = div()
             .size_full()
             .flex()
             .flex_col()
             .bg(p.bg)
             .text_color(p.text)
-            .pt(px(if cfg!(any(target_os = "android", target_os = "ios")) { 36. } else { 0. }))
+            .pl(px(inset.left))
+            .pr(px(inset.right))
+            // Подложка под статус-баром.
+            .child(div().w_full().h(px(inset.top)).flex_shrink_0().bg(p.bg))
             .child(
                 div()
                     .id("content")
                     .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .overflow_y_scroll()
-                    .px_4()
-                    .pt_4()
-                    .pb_6()
+                    .px(px(gutter))
+                    .pt_3()
+                    .pb_4()
                     .child(div().w_full().max_w(px(920.)).mx_auto().flex().flex_col().gap_3().child(body)),
             );
 
-        if screen.is_none() {
-            let mut bar = div().flex().bg(p.surface).border_t_1().border_color(p.border).pb(px(
-                if cfg!(any(target_os = "android", target_os = "ios")) { 14. } else { 0. },
-            ));
+        // Нижняя панель вкладок; при открытой клавиатуре она только занимает место — прячем.
+        let tabs_visible = screen.is_none() && !keyboard_open;
+        let mut tab_bar_height = 0.;
+        if tabs_visible {
+            tab_bar_height = 58. + bottom_pad;
+            let mut bar = div()
+                .flex()
+                .flex_shrink_0()
+                .w_full()
+                .bg(p.surface)
+                .border_t_1()
+                .border_color(p.border)
+                .pb(px(bottom_pad));
             for tab in Tab::ALL {
                 let active = self.tab == tab;
                 bar = bar.child(
                     div()
                         .id(tab.label())
                         .flex_1()
-                        .py_2()
+                        .min_w_0()
+                        .h(px(58.))
                         .flex()
                         .flex_col()
                         .items_center()
+                        .justify_center()
                         .gap_0p5()
+                        .overflow_hidden()
                         .cursor_pointer()
                         .text_color(if active { p.accent } else { p.muted })
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -651,17 +702,33 @@ impl gpui::Render for AniLotApp {
                             }
                             cx.notify();
                         }))
-                        .child(div().text_lg().child(tab.icon()))
-                        .child(div().text_xs().child(tab.label())),
+                        .child(div().text_xl().child(tab.icon()))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(if active { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
+                                .whitespace_nowrap()
+                                .child(tab_label(tab, mobile)),
+                        ),
                 );
             }
             root = root.child(bar);
+        } else if bottom_pad > 0. {
+            // Экран без вкладок: просто отступ под кнопки навигации / клавиатуру.
+            root = root.child(div().w_full().h(px(bottom_pad)).flex_shrink_0().bg(p.bg));
         }
+
         if let Some(t) = &self.toast {
             root = root.child(
-                div().absolute().bottom(px(84.)).left_0().right_0().flex().justify_center().child(
-                    div().px_4().py_2().rounded_full().bg(p.accent).text_color(p.on_accent).text_sm().child(t.clone()),
-                ),
+                div()
+                    .absolute()
+                    .bottom(px(tab_bar_height.max(bottom_pad) + 16.))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .px_4()
+                    .child(div().px_4().py_2().rounded_full().bg(p.accent).text_color(p.on_accent).text_sm().child(t.clone())),
             );
         }
         root

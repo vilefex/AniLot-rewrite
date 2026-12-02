@@ -67,7 +67,12 @@ impl AniLotApp {
                 let items = page.items.clone();
                 col = col.child(self.strip("watching", &items, cx));
             }
-            Load::Failed(e) => col = col.child(self.error_box(e, cx)),
+            Load::Failed(e) => {
+                let e = e.clone();
+                col = col.child(self.error_box(&e, cx)).child(
+                    theme::button("home-retry", "↻ Повторить", &p, true).on_click(cx.listener(|this, _, _, cx| this.load_home(cx))),
+                )
+            }
             _ => col = col.child(self.loading_box(cx)),
         }
 
@@ -293,10 +298,10 @@ impl AniLotApp {
                         cx.notify();
                     })))
                     .child(theme::button("g-copy", "Копировать ссылку", &p, false).on_click(cx.listener(move |this, _, _, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(u_copy.clone()));
+                        crate::host::copy_text(cx, &u_copy.clone());
                         this.toast("Ссылка скопирована", cx);
                     })))
-                    .child(theme::button("g-open", "Открыть", &p, false).on_click(cx.listener(move |_, _, _, cx| cx.open_url(&u_open)))),
+                    .child(theme::button("g-open", "Открыть", &p, false).on_click(cx.listener(move |_, _, _, cx| crate::host::open_url(cx, &u_open)))),
             )
             .into_any_element()
     }

@@ -8,7 +8,7 @@ use anilot_core::anixart::*;
 use anilot_core::settings::{self, DefaultPlayer, RememberedSource};
 use anilot_core::sources::{self, ResolvedMedia};
 use anilot_core::{aniskip, download};
-use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context};
+use gpui::{div, prelude::*, px, AnyElement, Context};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,7 +27,8 @@ impl AniLotApp {
                 return div().flex().flex_col().gap_3().child(self.back_header("Релиз", cx)).child(self.loading_box(cx)).into_any_element()
             }
         };
-        let poster = self.poster(&release.image, 150.0, 214.0, cx);
+        let (pw, ph) = if crate::host::is_mobile() { (112.0, 160.0) } else { (150.0, 214.0) };
+        let poster = self.poster(&release.image, pw, ph, cx);
         let mut facts: Vec<String> = Vec::new();
         let mut fact = |label: &str, value: String| {
             if !value.trim().is_empty() {
@@ -50,6 +51,7 @@ impl AniLotApp {
         let mut header = div().flex().gap_4().child(poster).child({
             let mut info = div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
@@ -504,13 +506,13 @@ impl AniLotApp {
                 .detach();
             }
             Ok(Launched::OpenUrl(link)) => {
-                cx.open_url(&link);
+                crate::host::open_url(cx, &link);
                 if let Some(pl) = &mut self.player {
                     pl.status = "Ссылка открыта во внешнем приложении".into();
                 }
             }
             Ok(Launched::CopyLink(link)) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(link));
+                crate::host::copy_text(cx, &link);
                 self.toast("Ссылка на видео скопирована", cx);
             }
             Err(e) => {
@@ -827,11 +829,11 @@ impl AniLotApp {
                                 .rounded_lg()
                                 .bg(p.surface)
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+                                .on_click(cx.listener(move |_, _, _, cx| crate::host::open_url(cx, &url)))
                                 .child(thumb)
                                 .child(div().flex_1().flex().flex_col().child(div().child(v.title.clone())).child(theme::muted(v.hosting.as_ref().map(|h| h.name.clone()).unwrap_or_default(), &p)))
                                 .child(theme::chip(("vcopy", bi * 1000 + vi), "Копировать", false, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                    crate::host::copy_text(cx, &copy.clone());
                                     this.toast("Ссылка скопирована", cx);
                                 }))),
                         );
