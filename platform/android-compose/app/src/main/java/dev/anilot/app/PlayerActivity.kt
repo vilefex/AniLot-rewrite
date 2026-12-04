@@ -295,10 +295,13 @@ private fun PlayerScreen(h: PlayerHandle, ls: PlayerLaunch.Session, activity: Pl
         stepping = true
         try {
             val from = current.position
+            val fromRelease = current.releaseId
+            val fromSource = current.sourceId
             val next = runCatching { step(from, delta) }.getOrNull()
-            // Пока шёл запрос, могла открыться другая сессия/серия (onNewIntent, ручной переход) или Activity закрыться:
-            // устаревший результат не применяется.
-            if (activity.isFinishing || activity.isDestroyed || activity.session.value !== ls || current.position != from) return
+            // Пока шёл запрос, могла открыться другая сессия/серия (onNewIntent, смена источника, ручной переход)
+            // или Activity закрыться: устаревший результат не применяется.
+            if (activity.isFinishing || activity.isDestroyed || activity.session.value !== ls ||
+                current.position != from || current.releaseId != fromRelease || current.sourceId != fromSource) return
             if (next == null) message = "Нет такой серии" else open(next)
         } finally { stepping = false }
     }
