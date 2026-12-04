@@ -58,10 +58,9 @@ jobs:
           path: ${{ matrix.artifact }}.*
 
   android:
-    name: Android (APK, экспериментально)
+    name: Android (APK)
     needs: core
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -82,7 +81,7 @@ jobs:
           path: platform/android/app/build/outputs/apk/debug/app-debug.apk
 
   ios:
-    name: iOS (неподписанный IPA, экспериментально)
+    name: iOS (unsigned IPA)
     needs: core
     runs-on: macos-26-intel
     continue-on-error: true
