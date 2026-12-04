@@ -166,7 +166,7 @@ class PlayerActivity : ComponentActivity() {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         val first = PlayerLaunch.take()
         if (first == null || !PlayerNative.available) { finish(); return }
-        first.request.let { watched.register(it.releaseId, first.onWatched) }
+        first.request.let { watched.register(it.releaseId, it.sourceId, first.onWatched) }
         session.value = first
         // Один PlayerHandle на экран: поворот не пересоздаёт активность (configChanges), состояние сохраняется.
         // Шейдеры Anime4K лежат в assets/shaders; ядру нужен обычный каталог.
