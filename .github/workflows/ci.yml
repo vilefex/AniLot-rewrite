@@ -15,7 +15,7 @@ env:
 jobs:
   core:
     name: core · тесты и libmpv (Linux)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -46,7 +46,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/mpv
-          key: libmpv-linux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
+          key: libmpv-linux-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
       - name: Сборка libmpv (LGPL) на зафиксированных версиях
         run: bash scripts/build-mpv/desktop.sh linux
       - name: Проверка настоящей libmpv (воспроизведение, перемотка, завершение)
@@ -65,7 +65,7 @@ jobs:
       matrix:
         include:
           - { name: Windows, os: windows-latest, mpv: windows, bin: anilot.exe, artifact: anilot-windows-x86_64 }
-          - { name: Linux,   os: ubuntu-22.04,   mpv: linux,   bin: anilot,     artifact: anilot-linux-x86_64 }
+          - { name: Linux,   os: ubuntu-24.04,   mpv: linux,   bin: anilot,     artifact: anilot-linux-x86_64 }
           - { name: macOS,   os: macos-26-intel, mpv: macos,   bin: anilot,     artifact: anilot-macos-x86_64 }
     defaults:
       run:
@@ -106,7 +106,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/mpv
-          key: libmpv-${{ matrix.mpv }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
+          key: libmpv-${{ matrix.mpv }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.os }}-${{ hashFiles('scripts/build-mpv/**') }}
       - name: Сборка libmpv (LGPL) — Windows
         if: runner.os == 'Windows'
         shell: msys2 {0}
