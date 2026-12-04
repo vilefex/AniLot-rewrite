@@ -11,18 +11,29 @@ use gpui::{point, px, Pixels, ScrollHandle, ScrollWheelEvent};
 use std::time::Instant;
 
 /// Постоянная времени сглаживания, секунд: чем больше, тем «мягче» и дольше доезжает.
-/// 0.085 давало заметное «резиновое» запаздывание — 0.06 ощущается отзывчивее.
-const TAU: f32 = 0.06;
-/// Сколько пикселей проезжает один «щелчок» колеса. Раньше расстояние зависело от настройки
-/// «строк за щелчок» в системе (на Windows от 1 до 100) и высоты строки; теперь оно одинаково
-/// везде и близко к браузерному (~100 px).
-const NOTCH_PX: f32 = 104.0;
+const TAU: f32 = 0.085;
+/// Сколько пикселей проезжает один «щелчок» колеса. Расстояние не зависит от системной настройки
+/// «строк за щелчок» и высоты строки. Было 104 px (≈ браузер) — на ПК это ощущалось слишком быстро,
+/// особенно вместе с ускорением; 56 px — примерно половина экрана карточки за три щелчка.
+const NOTCH_PX: f32 = 56.0;
 /// Сколько строк GPUI сообщает за один щелчок колеса.
 const LINES_PER_NOTCH: f32 = if cfg!(target_os = "windows") { 3.0 } else { 1.0 };
 /// Если следующий щелчок пришёл быстрее этого времени — прокрутка ускоряется.
-const STREAK_WINDOW: f32 = 0.10;
-/// Максимальный множитель ускорения при быстром вращении колеса.
-const MAX_BOOST: f32 = 3.0;
+const STREAK_WINDOW: f32 = 0.09;
+/// Максимальный множитель ускорения при быстром вращении колеса (раньше ×3 — «улетало» за секунду).
+const MAX_BOOST: f32 = 1.6;
+/// Прирост множителя за каждый быстрый щелчок подряд.
+const BOOST_STEP: f32 = 0.1;
+/// Сколько щелчков за одно событие считается разумным (защита от драйверов, шлющих сразу пачку).
+const MAX_NOTCHES_PER_EVENT: f32 = 2.0;
+/// Цель не может уходить от текущего положения дальше этого расстояния: очередь из десятка
+/// щелчков не превращается в многотысячный рывок и не «доезжает» ещё секунду после остановки колеса.
+const MAX_LEAD_PX: f32 = 360.0;
+/// Предельная скорость анимации, px/с: при просадке кадров (долгий `render`) положение не
+/// перепрыгивает на полэкрана за один кадр, а продолжает ехать равномерно.
+const MAX_SPEED_PX_S: f32 = 3200.0;
+/// Самый длинный шаг по времени. Длиннее — считаем, что кадр был потерян, и не пытаемся «догнать».
+const MAX_DT: f32 = 1.0 / 30.0;
 
 /// Максимальное смещение прокрутки вниз (положительное число).
 pub fn max_scroll(handle: &ScrollHandle) -> f32 {
@@ -89,16 +100,17 @@ impl SmoothScroll {
             self.streak = 0;
         }
         self.last_wheel = now;
-        let boost = (1.0 + self.streak as f32 * 0.25).min(MAX_BOOST);
+        let boost = (1.0 + self.streak as f32 * BOOST_STEP).min(MAX_BOOST);
         // GPUI отдаёт «строки»: на Windows один щелчок = 3 строки (системная настройка), на Linux
         // и macOS — 1. Приводим к числу щелчков, чтобы везде было одинаково (раньше на Linux
         // прокрутка получалась втрое короче, чем на Windows).
-        let notches = (raw / line_height_px(line_height) / LINES_PER_NOTCH).clamp(-8.0, 8.0);
+        let notches = (raw / line_height_px(line_height) / LINES_PER_NOTCH).clamp(-MAX_NOTCHES_PER_EVENT, MAX_NOTCHES_PER_EVENT);
         let dy = notches * NOTCH_PX * boost;
 
         let base = if running { self.target } else { before };
-        self.target = (base + dy).clamp(-max, 0.0);
-        self.pos = before.clamp(-max, 0.0);
+        let pos = before.clamp(-max, 0.0);
+        self.target = (base + dy).clamp(pos - MAX_LEAD_PX, pos + MAX_LEAD_PX).clamp(-max, 0.0);
+        self.pos = pos;
         self.key = key.to_string();
         self.active = true;
         self.last = now;
@@ -121,15 +133,19 @@ impl SmoothScroll {
             return false;
         }
         let now = Instant::now();
-        let dt = now.duration_since(self.last).as_secs_f32().clamp(0.001, 0.05);
+        let dt = now.duration_since(self.last).as_secs_f32().clamp(0.001, MAX_DT);
         self.last = now;
-        self.pos += (self.target - self.pos) * (1.0 - (-dt / TAU).exp());
-        if (self.target - self.pos).abs() < 0.4 {
+        let wanted = (self.target - self.pos) * (1.0 - (-dt / TAU).exp());
+        let limit = MAX_SPEED_PX_S * dt;
+        self.pos += wanted.clamp(-limit, limit);
+        if (self.target - self.pos).abs() < 0.5 {
             self.pos = self.target;
             self.active = false;
         }
+        // Целые пиксели: дробный сдвиг даёт «дрожание» текста и картинок на краях карточек.
+        let snapped = if self.active { self.pos.round() } else { self.target.round() };
         let cur = handle.offset();
-        handle.set_offset(point(cur.x, px(self.pos)));
+        handle.set_offset(point(cur.x, px(snapped)));
         self.active
     }
 }
@@ -148,6 +164,15 @@ mod tests {
         let lh = 24.0f32;
         let lines = LINES_PER_NOTCH; // ровно один щелчок
         assert!(((lines * lh / lh / LINES_PER_NOTCH) * NOTCH_PX - NOTCH_PX).abs() < f32::EPSILON);
+    }
+
+    /// Ни одно событие колеса не уводит цель дальше `MAX_LEAD_PX`, а скорость ограничена.
+    #[test]
+    fn scroll_is_bounded() {
+        let max_target = MAX_NOTCHES_PER_EVENT * NOTCH_PX * MAX_BOOST;
+        assert!(max_target <= MAX_LEAD_PX, "одно событие не должно превышать допустимый «задел»");
+        let per_frame = MAX_SPEED_PX_S * (1.0 / 60.0);
+        assert!(per_frame < 60.0, "за кадр при 60 Гц — не больше ~1 строки экрана");
     }
 
     /// Шаги экспоненциального сглаживания приближают положение к цели монотонно и без перелёта.

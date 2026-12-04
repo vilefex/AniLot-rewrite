@@ -17,3 +17,6 @@ ureq.workspace = true
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 aes = "0.8"
 cbc = "0.1"
+# Шифрование сохранённых паролей (AES-256-GCM) и случайные ключи/nonce
+aes-gcm = "0.10"
+getrandom = "0.3"

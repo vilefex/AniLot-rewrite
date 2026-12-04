@@ -18,6 +18,9 @@ struct AniLotApp: App {
                     // Очередь загрузок живёт в Rust-ядре; здесь только опрос её состояния.
                     downloads.start()
                 }
+                .onReceive(NotificationCenter.default.publisher(for: .anilotSessionExpired)) { _ in
+                    Task { await app.refreshSession() }
+                }
                 // Возврат из OAuth Shikimori: anilot://shikimori?code=…
                 .onOpenURL { url in
                     guard url.scheme == "anilot", url.host == "shikimori" else { return }

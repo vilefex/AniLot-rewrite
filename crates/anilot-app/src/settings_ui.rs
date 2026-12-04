@@ -490,23 +490,9 @@ impl AniLotApp {
             },
             move |this, url, cx| {
                 crate::host::open_url(cx, &url);
-                if cfg!(any(target_os = "android", target_os = "ios")) {
-                    this.toast("После входа вставьте код авторизации ниже", cx);
-                    return;
-                }
-                this.toast("Завершите вход в браузере…", cx);
-                this.bg(
-                    cx,
-                    move |b| {
-                        let s = Shikimori::new(b.http.clone(), b.storage.clone(), &id, &secret);
-                        let code = shikimori::wait_for_loopback_code(shikimori::LOOPBACK_PORT, Duration::from_secs(180)).map_err(|e| e.to_string())?;
-                        s.exchange_code(&code).map_err(|e| e.to_string())
-                    },
-                    |this, r, cx| match r {
-                        Ok(nick) => this.toast(format!("Shikimori подключён: {nick}"), cx),
-                        Err(e) => this.toast(e, cx),
-                    },
-                );
+                // Один и тот же сценарий на всех устройствах: Shikimori показывает код на странице —
+                // его нужно скопировать и вставить в поле ниже.
+                this.toast("После входа скопируйте код со страницы Shikimori и вставьте его ниже", cx);
             },
         );
     }
@@ -521,7 +507,7 @@ impl AniLotApp {
             cx,
             move |b| {
                 let mut s = Shikimori::new(b.http.clone(), b.storage.clone(), &id, &secret);
-                // код получен вручную/через deep link — используем тот же redirect, что и при запросе
+                // тот же redirect, что и в запросе авторизации (единый для всех платформ)
                 s.redirect_uri = shikimori::default_redirect().into();
                 s.exchange_code(&code).map_err(|e| e.to_string())
             },
@@ -613,10 +599,17 @@ impl AniLotApp {
         col = col.child(theme::section("Приложение Shikimori (для экспорта)", &p));
         col = col
             .child(theme::muted(format!(
-                "Создайте приложение на {}/oauth/applications и укажите Redirect URI: {}. Домены shikimori.one и shiki.one заблокированы в РФ — приложение работает на любом зеркале, адрес выбирается автоматически.",
+                "Создайте приложение на {}/oauth/applications и укажите Redirect URI (одинаковый на всех устройствах — его можно скопировать кнопкой ниже). Домены shikimori.one и shiki.one заблокированы в РФ — приложение работает на любом зеркале, адрес выбирается автоматически.",
                 shikimori::SHIKI_BASE.trim_start_matches("https://"),
-                shikimori::default_redirect()
             ), &p))
+            .child(
+                theme::card(&p).flex().items_center().gap_2()
+                    .child(div().flex_1().min_w_0().text_sm().child(shikimori::default_redirect()))
+                    .child(theme::button("shiki-copy-redirect", "Копировать", &p, false).on_click(cx.listener(|this, _, _, cx| {
+                        crate::host::copy_text(cx, shikimori::default_redirect());
+                        this.toast("Redirect URI скопирован", cx);
+                    }))),
+            )
             .child(self.shiki.client_id.clone())
             .child(self.shiki.client_secret.clone())
             .child(

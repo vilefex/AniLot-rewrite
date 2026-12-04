@@ -11,7 +11,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock};
 use std::time::Duration;
 
 /// Сколько ждать перед записью, чтобы объединить серию быстрых изменений в одну запись.
@@ -33,6 +33,8 @@ struct Inner {
     writer_ok: AtomicBool,
     /// Одновременно пишет только один поток.
     write_lock: Mutex<()>,
+    /// Ключ шифрования секретов: читается из `secret.key` (или создаётся) при первом обращении.
+    secret_key: OnceLock<crate::crypto::Key>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -49,6 +51,7 @@ impl Inner {
             writer: Once::new(),
             writer_ok: AtomicBool::new(false),
             write_lock: Mutex::new(()),
+            secret_key: OnceLock::new(),
         })
     }
 
@@ -89,6 +92,28 @@ impl Storage {
             })
             .unwrap_or_default();
         Ok(Self { inner: Inner::new(Some(path), data) })
+    }
+
+    /// Ключ шифрования секретов (см. [`crate::crypto`]).
+    ///
+    /// Лежит отдельным файлом `secret.key` рядом с `store.json`. Если файла нет — создаётся новый
+    /// случайный ключ. Если записать файл не удалось (только чтение, нет места), ключ живёт до
+    /// закрытия приложения: сохранённые пароли тогда не переживут перезапуск, но и открытым
+    /// текстом нигде не окажутся.
+    pub fn secret_key(&self) -> crate::crypto::Key {
+        *self.inner.secret_key.get_or_init(|| {
+            let Some(path) = self.inner.path.as_ref().map(|p| p.with_file_name("secret.key")) else {
+                return crate::crypto::new_key().unwrap_or([0u8; crate::crypto::KEY_LEN]);
+            };
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(key) = <crate::crypto::Key>::try_from(bytes.as_slice()) {
+                    return key;
+                }
+            }
+            let key = crate::crypto::new_key().unwrap_or([0u8; crate::crypto::KEY_LEN]);
+            let _ = write_private(&path, &key);
+            key
+        })
     }
 
     /// Хранилище только в памяти (тесты).
@@ -178,6 +203,24 @@ impl Storage {
     }
 }
 
+/// Пишет файл с правами «только владелец» (`0600`), атомарно: временный файл → переименование.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("key.tmp");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
+}
+
 pub fn now_secs() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -198,6 +241,24 @@ mod tests {
         assert_eq!(s.get::<Vec<i32>>("a").unwrap().len(), 4);
         s.remove("a");
         assert!(s.get::<Vec<i32>>("a").is_none());
+    }
+
+    #[test]
+    fn secret_key_is_created_once_and_reused() {
+        let dir = std::env::temp_dir().join(format!("anilot-key-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = Storage::open(&dir).unwrap().secret_key();
+        let again = Storage::open(&dir).unwrap().secret_key();
+        assert_eq!(first, again, "ключ должен переживать перезапуск");
+        assert_ne!(first, [0u8; 32]);
+        assert_ne!(Storage::memory().secret_key(), Storage::memory().secret_key());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("secret.key")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "ключ не должен быть доступен другим пользователям");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -51,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -452,7 +454,12 @@ private fun ShikimoriSettings(onBack: () -> Unit) {
 
     SettingsPageScaffold("Shikimori", onBack) {
         SectionTitle("Приложение Shikimori (OAuth)")
-        Note("Создайте приложение на shikimori.io/oauth/applications и укажите Redirect URI: ${state.redirectUri.ifBlank { "anilot://shikimori" }}")
+        Note("Создайте приложение на shikimori.io/oauth/applications и укажите этот Redirect URI — он одинаковый на всех устройствах (ПК, Android, iPhone):")
+        val redirectUri = state.redirectUri.ifBlank { "urn:ietf:wg:oauth:2.0:oob" }
+        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SelectionContainer(Modifier.weight(1f)) { Text(redirectUri, fontSize = 13.sp, fontFamily = FontFamily.Monospace) }
+            AniButton("Копировать", primary = false) { Players.copy(ctx, redirectUri, "Redirect URI скопирован") }
+        }
         AniButton("Открыть страницу приложений", primary = false, modifier = Modifier.padding(horizontal = 16.dp)) {
             Players.openUrl(ctx, "https://shikimori.io/oauth/applications")
         }
@@ -493,7 +500,7 @@ private fun ShikimoriSettings(onBack: () -> Unit) {
                 code, { code = it }, Modifier.fillMaxWidth().padding(16.dp, 0.dp),
                 label = { Text("Код авторизации или ссылка") }, singleLine = true,
             )
-            Note("Если возврат в приложение не сработал, вставьте код (или всю ссылку anilot://shikimori?code=…) сюда.")
+            Note("После входа Shikimori покажет код авторизации: скопируйте его и вставьте сюда.")
             AniButton("Подтвердить код", primary = false, enabled = code.isNotBlank() && !busy, modifier = Modifier.padding(16.dp, 4.dp)) { exchange(code) }
         }
 

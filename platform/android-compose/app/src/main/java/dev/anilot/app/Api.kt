@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -21,10 +22,42 @@ object Api {
         if (!::engine.isInitialized) engine = Engine(File(ctx.filesDir, "anilot").absolutePath)
     }
 
+    /**
+     * Любой запрос: если сервер ответил «Сессия истекла (код 401)», ядро тихо входит заново по
+     * сохранённому паролю и запрос повторяется один раз. Раньше этот код просто показывался на каждом экране.
+     */
     private suspend inline fun <reified T> get(crossinline f: (Engine) -> String): T =
-        withContext(Dispatchers.IO) { AppJson.decodeFromString<T>(f(engine)) }
+        try {
+            withContext(Dispatchers.IO) { AppJson.decodeFromString<T>(f(engine)) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isSessionExpired(e) || !recover()) throw e
+            withContext(Dispatchers.IO) { AppJson.decodeFromString<T>(f(engine)) }
+        }
 
-    private suspend inline fun run(crossinline f: (Engine) -> Unit) = withContext(Dispatchers.IO) { f(engine) }
+    private suspend inline fun run(crossinline f: (Engine) -> Unit) =
+        try {
+            withContext(Dispatchers.IO) { f(engine) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isSessionExpired(e) || !recover()) throw e
+            withContext(Dispatchers.IO) { f(engine) }
+        }
+
+    private fun isSessionExpired(e: Exception): Boolean = e.message?.contains("(код 401)") == true
+
+    /** `true` — сессия жива (токен обновлён); `false` — войти заново нечем, будет показана форма входа. */
+    private suspend fun recover(): Boolean {
+        val info = try { recoverSession() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+        Auth.info = info ?: Auth.info.copy(authorized = false)
+        return info?.authorized == true
+    }
+
+    /** Проверка сохранённой сессии при запуске (с тихим повторным входом при необходимости). */
+    suspend fun recoverSession(): SessionInfo =
+        withContext(Dispatchers.IO) { AppJson.decodeFromString<SessionInfo>(engine.recoverSession()) }
 
     // Аккаунт
     suspend fun session(): SessionInfo = get { it.sessionInfo() }
@@ -145,7 +178,11 @@ object Api {
 object Auth {
     var info by mutableStateOf(SessionInfo())
     val authorized: Boolean get() = info.authorized
-    suspend fun refresh() { info = Api.session() }
+    suspend fun refresh() {
+        info = Api.session()
+        // Токен мог истечь, пока приложение было закрыто: проверяем и при необходимости входим заново.
+        if (info.authorized) info = try { Api.recoverSession() } catch (e: CancellationException) { throw e } catch (e: Exception) { info }
+    }
 }
 
 object Prefs {

@@ -79,13 +79,15 @@ private struct ReleaseBody: View {
     @State private var listStatus: Int
     @State private var favorite: Bool
     @State private var myVote: Int
-    @State private var expanded = false
-    @State private var showComments = false
+    /// Раскрытый блок под кнопками действий — как на ПК (комментарии / видео).
+    @State private var panel: Panel = .none
+    @State private var galleryIndex: Int?
     @State private var busyPos = -1
     @State private var chooser: Chooser?
-    @State private var showVideos = false
     @EnvironmentObject var downloads: DownloadStore
     @State private var alertText: String?
+
+    private enum Panel { case none, comments, videos }
 
     private let statuses: [(Int, String)] = [(0, "Не в списке"), (1, "Смотрю"), (2, "В планах"), (3, "Просмотрено"), (4, "Отложено"), (5, "Брошено")]
 
@@ -102,36 +104,47 @@ private struct ReleaseBody: View {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 actions
-                if !r.description.isEmpty {
-                    Text(r.description).font(.subheadline)
-                        .lineLimit(expanded ? nil : 5)
-                        .padding(16)
-                        .onTapGesture { expanded.toggle() }
+                panelView
+
+                // Страница одинакова на всех устройствах: список → оценка → описание → серии → кадры → связанное.
+                if app.authorized {
+                    SectionTitle("Мой список")
+                    FlowLayout(spacing: 8) {
+                        ForEach(statuses.filter { $0.0 != 0 }, id: \.0) { sid, label in
+                            Chip(title: label, selected: listStatus == sid) { changeStatus(listStatus == sid ? 0 : sid) }
+                        }
+                    }.padding(.horizontal, 16)
+
+                    SectionTitle("Моя оценка")
+                    FlowLayout(spacing: 8) {
+                        ForEach(1...5, id: \.self) { n in
+                            Chip(title: "\(n) ★", selected: myVote == n) { vote(myVote == n ? 0 : n) }
+                        }
+                    }.padding(.horizontal, 16)
                 }
-                if !r.genres.isEmpty { Text(r.genres).font(.footnote).foregroundStyle(.tint).padding(.horizontal, 16) }
+
+                if !r.description.isEmpty {
+                    SectionTitle("Описание")
+                    Text(r.description).font(.subheadline).padding(.horizontal, 16)
+                }
 
                 SectionTitle("Серии")
-                chips
-                episodesList
+                if r.isPlayDisabled == true {
+                    Text("Просмотр этого релиза недоступен").font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 16)
+                } else {
+                    chips
+                    episodesList
+                }
 
                 if !r.screenshotImages.isEmpty {
                     SectionTitle("Кадры")
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 8) {
-                            ForEach(Array(r.screenshotImages.enumerated()), id: \.offset) { _, u in
-                                Poster(url: u).frame(width: 240, height: 135).clipShape(RoundedRectangle(cornerRadius: 10))
-                            }
-                        }.padding(.horizontal, 16)
-                    }
+                    FlowLayout(spacing: 12) {
+                        ForEach(Array(r.screenshotImages.enumerated()), id: \.offset) { i, u in
+                            Poster(url: u).frame(width: 240, height: 135).clipShape(RoundedRectangle(cornerRadius: 10))
+                                .onTapGesture { galleryIndex = i }
+                        }
+                    }.padding(.horizontal, 16)
                 }
-
-                Button(showVideos ? "Скрыть видео" : "Трейлеры и видео") { showVideos.toggle() }
-                    .buttonStyle(AniButtonStyle(primary: false)).padding(.horizontal, 16).padding(.top, 8)
-                if showVideos { VideosSection(releaseId: r.id) }
-
-                Button(showComments ? "Скрыть комментарии" : "Комментарии (\(r.commentCount))") { showComments.toggle() }
-                    .buttonStyle(AniButtonStyle(primary: false)).padding(16)
-                if showComments { CommentsSection(releaseId: r.id) }
 
                 if !r.relatedReleases.isEmpty { SectionTitle("Связанное"); ReleaseStrip(items: r.relatedReleases) }
                 if !r.recommendedReleases.isEmpty { SectionTitle("Похожее"); ReleaseStrip(items: r.recommendedReleases) }
@@ -140,6 +153,9 @@ private struct ReleaseBody: View {
         }
         .aniScreen()
         .task { await model.start(remember: app.settings.rememberSource) }
+        .fullScreenCover(isPresented: Binding(get: { galleryIndex != nil }, set: { if !$0 { galleryIndex = nil } })) {
+            ShotGallery(urls: r.screenshotImages, index: galleryIndex ?? 0)
+        }
         .alert("Ошибка", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(alertText ?? "") }
@@ -156,66 +172,84 @@ private struct ReleaseBody: View {
 
     // ───── Секции ─────
 
+    /// Те же поля и тот же порядок, что на странице релиза на ПК.
+    private var facts: [(String, String)] {
+        [
+            ("Год", r.year),
+            ("Тип", r.category?.name ?? ""),
+            ("Статус", r.status?.name ?? ""),
+            ("Серии", r.episodesText),
+            ("Длительность", r.duration > 0 ? "\(r.duration) мин." : ""),
+            ("Страна", r.country),
+            ("Студия", r.studio),
+            ("Жанры", r.genres),
+            ("Источник", r.source ?? ""),
+        ].filter { !$0.1.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
     private var header: some View {
-        HStack(alignment: .top, spacing: 14) {
+        HStack(alignment: .top, spacing: 16) {
             Poster(url: r.image, thumb: false)
-                .frame(width: 120, height: 180)
+                .frame(width: 140, height: 210)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             VStack(alignment: .leading, spacing: 4) {
                 Text(r.title).font(.title3.bold())
                 if !r.titleOriginal.isEmpty { Text(r.titleOriginal).font(.footnote).foregroundStyle(.secondary) }
-                let meta = [r.year, r.category?.name ?? "", r.status?.name ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-                if !meta.isEmpty { Text(meta).font(.footnote) }
-                if !r.episodesText.isEmpty { Text(r.episodesText).font(.footnote) }
-                if r.grade > 0 { Text(String(format: "★ %.2f  (%d)", r.grade, r.voteCount)).font(.footnote).foregroundStyle(.tint) }
-                if !r.studio.isEmpty { Text(r.studio).font(.caption).foregroundStyle(.secondary) }
+                if r.grade > 0 { Text(String(format: "★ %.2f · %d голосов", r.grade, r.voteCount)).font(.footnote).foregroundStyle(.tint) }
+                ForEach(Array(facts.enumerated()), id: \.offset) { _, f in
+                    Text("\(f.0): \(f.1)").font(.footnote).foregroundStyle(.secondary)
+                }
             }
         }.padding(16)
     }
 
     private var actions: some View {
-        HStack(spacing: 12) {
-            Menu {
-                ForEach(statuses, id: \.0) { sid, label in
-                    Button(label) { changeStatus(sid) }
-                }
-            } label: {
-                Text(statuses.first { $0.0 == listStatus }?.1 ?? "Не в списке")
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.secondary.opacity(0.5)))
+        FlowLayout(spacing: 8) {
+            Chip(title: "💬 \(r.commentCount)", selected: panel == .comments) { panel = panel == .comments ? .none : .comments }
+            Chip(title: "🎞 Видео", selected: panel == .videos) { panel = panel == .videos ? .none : .videos }
+            if app.authorized {
+                Chip(title: favorite ? "♥ В избранном" : "♡ В избранное", selected: favorite) { toggleFavorite() }
             }
-            Button { toggleFavorite() } label: { Image(systemName: favorite ? "heart.fill" : "heart").font(.title3) }
-            Menu {
-                ForEach((1...5).reversed(), id: \.self) { n in
-                    Button(String(repeating: "★", count: n)) { vote(n) }
-                }
-                if myVote > 0 { Button("Убрать оценку", role: .destructive) { vote(0) } }
-            } label: { Image(systemName: myVote > 0 ? "star.fill" : "star").font(.title3) }
         }.padding(.horizontal, 16)
     }
 
     @ViewBuilder
+    private var panelView: some View {
+        switch panel {
+        case .comments: CommentsSection(releaseId: r.id).padding(.top, 12)
+        case .videos: VideosSection(releaseId: r.id).padding(.top, 12)
+        case .none: EmptyView()
+        }
+    }
+
+    @ViewBuilder
     private var chips: some View {
-        if model.dubbers.count > 1 {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack {
-                    ForEach(model.dubbers) { d in
-                        Button(d.name) { Task { await model.select(dubber: d, remember: app.settings.rememberSource) } }
-                            .buttonStyle(.bordered).tint(d.id == model.dubber?.id ? .accentColor : .gray)
+        if !model.dubbers.isEmpty {
+            SectionTitle("Озвучка")
+            FlowLayout(spacing: 8) {
+                ForEach(model.dubbers) { d in
+                    Chip(title: label(d.name, d.episodesCount), selected: d.id == model.dubber?.id) {
+                        Task { await model.select(dubber: d, remember: app.settings.rememberSource) }
                     }
-                }.padding(.horizontal, 16)
-            }
+                }
+            }.padding(.horizontal, 16)
         }
-        if model.sources.count > 1 {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack {
-                    ForEach(model.sources) { s in
-                        Button(s.name) { Task { await model.select(source: s, remember: app.settings.rememberSource) } }
-                            .buttonStyle(.bordered).tint(s.id == model.source?.id ? .accentColor : .gray)
+        if !model.sources.isEmpty {
+            SectionTitle("Источник")
+            FlowLayout(spacing: 8) {
+                ForEach(model.sources) { s in
+                    Chip(title: label(s.name, s.episodesCount), selected: s.id == model.source?.id) {
+                        Task { await model.select(source: s, remember: app.settings.rememberSource) }
                     }
-                }.padding(16)
-            }
+                }
+            }.padding(.horizontal, 16)
         }
+        if !model.episodes.isEmpty { SectionTitle("Серии (\(model.episodes.count))") }
+    }
+
+    private func label(_ name: String, _ count: Int?) -> String {
+        if let count, count > 0 { return "\(name) · \(count)" }
+        return name
     }
 
     @ViewBuilder
@@ -333,6 +367,33 @@ private struct ReleaseBody: View {
                let i = model.episodes.firstIndex(where: { $0.position == ep.position }) {
                 model.episodes[i].isWatched = true
             }
+        }
+    }
+}
+
+/// Полноэкранная галерея кадров (нажатие на кадр, как на ПК).
+private struct ShotGallery: View {
+    let urls: [String]
+    @State private var index: Int
+    @Environment(\.dismiss) private var dismiss
+
+    init(urls: [String], index: Int) {
+        self.urls = urls
+        _index = State(initialValue: index)
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            TabView(selection: $index) {
+                ForEach(Array(urls.enumerated()), id: \.offset) { i, u in
+                    Poster(url: u, thumb: false).aspectRatio(16.0 / 9.0, contentMode: .fit).tag(i)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            Button { dismiss() } label: {
+                Image(systemName: "xmark.circle.fill").font(.title).foregroundStyle(.white)
+            }.padding()
         }
     }
 }

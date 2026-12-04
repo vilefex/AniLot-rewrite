@@ -33,10 +33,10 @@ object Players {
     private fun contentUri(ctx: Context, path: String): String =
         androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", java.io.File(path)).toString()
 
-    fun copy(ctx: Context, text: String) {
+    fun copy(ctx: Context, text: String, message: String = "Ссылка скопирована") {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("AniLot", text))
-        Toast.makeText(ctx, "Ссылка скопирована", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
     }
 
     fun openUrl(ctx: Context, url: String) {

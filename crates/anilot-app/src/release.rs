@@ -36,7 +36,8 @@ impl AniLotApp {
                 return div().flex().flex_col().gap_3().child(self.back_header("Релиз", cx)).child(self.loading_box(cx)).into_any_element()
             }
         };
-        let (pw, ph) = if crate::host::is_mobile() { (112.0, 160.0) } else { (220.0, 314.0) };
+        // Один размер обложки на всех устройствах (раньше телефон и ПК отличались).
+        let (pw, ph) = (140.0, 210.0);
         let poster = self.poster(&release.image, pw, ph, cx);
         let mut facts: Vec<String> = Vec::new();
         let mut fact = |label: &str, value: String| {
@@ -80,22 +81,28 @@ impl AniLotApp {
 
         let mut col = div().flex().flex_col().gap_3().child(self.back_header(release.title(), cx)).child(header);
 
-        // действия
+        // действия: одинаковый набор и порядок на всех устройствах
+        let panel = self.release_panel;
         let mut actions = div().flex().flex_wrap().gap_2();
-        if !release.is_play_disabled {
-            actions = actions.child(theme::button("watch", "▶ Смотреть", &p, true).on_click(cx.listener(move |this, _, _, cx| this.open_watch(rid, cx))));
-        }
         actions = actions
-            .child(theme::button("comments", format!("💬 {}", release.comment_count), &p, false).on_click(cx.listener(move |this, _, _, cx| {
+            .child(theme::chip("comments", format!("💬 {}", release.comment_count), panel == ReleasePanel::Comments, &p).on_click(cx.listener(move |this, _, _, cx| {
+                if this.release_panel == ReleasePanel::Comments {
+                    this.release_panel = ReleasePanel::None;
+                    return;
+                }
+                this.release_panel = ReleasePanel::Comments;
                 this.comments = Load::Loading;
-                this.push(Screen::Comments(rid), cx);
                 this.bg(cx, move |b| b.client().release_comments(rid, 0).map_err(|e| e.to_string()), |this, r, _| {
                     this.comments = r.map(Load::Ready).unwrap_or_else(Load::Failed)
                 });
             })))
-            .child(theme::button("videos", "🎞 Видео", &p, false).on_click(cx.listener(move |this, _, _, cx| {
+            .child(theme::chip("videos", "🎞 Видео", panel == ReleasePanel::Videos, &p).on_click(cx.listener(move |this, _, _, cx| {
+                if this.release_panel == ReleasePanel::Videos {
+                    this.release_panel = ReleasePanel::None;
+                    return;
+                }
+                this.release_panel = ReleasePanel::Videos;
                 this.videos = Load::Loading;
-                this.push(Screen::Videos(rid), cx);
                 this.bg(cx, move |b| b.client().release_videos(rid).map_err(|e| e.to_string()), |this, r, _| {
                     this.videos = r.map(Load::Ready).unwrap_or_else(Load::Failed)
                 });
@@ -103,7 +110,7 @@ impl AniLotApp {
         if self.is_authorized() {
             let fav = release.is_favorite;
             actions = actions.child(
-                theme::button("fav", if fav { "♥ В избранном" } else { "♡ В избранное" }, &p, false).on_click(cx.listener(move |this, _, _, cx| {
+                theme::chip("fav", if fav { "♥ В избранном" } else { "♡ В избранное" }, fav, &p).on_click(cx.listener(move |this, _, _, cx| {
                     this.bg(
                         cx,
                         move |b| if fav { b.client().favorite_remove(rid) } else { b.client().favorite_add(rid) }.map_err(|e| e.to_string()),
@@ -120,6 +127,11 @@ impl AniLotApp {
             );
         }
         col = col.child(actions);
+        match panel {
+            ReleasePanel::Comments => col = col.child(self.comments_body(cx)),
+            ReleasePanel::Videos => col = col.child(self.videos_body(cx)),
+            ReleasePanel::None => {}
+        }
 
         // списки и оценка
         if self.is_authorized() {
@@ -180,20 +192,24 @@ impl AniLotApp {
             col = col.child(theme::section("Описание", &p)).child(div().text_sm().child(release.description.clone()));
         }
 
+        // Серии: озвучка → источник → список, прямо на странице (на телефонах — то же самое).
+        col = col.child(theme::section("Серии", &p));
+        if release.is_play_disabled {
+            col = col.child(theme::muted("Просмотр этого релиза недоступен", &p));
+        } else if self.watch.as_ref().map(|w| w.release_id) == Some(rid) {
+            col = col.child(self.watch_body(rid, cx));
+        } else {
+            col = col.child(self.loading_box(cx));
+        }
+
         if !release.screenshot_images.is_empty() {
             col = col.child(theme::section("Кадры", &p));
             let urls = release.screenshot_images.clone();
-            let mobile = crate::host::is_mobile();
-            // ПК: кадры — переносимая сетка (горизонтальную ленту мышью не прокрутить).
-            let mut row = if mobile {
-                theme::lock_axis(div().id("shots").flex().gap_3().overflow_x_scroll().pb_2())
-            } else {
-                div().id("shots").flex().flex_wrap().gap_3().pb_2()
-            };
+            // Кадры — переносимая сетка с одинаковым размером на всех устройствах; нажатие открывает галерею.
+            let mut row = div().id("shots").flex().flex_wrap().gap_3().pb_2();
             for (i, u) in urls.iter().enumerate() {
                 let all = urls.clone();
-                let (sw, sh) = if mobile { (220.0, 124.0) } else { (280.0, 158.0) };
-                let shot = self.poster(u, sw, sh, cx);
+                let shot = self.poster(u, 240.0, 135.0, cx);
                 row = row.child(div().id(("shot", i)).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     this.push(Screen::Gallery { urls: all.clone(), index: i }, cx)
                 })).child(shot));
@@ -215,7 +231,15 @@ impl AniLotApp {
 
     // ───────────────────────── Озвучка / источник / серия ─────────────────────────
 
+    /// Открывает выбор серий отдельным экраном (запасной путь; основной — блок «Серии» на странице релиза).
+    #[allow(dead_code)]
     pub fn open_watch(&mut self, release_id: i64, cx: &mut Context<Self>) {
+        self.begin_watch(release_id, true, cx);
+    }
+
+    /// Загружает озвучки релиза. `push` — открыть ещё и отдельный экран (иначе серии показываются
+    /// прямо на странице релиза).
+    pub fn begin_watch(&mut self, release_id: i64, push: bool, cx: &mut Context<Self>) {
         let (title, image) = match &self.release {
             Load::Ready(r) if r.id == release_id => (r.title().to_string(), r.image.clone()),
             _ => (String::new(), String::new()),
@@ -230,7 +254,9 @@ impl AniLotApp {
             sel_source: None,
             episodes: Load::Idle,
         });
-        self.push(Screen::Watch(release_id), cx);
+        if push {
+            self.push(Screen::Watch(release_id), cx);
+        }
         let remember = self.settings.remember_source;
         self.bg(
             cx,
@@ -315,10 +341,18 @@ impl AniLotApp {
     }
 
     pub fn render_watch(&mut self, id: i64, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal(cx);
         let Some(w) = &self.watch else { return self.loading_box(cx) };
         let title = if w.release_title.is_empty() { "Серии".to_string() } else { w.release_title.clone() };
-        let mut col = div().flex().flex_col().gap_3().child(self.back_header(&title, cx));
+        let header = self.back_header(&title, cx);
+        let body = self.watch_body(id, cx);
+        div().flex().flex_col().gap_3().child(header).child(body).into_any_element()
+    }
+
+    /// Озвучка → источник → серии. Используется и на странице релиза, и на отдельном экране.
+    pub fn watch_body(&mut self, id: i64, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let Some(w) = &self.watch else { return self.loading_box(cx) };
+        let mut col = div().flex().flex_col().gap_3();
 
         // 1. озвучка
         col = col.child(theme::section("Озвучка", &p));
@@ -819,8 +853,14 @@ impl AniLotApp {
     // ───────────────────────── Комментарии и видео ─────────────────────────
 
     pub fn render_comments(&mut self, _id: i64, cx: &mut Context<Self>) -> AnyElement {
+        let header = self.back_header("Комментарии", cx);
+        let body = self.comments_body(cx);
+        div().flex().flex_col().gap_3().child(header).child(body).into_any_element()
+    }
+
+    pub fn comments_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let mut col = div().flex().flex_col().gap_3().child(self.back_header("Комментарии", cx));
+        let mut col = div().flex().flex_col().gap_3();
         match &self.comments {
             Load::Ready(page) => {
                 if page.items.is_empty() {
@@ -838,8 +878,14 @@ impl AniLotApp {
     }
 
     pub fn render_videos(&mut self, _id: i64, cx: &mut Context<Self>) -> AnyElement {
+        let header = self.back_header("Видео", cx);
+        let body = self.videos_body(cx);
+        div().flex().flex_col().gap_3().child(header).child(body).into_any_element()
+    }
+
+    pub fn videos_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let mut col = div().flex().flex_col().gap_3().child(self.back_header("Видео", cx));
+        let mut col = div().flex().flex_col().gap_3();
         match &self.videos {
             Load::Ready(blocks) => {
                 let blocks = blocks.clone();

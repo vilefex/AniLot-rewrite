@@ -379,11 +379,23 @@ private struct ShikimoriSettings: View {
     @State private var nickname = ""
     @State private var busy = false
     @State private var message: String?
+    @State private var copied = false
+
+    /// Единый для всех платформ Redirect URI (приходит из ядра; запасное значение — то же самое).
+    private var redirectUri: String { state.redirectUri.isEmpty ? "urn:ietf:wg:oauth:2.0:oob" : state.redirectUri }
 
     var body: some View {
         SettingsPage(title: "Shikimori") {
             GroupTitle("Приложение Shikimori (OAuth)")
-            NoteText("Создайте приложение на shikimori.io/oauth/applications и укажите Redirect URI: \(state.redirectUri.isEmpty ? "anilot://shikimori" : state.redirectUri)")
+            NoteText("Создайте приложение на shikimori.io/oauth/applications и укажите этот Redirect URI — он одинаковый на всех устройствах (ПК, Android, iPhone):")
+            HStack(spacing: 8) {
+                Text(redirectUri).font(.footnote.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                Button(copied ? "Скопировано" : "Копировать") {
+                    UIPasteboard.general.string = redirectUri
+                    copied = true
+                    Task { try? await Task.sleep(nanoseconds: 2_000_000_000); copied = false }
+                }.buttonStyle(AniButtonStyle(primary: false))
+            }
             Button("Открыть страницу приложений") { Players.openURL("https://shikimori.io/oauth/applications") }
                 .buttonStyle(AniButtonStyle(primary: false))
             TextField("Client ID", text: $clientId).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -405,7 +417,7 @@ private struct ShikimoriSettings: View {
                 Text("Подключён: \(state.nickname ?? "")").foregroundStyle(pal.success).fontWeight(.semibold)
             } else {
                 TextField("Код авторизации или ссылка", text: $code).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
-                NoteText("Если возврат в приложение не сработал, вставьте код (или всю ссылку anilot://shikimori?code=…) сюда.")
+                NoteText("После входа Shikimori покажет код авторизации: скопируйте его и вставьте сюда.")
                 Button("Подтвердить код") { exchange(code) }.buttonStyle(AniButtonStyle(primary: false)).disabled(code.isEmpty || busy)
             }
 

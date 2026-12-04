@@ -104,6 +104,9 @@ pub struct Engine {
     state: Mutex<State>,
     downloads: Arc<jobs::Downloads>,
     sync: Arc<jobs::SyncJob>,
+    /// Восстановление сессии выполняется по одному: при истёкшем токене сразу несколько экранов
+    /// получают 401, и без блокировки каждый запускал бы свой вход.
+    recover_lock: Mutex<()>,
 }
 
 impl Engine {
@@ -114,6 +117,15 @@ impl Engine {
     fn client(&self) -> AnixartClient {
         let s = self.st();
         AnixartClient::new(self.http.clone(), s.settings.alternative_connection).with_token(s.token.clone())
+    }
+
+    /// Клиент для входа в аккаунт. Обычный агент (3 с на соединение, 8 с на запрос) рассчитан на
+    /// быстрые запросы каталога; на мобильной сети TLS-рукопожатие + вход в него не укладывались,
+    /// и вместо результата пользователь видел ошибку. Вход идёт на агенте с длинными таймаутами и
+    /// всегда **без** старого токена.
+    fn auth_client(&self) -> AnixartClient {
+        let s = self.st();
+        AnixartClient::new(self.http_slow.clone(), s.settings.alternative_connection)
     }
 
     fn image_opts(&self) -> ImageOptions {
@@ -172,6 +184,7 @@ impl Engine {
             storage,
             data_dir: dir,
             state: Mutex::new(State { settings, token, profile_id }),
+            recover_lock: Mutex::new(()),
         });
         // Выбираем рабочее зеркало API заранее, пока пользователь вводит логин.
         let client = engine.client();
@@ -192,7 +205,7 @@ impl Engine {
     }
 
     pub fn sign_in(&self, login: String, password: String) -> FfiResult<String> {
-        let session = self.client().sign_in(login.trim(), &password).map_err(err)?;
+        let session = self.auth_client().sign_in(login.trim(), &password).map_err(err)?;
         self.finish_sign_in(login.trim(), &password, &session)
     }
 
@@ -201,9 +214,46 @@ impl Engine {
             .into_iter()
             .find(|a| a.matches(&login))
             .ok_or_else(|| err("сохранённый аккаунт не найден"))?;
-        let password = account.password().ok_or_else(|| err("не удалось прочитать пароль"))?;
-        let session = self.client().sign_in(&account.login, &password).map_err(err)?;
+        let password = account.password(&self.storage).ok_or_else(|| err("не удалось прочитать пароль"))?;
+        let session = self.auth_client().sign_in(&account.login, &password).map_err(err)?;
         self.finish_sign_in(&account.login, &password, &session)
+    }
+
+    /// Проверяет сохранённую сессию и при необходимости обновляет её. Вызывать при запуске и когда
+    /// любой запрос вернул «Сессия истекла (код 401)».
+    ///
+    /// * токен рабочий или сети нет → ничего не меняется;
+    /// * сервер отверг токен и пароль запомнен → тихий повторный вход;
+    /// * сервер отверг токен, пароля нет → токен стирается, приложение покажет форму входа
+    ///   (раньше на каждом экране бесконечно висел код ошибки).
+    ///
+    /// Возвращает то же, что `session_info`.
+    pub fn recover_session(&self) -> FfiResult<String> {
+        // Параллельные вызовы ждут первого: после него токен уже свежий, и повторный вход не нужен.
+        let _guard = self.recover_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (has_token, profile_id) = {
+            let s = self.st();
+            (s.token.is_some(), s.profile_id)
+        };
+        if !has_token || profile_id <= 0 {
+            return self.session_info();
+        }
+        match self.client().session_rejected(profile_id) {
+            Ok(true) => {}
+            _ => return self.session_info(),
+        }
+        let login: String = self.storage.get(LOGIN_KEY).unwrap_or_default();
+        let account = settings::saved_accounts(&self.storage).into_iter().find(|a| a.matches(&login));
+        if let Some((account, password)) =
+            account.and_then(|a| a.password(&self.storage).map(|p| (a, p)))
+        {
+            if let Ok(session) = self.auth_client().sign_in(&account.login, &password) {
+                return self.finish_sign_in(&account.login, &password, &session);
+            }
+        }
+        // Токен недействителен, а войти заново нечем (или вход не удался) — выходим из сессии.
+        self.sign_out();
+        self.session_info()
     }
 
     pub fn saved_accounts(&self) -> FfiResult<String> {
