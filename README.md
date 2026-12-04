@@ -326,13 +326,11 @@ To export a list from Anixart to Shikimori, register an OAuth application:
 
 1. Open the [Shikimori OAuth applications page](https://shikimori.io/oauth/applications). `shikimori.one` and `shiki.one` are blocked in Russia; the app probes the mirrors (`shikimori.io` first) and uses the first one that answers with JSON.
 2. Create an application.
-3. Set the Redirect URI for your platform:
-   - Windows / Linux / macOS: <code>http://127.0.0.1:53682/callback</code>;
-   - Android / iOS: <code>anilot://shikimori</code>.
+3. Set the Redirect URI — **the same one on every platform** (Windows, Linux, macOS, Android, iOS): <code>urn:ietf:wg:oauth:2.0:oob</code>. The Shikimori settings screen has a **Copy** button for it.
 4. Copy the Client ID and Client Secret into **Settings → Shikimori**.
 5. Click "Sign in with Shikimori" and complete OAuth authorization.
 
-On mobile devices, the authorization code can be entered manually if the automatic redirect back to the application does not work.
+After signing in, Shikimori shows an authorization code on the page: copy it and paste it into AniLot (the same flow on every device).
 
 **Importing a public list:** enter a Shikimori nickname and start the import. Shikimori OAuth authorization is not required to read a public list, but you must be signed in to Anixart.
 
@@ -483,7 +481,7 @@ Desktop build artifacts contain the executable, README, and license. The current
 
 AniLot stores settings, session information, cache data, and user data locally in the application's data directory. Network requests are made to Anixart, Shikimori, AniSkip, and the selected video and image providers.
 
-**Important note about saved passwords:** Anixart passwords in local storage are obfuscated using Base64 and XOR. This is not cryptographic encryption and must not be considered reliable protection against someone accessing the application's files. Shikimori Client ID, Client Secret, and authorization data are also stored locally. Do not publish the storage file, backups of the application-data directory, or diagnostic files if they may contain credentials or tokens.
+**Important note about saved passwords:** Anixart passwords are encrypted with AES-256-GCM. The random key lives in a separate `secret.key` file (mode `0600`) next to `store.json`, so the storage file alone does not reveal passwords. This does not protect against malware that can read the whole application-data directory (the key is there too) — a system Keychain/Keystore would be needed for that. Passwords saved by older versions (Base64+XOR) are re-encrypted automatically on first launch. Shikimori Client ID, Client Secret, and authorization data are also stored locally. Do not publish the storage file, backups of the application-data directory, or diagnostic files if they may contain credentials or tokens.
 
 Android includes integration with the system Autofill framework / password managers. On iOS, an unsigned build supports internal password storage; system integration with iCloud Passwords requires additional Associated Domains configuration and application signing.
 

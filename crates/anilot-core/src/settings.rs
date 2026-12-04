@@ -184,8 +184,9 @@ pub fn clear_search_history(storage: &Storage) {
 
 // ───────────────────────── Сохранённые аккаунты ─────────────────────────
 
-/// Запомненный вход. Пароль хранится в закрытом каталоге данных приложения и не в открытом виде
-/// (лёгкая обфускация, **не** шифрование: защищает от случайного просмотра `store.json`).
+/// Запомненный вход. Пароль хранится зашифрованным (AES-256-GCM, см. [`crate::crypto`]); ключ лежит
+/// в отдельном файле `secret.key`, а не в `store.json`. Записи старого формата (XOR-обфускация)
+/// при первом чтении автоматически перешифровываются.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SavedAccount {
@@ -214,36 +215,51 @@ impl SavedAccount {
             && (self.login.eq_ignore_ascii_case(name) || self.profile_login.eq_ignore_ascii_case(name))
     }
 
-    pub fn password(&self) -> Option<String> {
-        deobfuscate(&self.secret)
+    /// Расшифрованный пароль. `None` — запись повреждена или зашифрована другим ключом.
+    pub fn password(&self, storage: &Storage) -> Option<String> {
+        if self.secret.starts_with(crate::crypto::PREFIX) {
+            crate::crypto::decrypt(&storage.secret_key(), &self.secret)
+        } else {
+            legacy_deobfuscate(&self.secret)
+        }
     }
 }
 
 const ACCOUNTS_KEY: &str = "saved_accounts";
 const MAX_ACCOUNTS: usize = 5;
-const OBFUSCATION_KEY: &[u8] = b"AniLot/saved-login/v1";
+/// Ключ старой обфускации — нужен только для чтения записей до перехода на AES-GCM.
+const LEGACY_XOR_KEY: &[u8] = b"AniLot/saved-login/v1";
 
-fn xor(data: &[u8]) -> Vec<u8> {
-    data.iter().enumerate().map(|(i, b)| b ^ OBFUSCATION_KEY[i % OBFUSCATION_KEY.len()]).collect()
-}
-
-fn obfuscate(plain: &str) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(xor(plain.as_bytes()))
-}
-
-fn deobfuscate(text: &str) -> Option<String> {
+fn legacy_deobfuscate(text: &str) -> Option<String> {
     use base64::Engine;
     let raw = base64::engine::general_purpose::STANDARD.decode(text).ok()?;
-    String::from_utf8(xor(&raw)).ok()
+    let plain: Vec<u8> = raw.iter().enumerate().map(|(i, b)| b ^ LEGACY_XOR_KEY[i % LEGACY_XOR_KEY.len()]).collect();
+    String::from_utf8(plain).ok()
 }
 
 /// Сохранённые аккаунты: последние использованные — первыми.
 pub fn saved_accounts(storage: &Storage) -> Vec<SavedAccount> {
     let mut list: Vec<SavedAccount> = storage.get(ACCOUNTS_KEY).unwrap_or_default();
-    list.retain(|a| !a.login.is_empty() && a.password().is_some());
+    migrate_legacy_secrets(storage, &mut list);
+    list.retain(|a| !a.login.is_empty() && a.password(storage).is_some());
     list.sort_by(|a, b| b.last_used.partial_cmp(&a.last_used).unwrap_or(std::cmp::Ordering::Equal));
     list
+}
+
+/// Перешифровывает пароли старого формата (XOR) в AES-GCM и сразу сохраняет результат на диск.
+fn migrate_legacy_secrets(storage: &Storage, list: &mut [SavedAccount]) {
+    let mut changed = false;
+    for account in list.iter_mut().filter(|a| !a.secret.starts_with(crate::crypto::PREFIX)) {
+        let Some(plain) = legacy_deobfuscate(&account.secret) else { continue };
+        if let Some(sealed) = crate::crypto::encrypt(&storage.secret_key(), &plain) {
+            account.secret = sealed;
+            changed = true;
+        }
+    }
+    if changed {
+        storage.set(ACCOUNTS_KEY, &list.to_vec());
+        storage.flush();
+    }
 }
 
 /// Запоминает (или обновляет) вход после успешной авторизации.
@@ -252,10 +268,12 @@ pub fn remember_account(storage: &Storage, login: &str, profile_login: &str, pas
     if login.is_empty() || password.is_empty() {
         return;
     }
+    // Не удалось зашифровать (нет источника случайных чисел) — лучше не запомнить, чем сохранить открыто.
+    let Some(secret) = crate::crypto::encrypt(&storage.secret_key(), password) else { return };
     let entry = SavedAccount {
         login: login.to_string(),
         profile_login: profile_login.trim().to_string(),
-        secret: obfuscate(password),
+        secret,
         last_used: crate::storage::now_secs(),
     };
     storage.update::<Vec<SavedAccount>, _>(ACCOUNTS_KEY, |list| {
@@ -282,14 +300,46 @@ mod tests {
         let list = saved_accounts(&s);
         assert_eq!(list.len(), 2);
         let me = list.iter().find(|a| a.matches("neko")).unwrap();
-        assert_eq!(me.password().as_deref(), Some("p@ss вордЪ"));
+        assert_eq!(me.password(&s).as_deref(), Some("p@ss вордЪ"));
         assert_ne!(me.secret, "p@ss вордЪ", "пароль не должен лежать открытым текстом");
+        assert!(me.secret.starts_with("v2:"), "пароль шифруется AES-GCM");
         // повторный вход обновляет запись, а не дублирует
         remember_account(&s, "me@mail.ru", "Neko", "new");
         assert_eq!(saved_accounts(&s).len(), 2);
-        assert_eq!(saved_accounts(&s)[0].password().as_deref(), Some("new"));
+        assert_eq!(saved_accounts(&s)[0].password(&s).as_deref(), Some("new"));
         forget_account(&s, "NEKO");
         assert_eq!(saved_accounts(&s).len(), 1);
+    }
+
+    #[test]
+    fn legacy_xor_passwords_are_migrated_to_aes_gcm() {
+        use base64::Engine;
+        let s = Storage::memory();
+        let xored: Vec<u8> =
+            "старый-пароль".bytes().enumerate().map(|(i, b)| b ^ LEGACY_XOR_KEY[i % LEGACY_XOR_KEY.len()]).collect();
+        let legacy = SavedAccount {
+            login: "old".into(),
+            secret: base64::engine::general_purpose::STANDARD.encode(xored),
+            last_used: 1.0,
+            ..Default::default()
+        };
+        s.set(ACCOUNTS_KEY, &vec![legacy]);
+        let list = saved_accounts(&s);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].password(&s).as_deref(), Some("старый-пароль"));
+        assert!(list[0].secret.starts_with("v2:"));
+        // в хранилище лежит уже новый формат
+        let stored: Vec<SavedAccount> = s.get(ACCOUNTS_KEY).unwrap();
+        assert!(stored[0].secret.starts_with("v2:"));
+    }
+
+    #[test]
+    fn password_is_unreadable_with_another_key() {
+        let a = Storage::memory();
+        let b = Storage::memory();
+        remember_account(&a, "me", "", "hunter2");
+        let acc = saved_accounts(&a).remove(0);
+        assert!(acc.password(&b).is_none());
     }
 
     #[test]

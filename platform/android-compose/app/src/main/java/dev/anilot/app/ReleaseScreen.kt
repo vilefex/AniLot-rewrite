@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 
 package dev.anilot.app
 
@@ -8,6 +8,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -17,25 +20,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -77,8 +69,9 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
     var listStatus by remember { mutableIntStateOf(r.profileListStatus) }
     var favorite by remember { mutableStateOf(r.isFavorite) }
     var myVote by remember { mutableIntStateOf(r.myVote) }
-    var expanded by remember { mutableStateOf(false) }
-    var showComments by remember { mutableStateOf(false) }
+    // Раскрытый блок под кнопками действий — как на ПК: 0 — ничего, 1 — комментарии, 2 — видео.
+    var panel by remember { mutableIntStateOf(0) }
+    var galleryIndex by remember { mutableStateOf<Int?>(null) }
 
     var dubbers by remember { mutableStateOf<List<Dubber>>(emptyList()) }
     var dubber by remember { mutableStateOf<Dubber?>(null) }
@@ -90,7 +83,6 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
     var busyPos by remember { mutableIntStateOf(-1) }
     var chooser by remember { mutableStateOf<Pair<ResolvedMedia, Episode>?>(null) }
     var chooserMarkers by remember { mutableStateOf<SkipMarkers?>(null) }
-    var showVideos by remember { mutableStateOf(false) }
 
     var reload by remember { mutableIntStateOf(0) }
 
@@ -194,97 +186,126 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
         )
     }
 
+    galleryIndex?.let { start ->
+        ShotGallery(r.screenshotImages, start) { galleryIndex = null }
+    }
+
+    // Те же поля и тот же порядок, что на странице релиза на ПК.
+    val facts = listOf(
+        "Год" to r.year,
+        "Тип" to (r.category?.name ?: ""),
+        "Статус" to (r.status?.name ?: ""),
+        "Серии" to r.episodesText,
+        "Длительность" to if (r.duration > 0) "${r.duration} мин." else "",
+        "Страна" to r.country,
+        "Студия" to r.studio,
+        "Жанры" to r.genres,
+        "Источник" to r.source,
+    ).filter { it.second.isNotBlank() }
+
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                Poster(r.image, Modifier.width(120.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(12.dp)), thumb = false)
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Poster(r.image, Modifier.width(140.dp).height(210.dp).clip(RoundedCornerShape(12.dp)), thumb = false)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(r.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     if (r.titleOriginal.isNotBlank()) Text(r.titleOriginal, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    val meta = listOfNotNull(r.year.ifBlank { null }, r.category?.name, r.status?.name).joinToString(" · ")
-                    if (meta.isNotEmpty()) Text(meta, fontSize = 13.sp)
-                    if (r.episodesText.isNotEmpty()) Text(r.episodesText, fontSize = 13.sp)
-                    if (r.grade > 0) Text("★ %.2f  (%d)".format(r.grade, r.voteCount), fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
-                    if (r.studio.isNotBlank()) Text(r.studio, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (r.grade > 0) Text("★ %.2f · %d голосов".format(r.grade, r.voteCount), fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                    facts.forEach { (label, value) ->
+                        Text("$label: $value", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
         item {
-            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                var menu by remember { mutableStateOf(false) }
-                Box {
-                    OutlinedButton(onClick = { menu = true }) { Text(listStatuses.first { it.first == listStatus }.second) }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        listStatuses.forEach { (sid, label) ->
-                            DropdownMenuItem(text = { Text(label) }, onClick = {
-                                menu = false
-                                requireAuth {
-                                    val old = listStatus
-                                    scope.launch {
-                                        try { Api.setListStatus(r.id, old, sid); listStatus = sid }
-                                        catch (e: CancellationException) { throw e }
-                                        catch (e: Exception) { toast(ctx, e.message) }
-                                    }
+            FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = panel == 1, onClick = { panel = if (panel == 1) 0 else 1 }, label = { Text("💬 ${r.commentCount}") })
+                FilterChip(selected = panel == 2, onClick = { panel = if (panel == 2) 0 else 2 }, label = { Text("🎞 Видео") })
+                if (Auth.authorized) {
+                    FilterChip(
+                        selected = favorite,
+                        onClick = {
+                            requireAuth {
+                                val next = !favorite
+                                scope.launch {
+                                    try { Api.setFavorite(r.id, next); favorite = next }
+                                    catch (e: CancellationException) { throw e }
+                                    catch (e: Exception) { toast(ctx, e.message) }
                                 }
-                            })
-                        }
+                            }
+                        },
+                        label = { Text(if (favorite) "♥ В избранном" else "♡ В избранное") },
+                    )
+                }
+            }
+        }
+        when (panel) {
+            1 -> item { Box(Modifier.padding(top = 12.dp)) { CommentsSection(r.id) } }
+            2 -> item { Box(Modifier.padding(top = 12.dp)) { VideosSection(r.id) } }
+        }
+
+        // Страница одинакова на всех устройствах: список → оценка → описание → серии → кадры → связанное.
+        if (Auth.authorized) {
+            item { SectionTitle("Мой список") }
+            item {
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listStatuses.filter { it.first != 0 }.forEach { (sid, label) ->
+                        FilterChip(selected = listStatus == sid, onClick = {
+                            val next = if (listStatus == sid) 0 else sid
+                            val old = listStatus
+                            scope.launch {
+                                try { Api.setListStatus(r.id, old, next); listStatus = next }
+                                catch (e: CancellationException) { throw e }
+                                catch (e: Exception) { toast(ctx, e.message) }
+                            }
+                        }, label = { Text(label) })
                     }
                 }
-                IconButton(onClick = {
-                    requireAuth {
-                        val next = !favorite
-                        scope.launch {
-                            try { Api.setFavorite(r.id, next); favorite = next }
-                            catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { toast(ctx, e.message) }
-                        }
-                    }
-                }) { Icon(if (favorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Избранное", tint = MaterialTheme.colorScheme.primary) }
-
-                var voteMenu by remember { mutableStateOf(false) }
-                Box {
-                    IconButton(onClick = { voteMenu = true }) {
-                        Icon(if (myVote > 0) Icons.Filled.Star else Icons.Filled.StarBorder, "Оценка", tint = MaterialTheme.colorScheme.primary)
-                    }
-                    DropdownMenu(expanded = voteMenu, onDismissRequest = { voteMenu = false }) {
-                        (5 downTo 1).forEach { n ->
-                            DropdownMenuItem(text = { Text("★".repeat(n)) }, onClick = {
-                                voteMenu = false
-                                requireAuth { scope.launch { runCatching { Api.vote(r.id, n) }.onSuccess { myVote = n } } }
-                            })
-                        }
-                        if (myVote > 0) DropdownMenuItem(text = { Text("Убрать оценку") }, onClick = {
-                            voteMenu = false
-                            requireAuth { scope.launch { runCatching { Api.vote(r.id, 0) }.onSuccess { myVote = 0 } } }
-                        })
+            }
+            item { SectionTitle("Моя оценка") }
+            item {
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (1..5).forEach { n ->
+                        FilterChip(selected = myVote == n, onClick = {
+                            val next = if (myVote == n) 0 else n
+                            scope.launch { runCatching { Api.vote(r.id, next) }.onSuccess { myVote = next } }
+                        }, label = { Text("$n ★") })
                     }
                 }
             }
         }
-        if (r.description.isNotBlank()) item {
-            Text(
-                r.description,
-                Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(16.dp),
-                maxLines = if (expanded) Int.MAX_VALUE else 5,
-                overflow = TextOverflow.Ellipsis,
-                fontSize = 14.sp,
-            )
-        }
-        if (r.genres.isNotBlank()) item {
-            Text(r.genres, Modifier.padding(horizontal = 16.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+        if (r.description.isNotBlank()) {
+            item { SectionTitle("Описание") }
+            item { Text(r.description, Modifier.fillMaxWidth().padding(horizontal = 16.dp), fontSize = 14.sp) }
         }
 
         item { SectionTitle("Серии") }
-        if (dubbers.size > 1) item {
-            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(dubbers) { d -> FilterChip(selected = d.id == dubber?.id, onClick = { dubber = d }, label = { Text(d.name) }) }
+        if (r.isPlayDisabled) item {
+            Text("Просмотр этого релиза недоступен", Modifier.padding(horizontal = 16.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (!r.isPlayDisabled && dubbers.isNotEmpty()) {
+            item { SectionTitle("Озвучка") }
+            item {
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    dubbers.forEach { d ->
+                        FilterChip(selected = d.id == dubber?.id, onClick = { dubber = d },
+                            label = { Text(if (d.episodesCount > 0) "${d.name} · ${d.episodesCount}" else d.name) })
+                    }
+                }
             }
         }
-        if (sources.size > 1) item {
-            LazyRow(contentPadding = PaddingValues(16.dp, 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(sources) { s -> FilterChip(selected = s.id == source?.id, onClick = { source = s }, label = { Text(s.name) }) }
+        if (!r.isPlayDisabled && sources.isNotEmpty()) {
+            item { SectionTitle("Источник") }
+            item {
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    sources.forEach { s ->
+                        FilterChip(selected = s.id == source?.id, onClick = { source = s },
+                            label = { Text(if (s.episodesCount > 0) "${s.name} · ${s.episodesCount}" else s.name) })
+                    }
+                }
             }
         }
+        if (!r.isPlayDisabled && episodes.isNotEmpty()) item { SectionTitle("Серии (${episodes.size})") }
         if (epLoading) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
         epError?.let { msg -> item { ErrorBox(msg) { reload++ } } }
         if (!epLoading && epError == null && episodes.isEmpty()) item {
@@ -331,25 +352,14 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
         if (r.screenshotImages.isNotEmpty()) {
             item { SectionTitle("Кадры") }
             item {
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(r.screenshotImages) { u -> Poster(u, Modifier.width(240.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))) }
+                // Переносимая сетка (как на ПК); нажатие открывает галерею.
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    r.screenshotImages.forEachIndexed { i, u ->
+                        Poster(u, Modifier.width(240.dp).height(135.dp).clip(RoundedCornerShape(10.dp)).clickable { galleryIndex = i })
+                    }
                 }
             }
         }
-
-        item {
-            OutlinedButton(onClick = { showVideos = !showVideos }, modifier = Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp)) {
-                Text(if (showVideos) "Скрыть видео" else "Трейлеры и видео")
-            }
-        }
-        if (showVideos) item { VideosSection(r.id) }
-
-        item {
-            OutlinedButton(onClick = { showComments = !showComments }, modifier = Modifier.padding(16.dp)) {
-                Text(if (showComments) "Скрыть комментарии" else "Комментарии (${r.commentCount})")
-            }
-        }
-        if (showComments) item { CommentsSection(r.id) }
 
         if (r.relatedReleases.isNotEmpty()) {
             item { SectionTitle("Связанное") }
@@ -358,6 +368,23 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
         if (r.recommendedReleases.isNotEmpty()) {
             item { SectionTitle("Похожее") }
             item { ReleaseStrip(r.recommendedReleases, onOpen) }
+        }
+    }
+}
+
+/** Полноэкранная галерея кадров (нажатие на кадр, как на ПК). */
+@Composable
+private fun ShotGallery(urls: List<String>, start: Int, onClose: () -> Unit) {
+    var index by remember { mutableIntStateOf(start.coerceIn(0, (urls.size - 1).coerceAtLeast(0))) }
+    Dialog(onDismissRequest = onClose) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Poster(urls[index], Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)), thumb = false)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(enabled = index > 0, onClick = { index-- }) { Text("‹ Назад") }
+                Text("${index + 1} / ${urls.size}", color = pal.text)
+                TextButton(enabled = index < urls.size - 1, onClick = { index++ }) { Text("Вперёд ›") }
+                TextButton(onClick = onClose) { Text("Закрыть") }
+            }
         }
     }
 }

@@ -32,6 +32,9 @@ struct Release: Codable, Identifiable {
     var screenshotImages: [String]
     var relatedReleases: [Release]
     var recommendedReleases: [Release]
+    // Необязательные: старые сохранённые данные без этих полей по-прежнему декодируются.
+    var source: String?
+    var isPlayDisabled: Bool?
 
     var title: String {
         if !titleRu.isEmpty { return titleRu }
@@ -61,8 +64,8 @@ struct ScheduleDay: Codable, Identifiable {
     var id: String { label }
 }
 
-struct Dubber: Codable, Identifiable, Hashable { var id: Int64; var name: String }
-struct Source: Codable, Identifiable, Hashable { var id: Int64; var name: String }
+struct Dubber: Codable, Identifiable, Hashable { var id: Int64; var name: String; var episodesCount: Int? }
+struct Source: Codable, Identifiable, Hashable { var id: Int64; var name: String; var episodesCount: Int? }
 
 struct Episode: Codable, Identifiable {
     var id: Int64

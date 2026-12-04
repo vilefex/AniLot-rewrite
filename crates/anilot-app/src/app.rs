@@ -80,7 +80,11 @@ pub enum Screen {
     Release(i64),
     Watch(i64),
     Player,
+    /// Отдельные экраны больше не открываются: комментарии и видео раскрываются прямо на странице
+    /// релиза (`ReleasePanel`), одинаково на всех устройствах. Варианты оставлены для совместимости.
+    #[allow(dead_code)]
     Comments(i64),
+    #[allow(dead_code)]
     Videos(i64),
     Gallery { urls: Vec<String>, index: usize },
     /// Статья ленты, канал, профиль пользователя и его друзья (см. `social.rs`).
@@ -124,6 +128,14 @@ pub enum ListSource {
     Status(ListStatus),
     Favorites,
     History,
+}
+
+/// Раскрывающиеся блоки страницы релиза.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReleasePanel {
+    None,
+    Comments,
+    Videos,
 }
 
 pub struct WatchState {
@@ -220,6 +232,8 @@ pub struct AniLotApp {
     pub watch: Option<WatchState>,
     pub player: Option<PlayerState>,
     pub comments: Load<Page<Comment>>,
+    /// Какая раскрывающаяся панель открыта на странице релиза (комментарии / видео).
+    pub release_panel: ReleasePanel,
     pub videos: Load<Vec<VideoBlock>>,
     pub profile: Load<Profile>,
 
@@ -296,6 +310,7 @@ impl AniLotApp {
             image_poller: false,
             scrolls: HashMap::new(),
             smooth: SmoothScroll::default(),
+            release_panel: ReleasePanel::None,
             view_w: 1000.0,
             content_w: 920.0,
             bar_drag: None,
@@ -697,11 +712,21 @@ impl AniLotApp {
 
     pub fn open_release(&mut self, id: i64, cx: &mut Context<Self>) {
         self.release = Load::Loading;
+        self.release_panel = ReleasePanel::None;
+        self.watch = None;
         self.push(Screen::Release(id), cx);
         self.bg(
             cx,
             move |b| b.client().release(id).map_err(|e| e.to_string()),
-            |this, r, _| this.release = r.map(Load::Ready).unwrap_or_else(Load::Failed),
+            move |this, r, cx| {
+                this.release = r.map(Load::Ready).unwrap_or_else(Load::Failed);
+                // Серии (озвучка → источник → список) загружаются сразу и показываются прямо на
+                // странице релиза — одинаково на ПК и на телефонах.
+                let playable = matches!(&this.release, Load::Ready(rel) if rel.id == id && !rel.is_play_disabled);
+                if playable {
+                    this.begin_watch(id, false, cx);
+                }
+            },
         );
     }
 
@@ -723,7 +748,7 @@ impl AniLotApp {
             return;
         }
         let Some(account) = self.saved_accounts.iter().find(|a| a.login == login).cloned() else { return };
-        let Some(password) = account.password() else {
+        let Some(password) = account.password(&self.backend.storage) else {
             self.auth_error = Some("Не удалось прочитать сохранённый пароль — введите его вручную".into());
             cx.notify();
             return;
@@ -843,7 +868,7 @@ impl AniLotApp {
                     return;
                 }
                 let account = this.saved_accounts.iter().find(|a| a.matches(&this.login)).cloned();
-                match account.and_then(|a| a.password().map(|p| (a.login, p))) {
+                match account.and_then(|a| a.password(&this.backend.storage).map(|p| (a.login, p))) {
                     Some((login, password)) => this.sign_in_with(login, password, true, cx),
                     // Пароль не сохранён: код ответа сервера не даёт уверенности, что сессия
                     // действительно истекла, поэтому пользователя не разлогиниваем.

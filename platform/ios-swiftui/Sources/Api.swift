@@ -11,7 +11,7 @@ enum Api {
         return Engine(dataDir: dir.path)
     }()
 
-    static func call<T: Decodable>(_ f: @escaping (Engine) throws -> String) async throws -> T {
+    private static func callOnce<T: Decodable>(_ f: @escaping (Engine) throws -> String) async throws -> T {
         try await Task.detached(priority: .userInitiated) { () throws -> T in
             let json = try f(engine)
             // Home starts several API requests at once. JSONDecoder is mutable and
@@ -22,9 +22,36 @@ enum Api {
         }.value
     }
 
-    static func run(_ f: @escaping (Engine) throws -> Void) async throws {
-        try await Task.detached(priority: .userInitiated) { try f(engine) }.value
+    /// Любой запрос: если сервер ответил «Сессия истекла (код 401)», ядро тихо входит заново по
+    /// сохранённому паролю и запрос повторяется один раз. Раньше этот код просто показывался на каждом экране.
+    static func call<T: Decodable>(_ f: @escaping (Engine) throws -> String) async throws -> T {
+        do { return try await callOnce(f) }
+        catch {
+            guard isSessionExpired(error), await recover() else { throw error }
+            return try await callOnce(f)
+        }
     }
+
+    static func run(_ f: @escaping (Engine) throws -> Void) async throws {
+        do { try await Task.detached(priority: .userInitiated) { try f(engine) }.value }
+        catch {
+            guard isSessionExpired(error), await recover() else { throw error }
+            try await Task.detached(priority: .userInitiated) { try f(engine) }.value
+        }
+    }
+
+    static func isSessionExpired(_ e: Error) -> Bool { humanMessage(e).contains("(код 401)") }
+
+    /// `true` — сессия жива (токен обновлён). `false` — войти заново нечем: приложение покажет форму входа.
+    private static func recover() async -> Bool {
+        let info: SessionInfo? = try? await callOnce { try $0.recoverSession() }
+        if info?.authorized == true { return true }
+        await MainActor.run { NotificationCenter.default.post(name: .anilotSessionExpired, object: nil) }
+        return false
+    }
+
+    /// Проверка сохранённой сессии при запуске (с тихим повторным входом при необходимости).
+    static func recoverSession() async throws -> SessionInfo { try await callOnce { try $0.recoverSession() } }
 
     // Аккаунт
     static func session() async throws -> SessionInfo { try await call { try $0.sessionInfo() } }
@@ -87,6 +114,11 @@ enum Api {
     static func version() async -> String { await Task.detached { engine.version() }.value }
 }
 
+extension Notification.Name {
+    /// Сессия Anixart недействительна, а сохранённого пароля нет — нужно показать вход.
+    static let anilotSessionExpired = Notification.Name("anilot.sessionExpired")
+}
+
 func humanMessage(_ e: Error) -> String {
     if let f = e as? FfiError, case .Failed(let m) = f { return m }
     return e.localizedDescription
@@ -114,6 +146,13 @@ final class AppState: ObservableObject {
         if let s = try? await Api.settings() { settings = s }
         // mpv на iOS нет — значение по умолчанию из ядра заменяем системным плеером
         if settings.player == "Mpv" { await set("player", "\"System\"") }
+        if let s = try? await Api.session() { session = s }
+        // Токен мог истечь, пока приложение было закрыто: проверяем и при необходимости входим заново.
+        if session.authorized, let s = try? await Api.recoverSession() { session = s }
+    }
+
+    /// Перечитывает состояние входа (после истёкшей сессии и т. п.).
+    func refreshSession() async {
         if let s = try? await Api.session() { session = s }
     }
 

@@ -105,20 +105,24 @@ pub fn forget_base() {
         *g = None;
     }
 }
-/// Редирект для настольных систем: одноразовый локальный сервер.
+/// **Единый Redirect URI для всех платформ** (Windows, Linux, macOS, Android, iOS).
+///
+/// Раньше на ПК использовался `http://127.0.0.1:53682/callback`, а на телефонах `anilot://shikimori`:
+/// в приложении Shikimori приходилось регистрировать разные адреса, а при несовпадении сервер отвечал
+/// `redirect_uri_mismatch`. Теперь везде один «ручной» адрес — Shikimori показывает код на странице,
+/// его копируют и вставляют в приложение. Этот адрес разрешён по умолчанию у любого OAuth-приложения.
+pub const REDIRECT_URI: &str = "urn:ietf:wg:oauth:2.0:oob";
+/// Старые адреса оставлены только ради совместимости: `extract_code` по-прежнему разбирает ссылки
+/// `anilot://shikimori?code=…`, а `wait_for_loopback_code` — на случай ручной настройки.
 pub const REDIRECT_LOOPBACK: &str = "http://127.0.0.1:53682/callback";
 pub const LOOPBACK_PORT: u16 = 53682;
-/// Редирект для мобильных систем (схема зарегистрирована в Info.plist / AndroidManifest).
 pub const REDIRECT_MOBILE: &str = "anilot://shikimori";
-/// Ручной ввод кода (работает везде).
-pub const REDIRECT_MANUAL: &str = "urn:ietf:wg:oauth:2.0:oob";
+/// Синоним [`REDIRECT_URI`] (прежнее название).
+pub const REDIRECT_MANUAL: &str = REDIRECT_URI;
 
+/// Redirect URI, который нужно указать в настройках приложения на shikimori.io/oauth/applications.
 pub fn default_redirect() -> &'static str {
-    if cfg!(any(target_os = "android", target_os = "ios")) {
-        REDIRECT_MOBILE
-    } else {
-        REDIRECT_LOOPBACK
-    }
+    REDIRECT_URI
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -768,7 +772,8 @@ pub fn wait_for_loopback_code(port: u16, timeout: Duration) -> Result<String> {
     }
 }
 
-/// Из строки вида `anilot://shikimori?code=…` (или просто код) достаёт код авторизации.
+/// Из строки вида `anilot://shikimori?code=…`, `http://…/callback?code=…` (или просто кода) достаёт
+/// код авторизации. Пробелы и переводы строк вокруг кода (при копировании с сайта) отбрасываются.
 pub fn extract_code(input: &str) -> String {
     let input = input.trim();
     if let Ok(u) = url::Url::parse(input) {
@@ -782,6 +787,19 @@ pub fn extract_code(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redirect_uri_is_the_same_everywhere() {
+        assert_eq!(default_redirect(), "urn:ietf:wg:oauth:2.0:oob");
+        let s = Shikimori::new(Http::new(), Storage::memory(), "id", "secret");
+        assert_eq!(s.redirect_uri, REDIRECT_URI);
+        assert!(s.authorize_url().contains("redirect_uri=urn%3Aietf%3Awg%3Aoauth%3A2.0%3Aoob"));
+    }
+
+    #[test]
+    fn extract_code_trims_whitespace() {
+        assert_eq!(extract_code("  abc123\n"), "abc123");
+    }
 
     #[test]
     fn extracts_code() {

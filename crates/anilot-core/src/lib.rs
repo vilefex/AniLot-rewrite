@@ -9,10 +9,12 @@
 //! * [`update`]    — проверка GitHub Releases (замена `AniLotVersion.mm`);
 //! * [`images`]    — обложки: HTTPS-апгрейд, альтернативное подключение, прокси-fallback;
 //! * [`download`]  — загрузка серий (mp4 и HLS без шифрования);
-//! * [`settings`] / [`storage`] — настройки и локальные данные.
+//! * [`settings`] / [`storage`] — настройки и локальные данные;
+//! * [`crypto`]    — AES-256-GCM для запомненных паролей.
 
 pub mod aniskip;
 pub mod anixart;
+pub mod crypto;
 pub mod download;
 pub mod error;
 pub mod hls;

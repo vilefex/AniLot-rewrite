@@ -321,6 +321,18 @@ impl AnixartClient {
     // ───────────────────────── Авторизация ─────────────────────────
 
     pub fn sign_in(&self, login: &str, password: &str) -> Result<Session> {
+        // Код 1 («непредвиденная ошибка») на входе чаще всего временный (перегружен узел, обрыв
+        // на мобильной сети), поэтому один раз повторяем запрос. Неверный логин/пароль не повторяем.
+        match self.sign_in_once(login, password) {
+            Err(Error::Api(1)) => {
+                std::thread::sleep(Duration::from_millis(700));
+                self.sign_in_once(login, password)
+            }
+            other => other,
+        }
+    }
+
+    fn sign_in_once(&self, login: &str, password: &str) -> Result<Session> {
         let resp = self.failover(|c| {
             c.http.post_form(
                 &format!("{}/auth/signIn", c.base),
@@ -429,6 +441,17 @@ impl AnixartClient {
             Ok(_) => Ok(true),
             Err(Error::Api(_)) | Err(Error::Status(401)) | Err(Error::Status(403)) => Ok(false),
             Err(e) => Err(e),
+        }
+    }
+
+    /// Сервер явно отверг токен (`code 401` / HTTP 401): сессию нужно обновить повторным входом.
+    /// `Ok(false)` — токен принят **или** причина другая (сеть, сбой сервера): выводов делать рано.
+    pub fn session_rejected(&self, profile_id: i64) -> Result<bool> {
+        match self.profile(profile_id) {
+            Ok(_) => Ok(false),
+            Err(e) if e.is_unauthorized() => Ok(true),
+            Err(Error::Network(_)) => Err(Error::msg("нет связи с сервером")),
+            Err(_) => Ok(false),
         }
     }
 

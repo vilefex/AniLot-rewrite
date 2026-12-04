@@ -47,6 +47,8 @@ data class Release(
     val screenshotImages: List<String> = emptyList(),
     val relatedReleases: List<Release> = emptyList(),
     val recommendedReleases: List<Release> = emptyList(),
+    val source: String = "",
+    val isPlayDisabled: Boolean = false,
 ) {
     val title: String get() = titleRu.ifBlank { titleOriginal }.ifBlank { titleAlt }
     val episodesText: String
