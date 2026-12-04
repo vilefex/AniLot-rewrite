@@ -13,6 +13,7 @@ struct PVideo: Codable { var width: Int64?; var height: Int64?; var codec: Strin
 
 struct PSnapshot: Codable {
     var state: String = "Idle"
+    var sessionId: Int64 = 0
     var position: Double = 0
     var duration: Double = 0
     var bufferingPercent: Double = 0
@@ -41,6 +42,7 @@ struct PSnapshot: Codable {
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         state = (try? c.decode(String.self, forKey: .state)) ?? "Idle"
+        sessionId = (try? c.decode(Int64.self, forKey: .sessionId)) ?? 0
         position = (try? c.decode(Double.self, forKey: .position)) ?? 0
         duration = (try? c.decode(Double.self, forKey: .duration)) ?? 0
         bufferingPercent = (try? c.decode(Double.self, forKey: .bufferingPercent)) ?? 0
@@ -126,6 +128,9 @@ final class PlayerModel: ObservableObject {
     private var watchedSent = Set<String>()
     /// Автопереход — один раз на поколение воспроизведения (`session_id` ядра).
     private var lastAutoNextSession: Int64 = 0
+    /// После open игнорируем события предыдущего mpv-сеанса до snapshot с новым session_id.
+    private var awaitingSessionStart = false
+    private var sessionBeforeOpen: Int64 = 0
 
     // Владение видеоповерхностью. `layer` — СИЛЬНАЯ ссылка: CAMetalLayer живёт, пока mpv может им пользоваться, даже если
     // UIView уже уничтожен. Освобождается только после подтверждённого detach или после завершения close() (mpv уничтожен).
@@ -195,7 +200,12 @@ final class PlayerModel: ObservableObject {
             switch ev["type"] as? String {
             case "snapshot":
                 if let s = ev["snapshot"], let data = try? JSONSerialization.data(withJSONObject: s),
-                   let snap = try? playerDecoder.decode(PSnapshot.self, from: data) { self.snap = snap }
+                   let snap = try? playerDecoder.decode(PSnapshot.self, from: data) {
+                    self.snap = snap
+                    if awaitingSessionStart && snap.sessionId != 0 && snap.sessionId != sessionBeforeOpen {
+                        awaitingSessionStart = false
+                    }
+                }
             case "error":
                 if (ev["will_retry"] as? Bool) != true { message = ev["message"] as? String }
             case "shader_error":
@@ -203,17 +213,23 @@ final class PlayerModel: ObservableObject {
             case "watched":
                 // Номер серии берётся из события, а не из `current`: после перехода «текущая» уже другая;
                 // повторно одна серия не отправляется.
-                if let p = episodePosition, episodeRelease == nil || episodeRelease == current.releaseId,
-                   watchedSent.insert("\(episodeRelease ?? current.releaseId)/\(episodeSource ?? current.sourceId)/\(p)").inserted {
+                if let p = episodePosition,
+                   episodeRelease == current.releaseId,
+                   episodeSource == current.sourceId,
+                   watchedSent.insert("\(current.releaseId)/\(current.sourceId)/\(p)").inserted {
                     onWatched?(p)
                 }
             case "ended":
                 // Конец устаревшей серии (событие пришло после перехода) не вызывает лишний переход.
-                if (ev["next_episode"] as? Bool) == true,
-                   episodePosition == nil || episodePosition == current.position,
-                   episodeRelease == nil || episodeRelease == current.releaseId,
-                   sessionId == 0 || sessionId != lastAutoNextSession {
-                    if sessionId != 0 { lastAutoNextSession = sessionId }
+                if !awaitingSessionStart,
+                   (ev["next_episode"] as? Bool) == true,
+                   episodePosition == current.position,
+                   episodeRelease == current.releaseId,
+                   episodeSource == current.sourceId,
+                   sessionId != 0,
+                   sessionId == snap.sessionId,
+                   sessionId != lastAutoNextSession {
+                    lastAutoNextSession = sessionId
                     Task { await stepEpisode(1) }
                 }
             default: break
@@ -224,10 +240,24 @@ final class PlayerModel: ObservableObject {
     func open(_ req: PlayerLaunch) {
         guard !closed else { return }
         current = req
+        sessionBeforeOpen = snap.sessionId
+        awaitingSessionStart = true
         let h = handle
         let r = req.ffi()
         Task.detached { [weak self] in
-            do { try h.open(request: r) } catch { await MainActor.run { self?.message = "\(error)" } }
+            do {
+                try h.open(request: r)
+            } catch {
+                await MainActor.run {
+                    guard let self,
+                          self.current.releaseId == req.releaseId,
+                          self.current.sourceId == req.sourceId,
+                          self.current.position == req.position,
+                          self.current.url == req.url else { return }
+                    self.awaitingSessionStart = false
+                    self.message = "\(error)"
+                }
+            }
         }
     }
 
@@ -237,9 +267,12 @@ final class PlayerModel: ObservableObject {
         stepping = true
         defer { stepping = false }
         let from = current.position
+        let release = current.releaseId
+        let source = current.sourceId
         guard let next = await step(from, delta) else { if !closed { message = "Нет такой серии" }; return }
-        // Пока шёл запрос, плеер могли закрыть или серия уже сменилась — устаревший результат не применяется.
-        guard !closed, current.position == from else { return }
+        // Пока шёл запрос, плеер могли закрыть, открыть другой источник или перейти на другую серию.
+        guard !closed, current.position == from,
+              current.releaseId == release, current.sourceId == source else { return }
         open(next)
     }
 
