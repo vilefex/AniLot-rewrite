@@ -33,3 +33,9 @@ lto = "thin"
 codegen-units = 4
 opt-level = "s"
 strip = true
+
+# UniFFI reads proc-macro metadata from the host cdylib. Stripping removes it,
+# so bindings must be generated from this otherwise release-equivalent profile.
+[profile.uniffi]
+inherits = "release"
+strip = false
