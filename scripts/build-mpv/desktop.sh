@@ -65,7 +65,13 @@ msetup "$BUILD_ROOT/obj/libass-$OS" "$BUILD_ROOT/src/libass" --prefix="$PREFIX" 
 meson install -C "$BUILD_ROOT/obj/libass-$OS"
 
 # 3. libplacebo (gpu-next, шейдеры); glslang/shaderc берутся из подмодулей/системы.
-msetup "$BUILD_ROOT/obj/libplacebo-$OS" "$BUILD_ROOT/src/libplacebo" --prefix="$PREFIX" --libdir=lib --default-library=shared --buildtype=release -Ddemos=false -Dtests=false
+# Ubuntu's glslang static-library metadata on Noble omits libglslang from the link interface.
+# Use shaderc explicitly on Linux; preserve normal auto-detection on macOS/Windows.
+PLACEBO_FEATURES=()
+if [ "$OS" = linux ]; then
+  PLACEBO_FEATURES=(-Dshaderc=enabled -Dglslang=disabled)
+fi
+msetup "$BUILD_ROOT/obj/libplacebo-$OS" "$BUILD_ROOT/src/libplacebo" --prefix="$PREFIX" --libdir=lib --default-library=shared --buildtype=release -Ddemos=false -Dtests=false "${PLACEBO_FEATURES[@]}"
 meson install -C "$BUILD_ROOT/obj/libplacebo-$OS"
 
 # 4. mpv → только libmpv, без GPL.
