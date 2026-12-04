@@ -300,35 +300,95 @@ fn first_match(re: &str, text: &str) -> Option<String> {
     Regex::new(re).ok()?.captures(text).map(|c| c[1].to_string())
 }
 
+/// Зеркала API Libria / AniLiberty. Часть доменов бывает недоступна у провайдера или за Cloudflare-капчей.
+const LIBRIA_API: [&str; 3] =
+    ["https://aniliberty.top/api/v1", "https://anilibria.top/api/v1", "https://api.anilibria.app/api/v1"];
+
+/// Поля, которые нужны разбору: ответ целиком (описание, торренты, участники…) на длинных тайтлах весит сотни килобайт,
+/// а на мобильной сети это главная причина таймаутов.
+const LIBRIA_FIELDS: &str = "id,is_blocked_by_geo,is_blocked_by_copyrights,episodes.ordinal,episodes.opening,\
+episodes.ending,episodes.hls_480,episodes.hls_720,episodes.hls_1080";
+
+/// Libria: API и страница плеера Anixart запрашиваются **параллельно** — побеждает первый удачный ответ.
+/// Так серия открывается, даже если один из доменов недоступен (мобильные сети, DPI, Cloudflare).
 fn resolve_libria(http: &Http, target: &str) -> Result<ResolvedMedia> {
-    let release_key = first_match(r"[?&]id=(\d+)", target)
+    let numeric_id = first_match(r"[?&]id=(\d+)", target);
+    let release_key = numeric_id
+        .clone()
         .or_else(|| first_match(r"/release/([a-z0-9_-]+)", target))
         .ok_or_else(|| Error::msg("Libria: не удалось определить релиз из ссылки"))?;
     let episode_number: f64 = first_match(r"[?&]ep=(\d+)", target).and_then(|e| e.parse().ok()).unwrap_or(1.0);
 
-    let mut release: Option<Value> = None;
-    for base in ["https://aniliberty.top/api/v1", "https://anilibria.top/api/v1"] {
-        let url = format!("{base}/anime/releases/{release_key}");
-        if let Ok(resp) = http.get_retry(&url, &[("Accept", "application/json")], 2) {
-            if resp.ok() {
-                if let Ok(v) = resp.json::<Value>() {
-                    release = Some(v);
+    let (tx, rx) = std::sync::mpsc::channel::<(&'static str, Result<ResolvedMedia>)>();
+    let mut pending = 1;
+    {
+        let (http, tx, key) = (http.clone(), tx.clone(), release_key.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(("API", libria_from_api(&http, &key, episode_number)));
+        });
+    }
+    if let Some(id) = numeric_id {
+        pending += 1;
+        let (http, tx, target) = (http.clone(), tx.clone(), target.to_string());
+        std::thread::spawn(move || {
+            let _ = tx.send(("страница плеера", libria_from_iframe(&http, &target, &id, episode_number)));
+        });
+    }
+    drop(tx);
+
+    let mut errors = Vec::new();
+    while pending > 0 {
+        pending -= 1;
+        match rx.recv() {
+            Ok((_, Ok(media))) => return Ok(media),
+            Ok((name, Err(e))) => errors.push(format!("{name}: {e}")),
+            Err(_) => break,
+        }
+    }
+    Err(Error::msg(format!("Libria недоступна ({})", errors.join("; "))))
+}
+
+fn libria_from_api(http: &Http, release_key: &str, episode_number: f64) -> Result<ResolvedMedia> {
+    let headers = [("Accept", "application/json"), ("User-Agent", crate::http::BROWSER_USER_AGENT)];
+    let mut last = Error::msg("API недоступно");
+    for base in LIBRIA_API {
+        // Сначала короткий ответ; если зеркало не знает `include` — полный.
+        for query in [format!("?include={LIBRIA_FIELDS}"), String::new()] {
+            let url = format!("{base}/anime/releases/{release_key}{query}");
+            match http.get(&url, &headers) {
+                Ok(resp) if resp.ok() => match resp.json::<Value>() {
+                    Ok(v) if v.get("episodes").and_then(Value::as_array).is_some_and(|e| !e.is_empty()) => {
+                        match libria_media(&v, episode_number) {
+                            Ok(m) => return Ok(m),
+                            Err(e) => last = e,
+                        }
+                    }
+                    Ok(_) => last = Error::msg("в ответе нет списка серий"),
+                    Err(e) => last = e,
+                },
+                Ok(resp) => last = Error::Status(resp.status),
+                // Сеть до зеркала не работает — повтор с другим набором полей не поможет.
+                Err(e) => {
+                    last = e;
                     break;
                 }
             }
         }
     }
-    let release = release.ok_or_else(|| Error::msg("Libria: API недоступно"))?;
+    Err(last)
+}
+
+fn libria_media(release: &Value, episode_number: f64) -> Result<ResolvedMedia> {
     let episodes = release
         .get("episodes")
         .and_then(Value::as_array)
         .filter(|e| !e.is_empty())
-        .ok_or_else(|| Error::msg("Libria: в ответе нет списка серий"))?;
+        .ok_or_else(|| Error::msg("в ответе нет списка серий"))?;
     let chosen = episodes
         .iter()
         .find(|e| e.get("ordinal").and_then(Value::as_f64) == Some(episode_number))
         .or_else(|| episodes.get((episode_number as usize).saturating_sub(1)))
-        .ok_or_else(|| Error::msg(format!("Libria: серия {episode_number} не найдена")))?;
+        .ok_or_else(|| Error::msg(format!("серия {episode_number} не найдена")))?;
 
     let mut markers = SkipMarkers::default();
     for (name, slot) in [("opening", &mut markers.opening), ("ending", &mut markers.ending)] {
@@ -352,10 +412,88 @@ fn resolve_libria(http: &Http, target: &str) -> Result<ResolvedMedia> {
         });
     }
     if media.variants.is_empty() {
-        return Err(Error::msg("Libria: у серии нет HLS-ссылок"));
+        let blocked = release.get("is_blocked_by_geo").and_then(Value::as_bool).unwrap_or(false)
+            || release.get("is_blocked_by_copyrights").and_then(Value::as_bool).unwrap_or(false);
+        return Err(Error::msg(if blocked {
+            "релиз заблокирован правообладателем или по региону"
+        } else {
+            "у серии нет HLS-ссылок"
+        }));
     }
     media.markers = Some(markers).filter(|m| !m.is_empty());
     Ok(media)
+}
+
+/// Запасной путь: страница плеера Anixart (`anixart.libria.fun/public/iframe.php`) отдаёт конфигурацию PlayerJS
+/// со ссылками на все серии: `file:[{"id":"s1","skip":"54-142","file":"[480p]https://…m3u8,[720p]https://…m3u8"},…]`.
+fn libria_from_iframe(http: &Http, target: &str, release_id: &str, episode_number: f64) -> Result<ResolvedMedia> {
+    static PLAYER_FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"file\s*:\s*(\[\s*\{)").unwrap());
+    static TRACK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[(\d{3,4})p?\]\s*(.+)$").unwrap());
+
+    let ep = episode_number.max(1.0) as u32;
+    let mut pages = Vec::new();
+    if target.contains("/public/iframe.php") {
+        pages.push(target.to_string());
+    }
+    // Без подписи (`d`, `s`, `ip`) страница тоже отвечает.
+    pages.push(format!("https://anixart.libria.fun/public/iframe.php?id={release_id}&ep={ep}"));
+
+    let headers = [("Referer", "https://anixart.tv/"), ("User-Agent", crate::http::BROWSER_USER_AGENT)];
+    let mut last = Error::msg("страница плеера недоступна");
+    for page in pages {
+        let html = match http.get(&page, &headers) {
+            Ok(r) if r.ok() => r.text(),
+            Ok(r) => {
+                last = Error::Status(r.status);
+                continue;
+            }
+            Err(e) => {
+                last = e;
+                continue;
+            }
+        };
+        let Some(start) = PLAYER_FILE.captures(&html).and_then(|c| c.get(1)).map(|m| m.start()) else {
+            last = Error::msg("в странице нет конфигурации плеера");
+            continue;
+        };
+        let list = match serde_json::Deserializer::from_str(&html[start..]).into_iter::<Value>().next() {
+            Some(Ok(Value::Array(list))) if !list.is_empty() => list,
+            _ => {
+                last = Error::msg("не удалось разобрать список серий плеера");
+                continue;
+            }
+        };
+        let wanted = format!("s{ep}");
+        let item = list
+            .iter()
+            .find(|i| i.get("id").and_then(Value::as_str) == Some(wanted.as_str()))
+            .or_else(|| list.get(ep as usize - 1))
+            .ok_or_else(|| Error::msg(format!("серия {ep} не найдена")))?;
+
+        let mut media = ResolvedMedia { provider: "Libria".into(), ..Default::default() };
+        let files = item.get("file").and_then(Value::as_str).unwrap_or_default().replace("\\/", "/");
+        for part in files.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let (label, link) = match TRACK.captures(part) {
+                Some(c) => (c[1].to_string(), c[2].trim().to_string()),
+                None => (label_from_url(part), part.to_string()),
+            };
+            media.variants.push(StreamVariant { label, url: absolutize("https://anixart.libria.fun", &link) });
+        }
+        if media.variants.is_empty() {
+            last = Error::msg("у серии нет ссылок на поток");
+            continue;
+        }
+        // «54-142» — интервал опенинга в секундах.
+        if let Some((a, b)) = item.get("skip").and_then(Value::as_str).and_then(|s| s.split_once('-')) {
+            if let (Ok(a), Ok(b)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+                if b > a {
+                    media.markers = Some(SkipMarkers { opening: Some((a, b)), ..Default::default() });
+                }
+            }
+        }
+        return Ok(media);
+    }
+    Err(last)
 }
 
 // ───────────────────────── Sibnet ─────────────────────────
@@ -474,6 +612,35 @@ mod tests {
     fn media_url_detection() {
         assert!(is_media_url("https://a/b/c.m3u8?x=1"));
         assert!(!is_media_url("https://a/b/c.html"));
+    }
+
+    #[test]
+    fn libria_picks_episode_from_api_json() {
+        let v: Value = serde_json::json!({
+            "is_blocked_by_geo": false,
+            "episodes": [
+                {"ordinal": 1, "hls_480": "https://c/1/480.m3u8", "hls_720": "https://c/1/720.m3u8", "hls_1080": null,
+                 "opening": {"start": 10.0, "stop": 90.0}, "ending": {"start": null, "stop": null}},
+                {"ordinal": 2, "hls_480": "//c/2/480.m3u8", "hls_720": null, "hls_1080": null}
+            ]
+        });
+        let m = libria_media(&v, 1.0).unwrap();
+        assert_eq!(m.variants.len(), 2);
+        assert_eq!(m.markers.unwrap().opening, Some((10.0, 90.0)));
+        let m2 = libria_media(&v, 2.0).unwrap();
+        assert_eq!(m2.variants[0].url, "https://c/2/480.m3u8");
+        assert!(libria_media(&serde_json::json!({"episodes": [{"ordinal": 1}]}), 1.0).is_err());
+    }
+
+    /// Живой запрос к странице плеера Anixart: `cargo test -p anilot-core --lib live_libria -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_libria_iframe() {
+        let http = Http::with_timeouts(8, 45);
+        let m = libria_from_iframe(&http, "https://anixart.libria.fun/public/iframe.php?id=8460&ep=2", "8460", 2.0).unwrap();
+        println!("{m:?}");
+        assert!(m.variants.iter().all(|v| v.url.contains("/8460/2/")));
+        assert!(m.markers.is_some());
     }
 
     #[test]

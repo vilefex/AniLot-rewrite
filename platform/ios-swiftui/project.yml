@@ -37,6 +37,7 @@ targets:
         # Нужно для canOpenURL: внешние плееры
         LSApplicationQueriesSchemes:
           - vlc-x-callback
+          - vlc
           - outplayer
           - nplayer-http
           - nplayer-https

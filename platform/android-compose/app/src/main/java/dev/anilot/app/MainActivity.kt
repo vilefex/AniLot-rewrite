@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bookmarks
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.RssFeed
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -65,10 +63,12 @@ private val tabs = listOf(
     NavTab("feed", "Лента", Icons.Outlined.RssFeed),
     NavTab("search", "Поиск", Icons.Outlined.Search),
     NavTab("bookmarks", "Закладки", Icons.Outlined.Bookmarks),
-    NavTab("downloads", "Загрузки", Icons.Outlined.Download),
-    NavTab("profile", "Профиль", Icons.Outlined.Person),
-    NavTab("settings", "Настройки", Icons.Outlined.Settings),
+    // Профиль, загрузки и настройки собраны во вкладке «Ещё» — как на iPhone.
+    NavTab("more", "Ещё", Icons.Outlined.MoreHoriz),
 )
+
+/** Экраны, открываемые из вкладки «Ещё»: нижняя панель остаётся на месте, подсвечена «Ещё». */
+private val moreRoutes = setOf("more", "profile", "downloads", "settings")
 
 @Composable
 fun App() {
@@ -108,15 +108,20 @@ private fun Root() {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                if (tabs.any { it.route == route }) {
+                if (tabs.any { it.route == route } || route in moreRoutes) {
                     NavigationBar(containerColor = pal.surface) {
                         tabs.forEach { t ->
                             NavigationBarItem(
-                                selected = route == t.route,
-                                onClick = { toTab(t.route) },
+                                selected = route == t.route || (t.route == "more" && route in moreRoutes),
+                                onClick = {
+                                    // Повторное нажатие «Ещё» из вложенного экрана возвращает к меню.
+                                    if (t.route == "more" && route in moreRoutes && route != "more") {
+                                        if (!nav.popBackStack("more", false)) toTab("more")
+                                    } else toTab(t.route)
+                                },
                                 icon = { Icon(t.icon, t.label) },
                                 label = { Text(t.label, maxLines = 1, fontSize = 10.sp) },
-                                alwaysShowLabel = false,
+                                alwaysShowLabel = true,
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedIconColor = pal.onAccent,
                                     selectedTextColor = pal.accent,
@@ -136,12 +141,15 @@ private fun Root() {
                 }
                 composable("feed") { FeedScreen { nav.navigate("article/$it") } }
                 composable("search") { SearchScreen(openRelease) }
-                composable("bookmarks") { BookmarksScreen(openRelease) { toTab("profile") } }
-                composable("downloads") { DownloadsScreen(openRelease) }
-                composable("profile") {
-                    ProfileScreen(null, null, { nav.navigate("settings/account") }, { nav.navigate("friends/$it") }, openRelease)
+                composable("bookmarks") { BookmarksScreen(openRelease) { nav.navigate("profile") } }
+                composable("more") {
+                    MoreScreen({ nav.navigate("profile") }, { nav.navigate("downloads") }, { nav.navigate("settings") })
                 }
-                composable("settings") { SettingsHub({ nav.navigate(it) }, { nav.navigate("auth") }) }
+                composable("downloads") { DownloadsScreen(openRelease, back) }
+                composable("profile") {
+                    ProfileScreen(null, back, { nav.navigate("settings/account") }, { nav.navigate("friends/$it") }, openRelease)
+                }
+                composable("settings") { SettingsHub({ nav.navigate(it) }, { nav.navigate("auth") }, back) }
                 composable("settings/{page}", listOf(navArgument("page") { type = NavType.StringType })) {
                     SettingsPage(it.arguments?.getString("page").orEmpty(), back) { nav.navigate("auth") }
                 }

@@ -288,7 +288,10 @@ private fun ArticleComments(articleId: Long) {
 @Composable
 fun ProfileScreen(id: Long?, onBack: (() -> Unit)?, onAccount: () -> Unit = {}, onFriends: (Long) -> Unit = {}, onOpen: (Long) -> Unit = {}) {
     if (id == null && !Auth.authorized) {
-        LoginScreen()
+        Column(Modifier.fillMaxSize()) {
+            if (onBack != null) ScreenBar("Профиль", onBack)
+            LoginScreen()
+        }
         return
     }
     val pid = id ?: Auth.info.profileId

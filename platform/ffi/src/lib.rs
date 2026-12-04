@@ -95,6 +95,9 @@ struct State {
 #[derive(uniffi::Object)]
 pub struct Engine {
     http: Http,
+    /// Для «тяжёлых» запросов (разбор видеоисточников, Shikimori, AniSkip, обновления): медленная мобильная сеть,
+    /// несколько запросов подряд и крупные JSON-ответы не укладываются в 8 с общего таймаута обычного агента.
+    http_slow: Http,
     http_img: Http,
     storage: Storage,
     data_dir: PathBuf,
@@ -157,10 +160,14 @@ impl Engine {
         let profile_id: i64 = storage.get(PROFILE_KEY).unwrap_or(0);
         // Mobile UI requests must fail promptly; large downloads use their own unbounded-body agent.
         let http = Http::with_timeouts(3, 8);
+        // Разбор источников (Libria, Kodik, Sibnet) делает 2–5 запросов подряд и качает JSON/HTML с CDN за Cloudflare:
+        // на 3 с соединения и 8 с общего времени он на мобильной сети почти всегда обрывался.
+        let http_slow = Http::with_timeouts(8, 45);
         let engine = Arc::new(Self {
             downloads: jobs::Downloads::new(Http::for_downloads(), storage.clone(), dir.clone()),
             sync: jobs::SyncJob::new(),
             http,
+            http_slow,
             http_img: Http::for_images(),
             storage,
             data_dir: dir,
@@ -313,7 +320,7 @@ impl Engine {
     /// Достаёт прямые ссылки на поток (Kodik / Libria / Sibnet / generic).
     pub fn resolve(&self, page_url: String) -> FfiResult<String> {
         let preferred = self.st().settings.preferred_quality.clone();
-        let m = sources::resolve(&self.http, &page_url).map_err(err)?;
+        let m = sources::resolve(&self.http_slow, &page_url).map_err(err)?;
         let picked = m.pick(&preferred).map(|v| v.url.clone());
         js(&json!({
             "provider": m.provider,
