@@ -84,7 +84,6 @@ jobs:
     name: iOS (unsigned IPA)
     needs: core
     runs-on: macos-26-intel
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
