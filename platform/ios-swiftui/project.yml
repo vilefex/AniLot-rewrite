@@ -1,0 +1,46 @@
+name: AniLot
+options:
+  bundleIdPrefix: dev.anilot
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  AniLot:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+        excludes: ["Info.plist"]
+      # Сгенерировано UniFFI скриптом scripts/build-ios-swiftui.sh
+      - path: Generated/anilot_ffi.swift
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: AniLot
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Нужно для canOpenURL: внешние плееры
+        LSApplicationQueriesSchemes:
+          - vlc-x-callback
+          - outplayer
+          - nplayer-http
+          - nplayer-https
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.anilot.app
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated/ffi
+        OTHER_LDFLAGS: [-lanilot_ffi, -lresolv]
+        LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: $(SRCROOT)/Libs/iphoneos
+        LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: $(SRCROOT)/Libs/iphonesimulator
+        ENABLE_BITCODE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"

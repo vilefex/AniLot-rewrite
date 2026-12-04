@@ -1,0 +1,165 @@
+import Foundation
+
+// Модели `anilot-core` приходят из Rust в snake_case (JSONDecoder.convertFromSnakeCase).
+
+struct Named: Codable, Hashable { var id: Int64; var name: String }
+
+struct Release: Codable, Identifiable {
+    var id: Int64
+    var titleRu: String
+    var titleOriginal: String
+    var titleAlt: String
+    var image: String
+    var description: String
+    var year: String
+    var episodesTotal: Int
+    var episodesReleased: Int
+    var genres: String
+    var country: String
+    var studio: String
+    var director: String
+    var duration: Int
+    var ageRating: Int
+    var grade: Double
+    var voteCount: Int
+    var myVote: Int
+    var commentCount: Int
+    var favoriteCount: Int
+    var profileListStatus: Int
+    var isFavorite: Bool
+    var status: Named?
+    var category: Named?
+    var screenshotImages: [String]
+    var relatedReleases: [Release]
+    var recommendedReleases: [Release]
+
+    var title: String {
+        if !titleRu.isEmpty { return titleRu }
+        if !titleOriginal.isEmpty { return titleOriginal }
+        return titleAlt
+    }
+
+    var episodesText: String {
+        if episodesTotal > 0 && episodesReleased > 0 { return "\(episodesReleased) / \(episodesTotal) эп." }
+        if episodesTotal > 0 { return "\(episodesTotal) эп." }
+        if episodesReleased > 0 { return "\(episodesReleased) эп." }
+        return ""
+    }
+}
+
+struct Page<T: Decodable>: Decodable {
+    var items: [T]
+    var page: Int
+    var totalPages: Int
+    var totalCount: Int64
+    var hasNext: Bool
+}
+
+struct ScheduleDay: Codable, Identifiable {
+    var label: String
+    var items: [Release]
+    var id: String { label }
+}
+
+struct Dubber: Codable, Identifiable, Hashable { var id: Int64; var name: String }
+struct Source: Codable, Identifiable, Hashable { var id: Int64; var name: String }
+
+struct Episode: Codable, Identifiable {
+    var id: Int64
+    var position: Int
+    var name: String
+    var url: String
+    var isFiller: Bool
+    var isWatched: Bool
+    var displayName: String { name.trimmingCharacters(in: .whitespaces).isEmpty ? "\(position) серия" : name }
+}
+
+/// Автор / профиль в комментариях и статьях — только то, что нужно интерфейсу.
+struct Author: Codable {
+    var id: Int64?
+    var login: String?
+    var avatar: String?
+}
+
+struct Profile: Codable {
+    var id: Int64
+    var login: String
+    var avatar: String
+    var status: String
+    var watchingCount: Int
+    var planCount: Int
+    var completedCount: Int
+    var holdOnCount: Int
+    var droppedCount: Int
+    var friendCount: Int
+    var commentCount: Int
+    var watchedEpisodeCount: Int
+    var watchedTime: Int64
+}
+
+struct Comment: Codable, Identifiable {
+    var id: Int64
+    var message: String
+    var isSpoiler: Bool
+    var isDeleted: Bool
+    var profile: Author?
+}
+
+struct ChannelInfo: Codable { var id: Int64?; var title: String? }
+
+struct Block: Codable, Identifiable {
+    var type: String
+    var text: String?
+    var caption: String?
+    var level: Int?
+    var ordered: Bool?
+    var items: [String]?
+    var urls: [String]?
+    var url: String?
+    var title: String?
+    var id: String { UUID().uuidString }
+    enum CodingKeys: String, CodingKey { case type, text, caption, level, ordered, items, urls, url, title }
+}
+
+struct Article: Codable, Identifiable {
+    var id: Int64
+    var author: Author?
+    var channel: ChannelInfo?
+    var commentCount: Int
+    var voteCount: Int
+    var preview: String
+    var firstImage: String?
+    var blocks: [Block]
+}
+
+struct StreamVariant: Codable, Identifiable { var label: String; var url: String; var id: String { url } }
+struct HeaderPair: Codable { var name: String; var value: String }
+struct SubTrack: Codable { var label: String; var url: String }
+
+struct ResolvedMedia: Codable {
+    var provider: String
+    var variants: [StreamVariant]
+    var headers: [HeaderPair]
+    var subtitles: [SubTrack]
+    var picked: String?
+}
+
+struct RememberedSource: Codable { var typeId: Int64; var sourceId: Int64 }
+
+struct SessionInfo: Codable {
+    var authorized: Bool = false
+    var profileId: Int64 = 0
+    var login: String = ""
+}
+
+struct AppSettings: Codable {
+    var theme: String = "Dark"
+    var accent: Int64 = 0xFF8A1F
+    var player: String = "System"
+    var preferredQuality: String = "1080"
+    var markWatched: Bool = true
+    var rememberSource: Bool = true
+    var rememberPassword: Bool = true
+    var alternativeConnection: Bool = false
+    var imageProxyEnabled: Bool = true
+}
