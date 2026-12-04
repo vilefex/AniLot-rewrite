@@ -8,6 +8,8 @@ uniffi::setup_scaffolding!();
 
 mod extra;
 mod jobs;
+mod native_surface;
+mod player;
 
 use anilot_core::anixart::*;
 use anilot_core::http::Http;

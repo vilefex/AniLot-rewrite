@@ -50,6 +50,16 @@
             </intent-filter>
         </activity>
 
+        <!-- Встроенный плеер (libmpv): PiP, поворот без пересоздания (состояние воспроизведения сохраняется). -->
+        <activity
+            android:name=".PlayerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|uiMode|smallestScreenSize|screenLayout|density"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:screenOrientation="sensor" />
+
         <!-- Скачанные серии для внешних плееров (mpv-android, VLC, системный выбор). -->
         <provider
             android:name="androidx.core.content.FileProvider"

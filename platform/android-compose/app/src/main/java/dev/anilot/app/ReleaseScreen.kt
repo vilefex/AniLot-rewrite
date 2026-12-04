@@ -121,7 +121,42 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
         finally { epLoading = false }
     }
 
+    /** Встроенный плеер: серия, соседние серии (переход без закрытия плеера) и отметка «просмотрено». */
+    fun startBuiltin(media: ResolvedMedia, url: String, ep: Episode, markers: SkipMarkers?) {
+        val s = source ?: return
+        val list = episodes
+        fun request(m: ResolvedMedia, u: String, e: Episode, mk: SkipMarkers?) = PlayerLaunchRequest(
+            media = m, url = u, title = "${r.title} — ${e.displayName}", markers = mk,
+            releaseId = r.id, sourceId = s.id, position = e.position.toLong(),
+            index = list.indexOfFirst { it.position == e.position }.coerceAtLeast(0), count = list.size,
+            releaseTitle = r.title, episodeName = e.displayName,
+        )
+        PlayerLaunch.start(
+            ctx, request(media, url, ep, markers),
+            step = { delta ->
+                val i = list.indexOfFirst { it.position == ep.position } + delta
+                val next = list.getOrNull(i) ?: return@start null
+                val mk = if (Prefs.settings.aniskip) withTimeoutOrNull(6000) { runCatching { Api.aniskip(r.id, next.position) }.getOrNull() } else null
+                val local = Api.downloadedPath(r.id, s.id, next.position)
+                if (local != null) request(ResolvedMedia(), local, next, mk) else {
+                    val target = Api.episodeTarget(r.id, s.id, next.position)
+                    val m = Api.resolve(target.url.ifBlank { next.url })
+                    val picked = m.picked ?: m.variants.firstOrNull()?.url ?: return@start null
+                    request(m, picked, next, mk)
+                }
+            },
+            onWatched = { position ->
+                if (Prefs.settings.markWatched && Auth.authorized) scope.launch {
+                    runCatching { Api.markWatched(r.id, s.id, position.toInt()) }.onSuccess {
+                        episodes = episodes.map { if (it.position == position.toInt()) it.copy(isWatched = true) else it }
+                    }
+                }
+            },
+        )
+    }
+
     fun startPlayer(media: ResolvedMedia, url: String, ep: Episode, markers: SkipMarkers?) {
+        if (Prefs.settings.player == "Builtin") { startBuiltin(media, url, ep, markers); return }
         // AniSkip: опенинг в самом начале серии — сразу перематываем на его конец (как автопропуск на desktop).
         val start = markers?.takeIf { Prefs.settings.autoSkip }?.opening
             ?.takeIf { it.size == 2 && it[0] < 10.0 }?.get(1) ?: 0.0

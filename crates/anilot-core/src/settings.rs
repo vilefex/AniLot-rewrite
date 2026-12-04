@@ -12,8 +12,11 @@ pub enum Theme {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DefaultPlayer {
-    /// mpv (рекомендуется на ПК): метки AniSkip, автопропуск, субтитры, позиция.
+    /// Встроенный плеер на libmpv (`crates/anilot-player`): без внешних приложений.
+    /// Новый вариант: ранее сохранённые значения (`Mpv`, `Vlc`…) читаются как раньше.
     #[default]
+    Builtin,
+    /// Внешний mpv: метки AniSkip, автопропуск, субтитры, позиция.
     Mpv,
     /// VLC.
     Vlc,
@@ -28,7 +31,8 @@ pub enum DefaultPlayer {
 }
 
 impl DefaultPlayer {
-    pub const ALL: [DefaultPlayer; 6] = [
+    pub const ALL: [DefaultPlayer; 7] = [
+        DefaultPlayer::Builtin,
         DefaultPlayer::Mpv,
         DefaultPlayer::Vlc,
         DefaultPlayer::System,
@@ -39,6 +43,7 @@ impl DefaultPlayer {
 
     pub fn label(self) -> &'static str {
         match self {
+            DefaultPlayer::Builtin => "Встроенный (libmpv)",
             DefaultPlayer::Mpv => "mpv",
             DefaultPlayer::Vlc => "VLC",
             DefaultPlayer::System => "Системный",
@@ -86,7 +91,7 @@ impl Default for Settings {
         Self {
             theme: Theme::Dark,
             accent: 0xFF8A1F, // оранжевый — основной цвет AniLot v7+
-            player: DefaultPlayer::Mpv,
+            player: DefaultPlayer::Builtin,
             preferred_quality: "1080".into(),
             playback_speed: 1.0,
             auto_next: true,

@@ -1,0 +1,26 @@
+[package]
+name = "anilot-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AniLot: встроенный видеоплеер на libmpv (состояние, команды, события, шейдеры, AniSkip, позиция)"
+
+[features]
+default = ["dynamic"]
+# libmpv подгружается во время работы (dlopen/LoadLibrary): для сборки не нужны ни заголовки, ни .lib.
+dynamic = ["dep:libloading"]
+# libmpv линкуется статически (iOS: XCFramework из scripts/build-mpv/ios.sh). Символы mpv_* берутся у линкера.
+static-link = []
+# Программный бэкенд для тестов других crate-ов.
+testing = []
+
+[dependencies]
+anilot-core = { path = "../anilot-core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+libloading = { version = "0.8", optional = true }
+
+[[test]]
+name = "player"
+required-features = ["testing"]

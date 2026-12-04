@@ -79,6 +79,7 @@ impl AniLotApp {
     pub fn update_layout(&mut self, window: &Window) {
         let vw = f32::from(window.viewport_size().width);
         self.view_w = vw;
+        self.view_h = f32::from(window.viewport_size().height);
         if !host::is_mobile() {
             self.content_w = content_width(vw, self.stack.last(), self.tab);
         }

@@ -13,7 +13,7 @@ use gpui::{div, prelude::*, px, AnyElement, Context};
 
 /// Что делать с результатом внешнего плеера.
 #[derive(Clone, Copy)]
-enum Track {
+pub(crate) enum Track {
     /// Ничего не сохранять.
     None,
     /// Серия открыта с экрана плеера: позиция, «просмотрено», автопереход.
@@ -551,7 +551,13 @@ impl AniLotApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn launch(&mut self, player: DefaultPlayer, media: ResolvedMedia, url: String, title: String, start: f64, speed: f32, subs: Vec<String>, markers: Option<aniskip::SkipMarkers>, track: Track, cx: &mut Context<Self>) {
+    pub(crate) fn launch(&mut self, player: DefaultPlayer, media: ResolvedMedia, url: String, title: String, start: f64, speed: f32, subs: Vec<String>, markers: Option<aniskip::SkipMarkers>, track: Track, cx: &mut Context<Self>) {
+        if player == DefaultPlayer::Builtin {
+            // Встроенный плеер: libmpv внутри окна AniLot. Если он не запустится, экран плеера
+            // предложит открыть серию во внешнем приложении.
+            self.launch_builtin(media, url, title, start, speed, subs, markers, track, cx);
+            return;
+        }
         let req = PlayRequest { media: &media, url: url.clone(), title, start, speed, subtitle_urls: subs, markers, auto_skip: self.settings.auto_skip };
         match playback::launch(player, &req, &self.backend.data_dir) {
             Ok(Launched::Process { mut child, state_file }) => {
@@ -597,7 +603,7 @@ impl AniLotApp {
     }
 
     /// Плеер закрыт: сохраняем позицию, отмечаем серию, переходим к следующей.
-    fn after_playback(&mut self, state: Option<(f64, f64)>, cx: &mut Context<Self>) {
+    pub(crate) fn after_playback(&mut self, state: Option<(f64, f64)>, cx: &mut Context<Self>) {
         let Some(pl) = &mut self.player else { return };
         pl.playing = false;
         pl.status = String::new();
@@ -654,7 +660,7 @@ impl AniLotApp {
 
     /// Скачанная серия, запущенная из вкладки «Загрузки»: экрана плеера нет, поэтому позицию
     /// и отметку «просмотрено» сохраняем напрямую.
-    fn after_local_playback(&mut self, rid: i64, sid: i64, position: i32, state: Option<(f64, f64)>, cx: &mut Context<Self>) {
+    pub(crate) fn after_local_playback(&mut self, rid: i64, sid: i64, position: i32, state: Option<(f64, f64)>, cx: &mut Context<Self>) {
         let Some((pos, dur)) = state else { return };
         let finished = dur > 0.0 && pos / dur >= 0.88;
         if self.settings.save_position {
@@ -816,7 +822,7 @@ impl AniLotApp {
             }
             others = others.child(theme::chip(("other", i), other.label(), false, &p).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some((media, url, title, start, speed, subs, markers)) = this.current_request_parts() {
-                    this.launch(other, media, url, title, start, speed, subs, markers, if other == DefaultPlayer::Mpv || other == DefaultPlayer::Vlc { Track::Player } else { Track::None }, cx);
+                    this.launch(other, media, url, title, start, speed, subs, markers, if matches!(other, DefaultPlayer::Mpv | DefaultPlayer::Vlc | DefaultPlayer::Builtin) { Track::Player } else { Track::None }, cx);
                 }
             })));
         }

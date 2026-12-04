@@ -1,4 +1,7 @@
 name: AniLot
+# Фреймворки libmpv (MPVKit, собираются scripts/build-mpv/ios.sh) подключает сгенерированный Frameworks/mpvkit.yml.
+include:
+  - path: Frameworks/mpvkit.yml
 options:
   bundleIdPrefix: org.aateam
   deploymentTarget:
@@ -18,6 +21,10 @@ targets:
     sources:
       - path: Sources
         excludes: ["Info.plist"]
+      # Шейдеры Anime4K (scripts/build-mpv/fetch-anime4k.sh) — копируются в Application Support при первом запуске плеера.
+      - path: Shaders
+        type: folder
+        optional: true
       # Сгенерировано UniFFI скриптом scripts/build-ios-swiftui.sh
       - path: Generated/anilot_ffi.swift
     info:
@@ -30,6 +37,7 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: org.aateam.AniLot
             CFBundleURLSchemes: [anilot]
+        UIBackgroundModes: [audio]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -47,6 +55,9 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.aateam.AniLot
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated/ffi
+        SWIFT_OBJC_BRIDGING_HEADER: $(SRCROOT)/Sources/AniLotPlayer-Bridging-Header.h
+        # Символы libmpv нужны Rust-библиотеке (feature static-link): не отбрасывать их при линковке.
+        STRIP_STYLE: non-global
         OTHER_LDFLAGS: [-lanilot_ffi, -lresolv]
         LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: $(SRCROOT)/Libs/iphoneos
         LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: $(SRCROOT)/Libs/iphonesimulator

@@ -513,3 +513,13 @@ AniLot сохраняет настройки, сессию, кэш и польз
 - [Документация по архитектуре](docs/ARCHITECTURE.md)
 - [GPUI](https://gpui.rs)
 - [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile)
+
+
+## Встроенный плеер (libmpv)
+
+Видео воспроизводится внутри AniLot встроенным плеером на libmpv (без WebView/HTML5); внешние плееры остаются запасным вариантом
+(Настройки → Плеер). Поддерживаются ASS/SSA (libass), HLS с выбором качества, заголовки Referer/User-Agent, перемотка и покадровое
+управление, шейдеры GLSL и профили Anime4K, аппаратное декодирование (D3D11VA / VA-API / NVDEC / VideoToolbox / MediaCodec),
+AniSkip, сохранение позиции, автопереход. Подробности, статус проверки и **ограничения** (Wayland/macOS, iOS PiP) —
+в [docs/PLAYER_ARCHITECTURE.md](docs/PLAYER_ARCHITECTURE.md); лицензии — в [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
+Сборка libmpv: `scripts/build-mpv/` (версии зафиксированы в `versions.env`, LGPL-сборка).

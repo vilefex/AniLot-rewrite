@@ -120,7 +120,7 @@ private fun SettingsHubContent(onNav: (String) -> Unit, onLogin: () -> Unit, sho
     }
 }
 
-private val playerOptions = listOf("Mpv" to "mpv-android", "Vlc" to "VLC", "System" to "Системный выбор", "CopyLink" to "Скопировать ссылку")
+private val playerOptions = listOf("Builtin" to "Встроенный (libmpv)", "Mpv" to "mpv-android", "Vlc" to "VLC", "System" to "Системный выбор", "CopyLink" to "Скопировать ссылку")
 
 private fun playerLabel(id: String) = playerOptions.firstOrNull { it.first == id }?.second ?: id
 
@@ -243,7 +243,8 @@ private fun PlayerSettings(onBack: () -> Unit) {
                 Text(label)
             }
         }
-        Note("В приложении нет встроенного декодера: серия открывается в mpv-android, VLC или системном плеере.")
+        Note(if (s.player == "Builtin") "Встроенный плеер на libmpv: ASS/SSA, HLS, шейдеры Anime4K, аппаратное декодирование (MediaCodec), AniSkip, PiP. Внешние плееры остаются запасным вариантом." else "Серия открывается во внешнем плеере: mpv-android, VLC или системном.")
+        BuiltinPlayerSettings()
         SectionTitle("Предпочитаемое качество")
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             qualities.forEach { q ->

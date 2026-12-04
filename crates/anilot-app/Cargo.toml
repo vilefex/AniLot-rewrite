@@ -16,6 +16,9 @@ path = "src/main.rs"
 [dependencies]
 anilot-core = { path = "../anilot-core" }
 url.workspace = true
+anilot-player = { path = "../anilot-player" }
+# Дескриптор окна GPUI (HWND / X11 Window) для встраивания видеоповерхности libmpv.
+raw-window-handle = "0.6"
 
 # GPUI — только Windows / Linux / macOS. Android и iOS используют нативные клиенты (platform/).
 gpui = "0.2.2"

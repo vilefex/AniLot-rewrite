@@ -126,3 +126,11 @@ platform/     Android (NativeActivity + Gradle), iOS (XcodeGen), mobile — cdyl
 
 `anilot-app/src/downloads.rs`: очередь заданий (`DownloadJob`), по одному потоку на задание (максимум 2 одновременно),
 общее состояние `Shared` (прогресс — атомарно, фаза — под мьютексом), опрос раз в 500 мс только пока есть активные задания.
+
+
+## Встроенный плеер
+
+Новый crate `crates/anilot-player` (в workspace) — независимая подсистема воспроизведения на libmpv: `PlayerController`,
+очередь команд, цикл событий, настройки, шейдеры, AniSkip, позиция, поверхности desktop. `anilot-core` не изменён, кроме нового
+варианта `DefaultPlayer::Builtin` (старые значения совместимы). `anilot-app` получил `player_ui.rs` и экран `Screen::Video`;
+`platform/ffi` — `PlayerHandle` (UniFFI) и адаптеры поверхности (`native_surface.rs`). Подробно: [PLAYER_ARCHITECTURE.md](PLAYER_ARCHITECTURE.md).

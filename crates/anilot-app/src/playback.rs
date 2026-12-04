@@ -123,7 +123,7 @@ pub fn launch(player: DefaultPlayer, req: &PlayRequest, data_dir: &Path) -> Resu
 
     match player {
         DefaultPlayer::CopyLink => Ok(Launched::CopyLink(req.url.clone())),
-        DefaultPlayer::System | DefaultPlayer::Outplayer | DefaultPlayer::NPlayer => {
+        DefaultPlayer::Builtin | DefaultPlayer::System | DefaultPlayer::Outplayer | DefaultPlayer::NPlayer => {
             Ok(Launched::OpenUrl(system_target(&req.url)))
         }
         DefaultPlayer::Mpv => {
@@ -232,7 +232,7 @@ pub fn launch(player: DefaultPlayer, req: &PlayRequest, _data_dir: &Path) -> Res
         DefaultPlayer::Mpv => Ok(Launched::OpenUrl(android_play_url("mpv", req))),
         DefaultPlayer::Vlc => Ok(Launched::OpenUrl(android_play_url("vlc", req))),
         // Outplayer и nPlayer — только iOS; на Android открываем системным способом.
-        DefaultPlayer::System | DefaultPlayer::Outplayer | DefaultPlayer::NPlayer => {
+        DefaultPlayer::Builtin | DefaultPlayer::System | DefaultPlayer::Outplayer | DefaultPlayer::NPlayer => {
             Ok(Launched::OpenUrl(android_play_url("system", req)))
         }
     }

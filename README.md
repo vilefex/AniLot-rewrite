@@ -501,3 +501,13 @@ Useful links:
 - [Architecture documentation](docs/ARCHITECTURE.md)
 - [GPUI](https://gpui.rs)
 - [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile)
+
+
+## Built-in player (libmpv)
+
+AniLot plays video in-app with a libmpv-based player (no WebView / HTML5 video); external players remain as a fallback
+(Settings → Player). Supports ASS/SSA (libass), HLS with quality selection, per-stream Referer/User-Agent headers, seeking and
+frame stepping, GLSL shaders and Anime4K profiles, hardware decoding (D3D11VA / VA-API / NVDEC / VideoToolbox / MediaCodec),
+AniSkip, position persistence and auto-next. See [docs/PLAYER_ARCHITECTURE.md](docs/PLAYER_ARCHITECTURE.md) for the verification
+status and **limitations** (Wayland/macOS windowing, iOS PiP) and [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) for licenses.
+libmpv is built by `scripts/build-mpv/` (pinned versions in `versions.env`, LGPL build).

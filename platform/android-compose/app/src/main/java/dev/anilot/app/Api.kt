@@ -18,6 +18,11 @@ object Api {
     private lateinit var engine: Engine
     private val imageGate = Semaphore(4)
 
+    // ── Встроенный плеер (libmpv). Один PlayerHandle — один экземпляр mpv. ──
+    fun newPlayer(shaderDir: String): uniffi.anilot_ffi.PlayerHandle = engine.playerCreate(shaderDir)
+    fun playerSettingsJson(): String = engine.playerSettings()
+    fun savePlayerSettingsJson(json: String) = engine.playerSaveSettings(json)
+
     fun init(ctx: Context) {
         if (!::engine.isInitialized) engine = Engine(File(ctx.filesDir, "anilot").absolutePath)
     }

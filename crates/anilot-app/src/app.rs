@@ -80,6 +80,8 @@ pub enum Screen {
     Release(i64),
     Watch(i64),
     Player,
+    /// Встроенный плеер на libmpv (`player_ui.rs`).
+    Video,
     /// Отдельные экраны больше не открываются: комментарии и видео раскрываются прямо на странице
     /// релиза (`ReleasePanel`), одинаково на всех устройствах. Варианты оставлены для совместимости.
     #[allow(dead_code)]
@@ -231,6 +233,9 @@ pub struct AniLotApp {
     pub release: Load<Release>,
     pub watch: Option<WatchState>,
     pub player: Option<PlayerState>,
+    /// Встроенный плеер (libmpv): поверхность, контроллер и последний снимок состояния.
+    pub embedded: Option<crate::player_ui::EmbeddedPlayer>,
+    pub view_h: f32,
     pub comments: Load<Page<Comment>>,
     /// Какая раскрывающаяся панель открыта на странице релиза (комментарии / видео).
     pub release_panel: ReleasePanel,
@@ -341,6 +346,8 @@ impl AniLotApp {
             release: Load::Idle,
             watch: None,
             player: None,
+            embedded: None,
+            view_h: 0.0,
             comments: Load::Idle,
             videos: Load::Idle,
             profile: Load::Idle,
@@ -1069,6 +1076,10 @@ impl gpui::Render for AniLotApp {
 
         // Размеры окна нужны до построения экрана: от них зависят сетки (на ПК).
         self.update_layout(window);
+        // Ушли с экрана видео (назад, другая вкладка) — освобождаем плеер.
+        if self.embedded.is_some() && !matches!(self.stack.last(), Some(Screen::Video)) {
+            self.close_embedded(cx);
+        }
 
         let screen = self.stack.last().cloned();
         let body = match &screen {
