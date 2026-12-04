@@ -74,13 +74,27 @@ fi
 msetup "$BUILD_ROOT/obj/libplacebo-$OS" "$BUILD_ROOT/src/libplacebo" --prefix="$PREFIX" --libdir=lib --default-library=shared --buildtype=release -Ddemos=false -Dtests=false "${PLACEBO_FEATURES[@]}"
 meson install -C "$BUILD_ROOT/obj/libplacebo-$OS"
 
-# libplacebo uses shaderc at runtime on Linux. Include the SONAME library in the
-# self-contained desktop bundle instead of relying on the user's system package.
+# libplacebo links against shaderc at runtime on Linux. Read the exact SONAME
+# from the built library instead of assuming a distro-specific filename.
 if [ "$OS" = linux ]; then
-  SHADERC_LIBDIR="$(pkg-config --variable=libdir shaderc)"
-  SHADERC_RUNTIME="$SHADERC_LIBDIR/libshaderc_shared.so.1"
-  [ -f "$SHADERC_RUNTIME" ] || { echo "ОШИБКА: не найдена runtime-библиотека $SHADERC_RUNTIME" >&2; exit 1; }
-  install -m 755 "$(readlink -f "$SHADERC_RUNTIME")" "$PREFIX/lib/libshaderc_shared.so.1"
+  SHADERC_SONAME="$(readelf -d "$PREFIX/lib/libplacebo.so.349" \
+    | sed -n 's/.*Shared library: \[\(libshaderc[^]]*\.so[^]]*\)\].*/\1/p' | head -n1)"
+  [ -n "$SHADERC_SONAME" ] || {
+    echo "ОШИБКА: libplacebo не объявляет runtime-зависимость shaderc" >&2
+    readelf -d "$PREFIX/lib/libplacebo.so.349" >&2
+    exit 1
+  }
+  SHADERC_RUNTIME="$(ldconfig -p | awk -v soname="$SHADERC_SONAME" '$1 == soname { print $NF; exit }')"
+  if [ -z "$SHADERC_RUNTIME" ]; then
+    SHADERC_LIBDIR="$(pkg-config --variable=libdir shaderc)"
+    [ -f "$SHADERC_LIBDIR/$SHADERC_SONAME" ] && SHADERC_RUNTIME="$SHADERC_LIBDIR/$SHADERC_SONAME"
+  fi
+  [ -f "$SHADERC_RUNTIME" ] || {
+    echo "ОШИБКА: не найдена runtime-библиотека $SHADERC_SONAME" >&2
+    ldconfig -p | grep -i shaderc >&2 || true
+    exit 1
+  }
+  install -m 755 "$(readlink -f "$SHADERC_RUNTIME")" "$PREFIX/lib/$SHADERC_SONAME"
 fi
 
 # 4. mpv → только libmpv, без GPL.
