@@ -1,7 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/anilot-core", "crates/anilot-app"]
-exclude = ["platform/mobile"]
+# Мобильные клиенты (Compose / SwiftUI) и UniFFI-мост — отдельные проекты со своими зависимостями.
+exclude = ["platform/ffi"]
 
 [workspace.package]
 version = "0.1.0"

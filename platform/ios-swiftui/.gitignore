@@ -1,0 +1,7 @@
+build/
+Generated/
+Libs/
+Payload/
+AniLot.xcodeproj/
+AniLot.ipa
+xcuserdata/
