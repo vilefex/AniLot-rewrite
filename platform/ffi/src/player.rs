@@ -173,6 +173,9 @@ struct Slot {
     controller: Option<PlayerController>,
     events: Option<Receiver<PlayerEvent>>,
     pending: Option<PlayerSession>,
+    /// If open is queued on the active controller, the generation at which it should appear.
+    /// Prevents hard reset from replacing an unprocessed request with the previous resume point.
+    pending_session_id: Option<u64>,
     closed: bool,
     /// Состояние PiP хранится здесь, а не только в контроллере: Activity сообщает его до появления поверхности.
     pip_supported: bool,
@@ -276,6 +279,7 @@ impl PlayerHandle {
                 controller: None,
                 events: None,
                 pending: None,
+                pending_session_id: None,
                 closed: false,
                 pip_supported: false,
                 pip_active: false,
@@ -420,6 +424,7 @@ impl PlayerHandle {
                     c.set_pip_supported(slot.pip_supported);
                     c.set_pip_active(slot.pip_active);
                     if let Some(s) = slot.pending.take() {
+                        slot.pending_session_id = None;
                         if let Err(e) = c.open(s) {
                             slot.events = None;
                             drop(slot);
@@ -575,8 +580,17 @@ impl PlayerHandle {
             if let Some(c) = &controller {
                 // Подписчик старого контроллера отключается: `Closed` старого экземпляра не должен выглядеть как закрытие плеера.
                 slot.events = None;
-                if let Some((session, paused)) = c.resume_point() {
+                let active_id = c.snapshot().session_id;
+                let queued_request_is_newer = slot.pending_session_id
+                    .map(|target| active_id < target)
+                    .unwrap_or(false);
+                if queued_request_is_newer {
+                    // Последний open ещё стоит в очереди и не попал в Core::session.
+                    // Сохраняем его, иначе resume_point вернёт предыдущую серию.
+                    slot.resume_paused = false;
+                } else if let Some((session, paused)) = c.resume_point() {
                     slot.pending = Some(session);
+                    slot.pending_session_id = None;
                     slot.resume_paused = paused;
                 }
             }
@@ -686,12 +700,28 @@ impl PlayerHandle {
         }
         match slot.controller.clone() {
             Some(c) => {
-                drop(slot);
-                c.open(session).map_err(err)
+                // open асинхронный: до обработки команды Core::session ещё содержит старую серию.
+                // Храним последний запрос и целевое поколение, чтобы hard_reset не потерял его в этой гонке.
+                let active_id = c.snapshot().session_id;
+                let base_id = slot.pending_session_id.unwrap_or(active_id).max(active_id);
+                let target_id = base_id.saturating_add(1);
+                slot.pending = Some(session.clone());
+                slot.pending_session_id = Some(target_id);
+                match c.open(session) {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        if slot.pending_session_id == Some(target_id) {
+                            slot.pending = None;
+                            slot.pending_session_id = None;
+                        }
+                        Err(err(e))
+                    }
+                }
             }
             // Поверхности ещё нет: серия запомнится и стартует при attach (последняя открытая заменяет предыдущую).
             None => {
                 slot.pending = Some(session);
+                slot.pending_session_id = None;
                 Ok(())
             }
         }
@@ -865,6 +895,7 @@ impl PlayerHandle {
             let mut slot = lock(&self.slot);
             slot.closed = true;
             slot.pending = None;
+            slot.pending_session_id = None;
             slot.events = None;
         }
         self.detach_seq.fetch_add(1, Ordering::AcqRel);
