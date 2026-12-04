@@ -15,11 +15,32 @@ SRC="$BUILD_ROOT/src/mpv-android/buildscripts"
 cd "$SRC"
 # Загрузка зависимостей по их собственным зафиксированным версиям (include/depinfo.sh) и сборка только arm64.
 ./download.sh
+# mpv-android's pinned upstream scripts enable GPL and FFmpeg version3 by default.
+# Patch only the exact pinned options; fail closed if upstream changes their shape.
+python3 - "$SRC/scripts/ffmpeg.sh" "$SRC/scripts/mpv.sh" <<'PY'
+from pathlib import Path
+import sys
+
+def replace_once(filename: str, old: str, new: str) -> None:
+    path = Path(filename)
+    source = path.read_text(encoding="utf-8")
+    if old in source:
+        source = source.replace(old, new, 1)
+    elif new not in source:
+        raise SystemExit(f"ОШИБКА: ожидаемые флаги не найдены в {path}")
+    path.write_text(source, encoding="utf-8")
+
+replace_once(sys.argv[1], "--enable-{gpl,version3}", "--disable-gpl --disable-version3")
+replace_once(sys.argv[2], "-Dlibmpv=true -Dcplayer=false", "-Dlibmpv=true -Dcplayer=false -Dgpl=false")
+PY
 # libmpv собирается этим NDK (сейчас r30); его libc++_shared.so должна идти в APK,
 # а не runtime из отдельного NDK, которым Gradle собирает JNI-мост.
 source "$SRC/include/depinfo.sh"
 MPV_NDK_ROOT="$SRC/sdk/android-ndk-${v_ndk}"
-./buildall.sh --arch arm64 mpv
+# Clean is required because the GPL defaults above differ from the upstream build configuration.
+./buildall.sh --arch arm64 --clean mpv
+meson configure "$SRC/deps/mpv/_build_arm64" | grep -E '^[[:space:]]*gpl[[:space:]]+false' >/dev/null \
+  || { echo "ОШИБКА: Android mpv собран не с -Dgpl=false" >&2; exit 1; }
 PREFIX="$SRC/prefix/arm64"
 rm -rf "$OUT"; mkdir -p "$OUT"
 cp -v "$PREFIX/lib/libmpv.so" "$OUT/"
