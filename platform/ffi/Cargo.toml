@@ -27,6 +27,10 @@ anilot-player = { path = "../../crates/anilot-player", default-features = false,
 [target.'cfg(target_os = "ios")'.dependencies]
 anilot-player = { path = "../../crates/anilot-player", default-features = false, features = ["static-link"] }
 
+[dev-dependencies]
+# Программный бэкенд mpv для модульных тестов жизненного цикла поверхности (на хосте; не заменяет проверку на устройстве).
+anilot-player = { path = "../../crates/anilot-player", features = ["testing"] }
+
 [features]
 # cargo run --features bindgen --bin uniffi-bindgen -- generate ...
 bindgen = ["uniffi/cli"]

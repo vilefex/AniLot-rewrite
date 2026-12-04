@@ -25,6 +25,7 @@ jobs:
         run: |
           cargo test -p anilot-core
           cargo test -p anilot-player --features testing
+          cargo test --manifest-path platform/ffi/Cargo.toml
       - name: UniFFI-мост собирается (в том числе JNI-адаптер Android)
         run: |
           cargo check --manifest-path platform/ffi/Cargo.toml
@@ -39,7 +40,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/mpv
-          key: libmpv-linux-${{ hashFiles('scripts/build-mpv/**') }}
+          key: libmpv-linux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
       - name: Сборка libmpv (LGPL) на зафиксированных версиях
         run: bash scripts/build-mpv/desktop.sh linux
       - name: Проверка настоящей libmpv (воспроизведение, перемотка, завершение)
@@ -96,7 +97,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/mpv
-          key: libmpv-${{ matrix.mpv }}-${{ hashFiles('scripts/build-mpv/**') }}
+          key: libmpv-${{ matrix.mpv }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
       - name: Сборка libmpv (LGPL) — Windows
         if: runner.os == 'Windows'
         shell: msys2 {0}
@@ -182,7 +183,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/mpv
-          key: libmpv-android-${{ hashFiles('scripts/build-mpv/**') }}
+          key: libmpv-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
       - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125" ANDROID_SDK_ROOT="$ANDROID_HOME" bash scripts/build-android-compose.sh
       - name: Проверка APK (ZIP, манифест, ABI-библиотеки, libmpv, шейдеры)
         run: |
@@ -227,7 +228,7 @@ jobs:
           path: |
             build/mpv
             platform/ios-swiftui/Frameworks
-          key: libmpv-ios-${{ hashFiles('scripts/build-mpv/**') }}
+          key: libmpv-ios-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
       - run: |
           if ls platform/ios-swiftui/Frameworks/*.xcframework >/dev/null 2>&1; then export SKIP_MPV_BUILD=1; fi
           bash scripts/build-ios-swiftui.sh

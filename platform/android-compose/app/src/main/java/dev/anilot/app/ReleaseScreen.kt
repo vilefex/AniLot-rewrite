@@ -133,8 +133,9 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
         )
         PlayerLaunch.start(
             ctx, request(media, url, ep, markers),
-            step = { delta ->
-                val i = list.indexOfFirst { it.position == ep.position } + delta
+            // Переход считается от серии, которая играет в момент нажатия (`fromPosition`), а не от `ep`, с которой плеер открыли.
+            step = { fromPosition, delta ->
+                val i = stepIndex(list.map { it.position }, fromPosition, delta) ?: return@start null
                 val next = list.getOrNull(i) ?: return@start null
                 val mk = if (Prefs.settings.aniskip) withTimeoutOrNull(6000) { runCatching { Api.aniskip(r.id, next.position) }.getOrNull() } else null
                 val local = Api.downloadedPath(r.id, s.id, next.position)
@@ -145,6 +146,7 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
                     request(m, picked, next, mk)
                 }
             },
+            // `position` — номер серии из события «просмотрено»; не зависит от того, какая серия показана сейчас.
             onWatched = { position ->
                 if (Prefs.settings.markWatched && Auth.authorized) scope.launch {
                     runCatching { Api.markWatched(r.id, s.id, position.toInt()) }.onSuccess {

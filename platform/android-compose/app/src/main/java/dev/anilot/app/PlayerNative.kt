@@ -15,5 +15,6 @@ object PlayerNative {
 
     external fun nativeAttachSurface(id: Long, surface: Surface): Boolean
     external fun nativeSurfaceChanged(id: Long, width: Int, height: Int)
-    external fun nativeDetachSurface(id: Long)
+    /** `true` — mpv подтвердил, что поверхность больше не используется. Блокирует до подтверждения (контракт `surfaceDestroyed`). */
+    external fun nativeDetachSurface(id: Long): Boolean
 }

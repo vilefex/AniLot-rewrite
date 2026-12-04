@@ -53,6 +53,14 @@ test -f "$APP/app/src/main/jniLibs/arm64-v8a/libmpv.so" || { echo "libmpv.so н�
 cd "$FFI"
 cargo ndk -t arm64-v8a -P 26 -o "$APP/app/src/main/jniLibs" build --release --features android
 
+# 4b. Проверка нативных библиотек. ABI — ТОЛЬКО arm64-v8a (так же, как abiFilters в app/build.gradle.kts, libmpv и Rust FFI);
+# остальные ABI не заявляются. Каждая зависимость упакованных .so должна лежать рядом или быть системной, иначе APK упадёт при загрузке.
+source "$ROOT/scripts/build-mpv/common.sh"
+JNI="$APP/app/src/main/jniLibs/arm64-v8a"
+for lib in libmpv.so libanilot_ffi.so libavcodec.so; do test -f "$JNI/$lib" || { echo "ОШИБКА: $lib не найдена в jniLibs/arm64-v8a" >&2; exit 1; }; done
+ls "$APP/app/src/main/jniLibs" | grep -v '^arm64-v8a$' && { echo "ОШИБКА: в jniLibs есть ABI, которые не собирались" >&2; exit 1; } || true
+verify_elf_deps "$JNI"
+
 # 5. APK
 cd "$APP"
 if [ ! -f gradlew ]; then gradle wrapper --gradle-version 8.9; fi

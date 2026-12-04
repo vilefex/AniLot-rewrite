@@ -400,6 +400,8 @@ fn open_inner(e: &Arc<Engine>, mut s: PlayerSession, reset_retries: bool) -> Res
             }
         }
     }
+    // Позиция предыдущей серии (или этой же при повторе/смене качества) записывается до замены сессии.
+    e.save_position_if_due(true);
     e.update(|c| {
         c.begin_session(&s, &settings);
         if reset_retries {

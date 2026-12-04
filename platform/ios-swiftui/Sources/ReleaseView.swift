@@ -370,8 +370,9 @@ private struct ReleaseBody: View {
                          releaseTitle: release.title, episodeName: e.displayName)
         }
         let aniskip = app.settings.aniskip
-        PlayerPresenter.present(request(media, url, ep, markers), step: { delta in
-            guard let i = list.firstIndex(where: { $0.position == ep.position }), list.indices.contains(i + delta) else { return nil }
+        // `from` — серия, которая играет в момент нажатия: переход считается от неё, а не от `ep`, с которой плеер открыли.
+        PlayerPresenter.present(request(media, url, ep, markers), step: { from, delta in
+            guard let i = list.firstIndex(where: { Int64($0.position) == from }), list.indices.contains(i + delta) else { return nil }
             let next = list[i + delta]
             let mk: SkipMarkers? = aniskip ? await Api.aniskip(release.id, next.position) : nil
             if let local = await Api.downloadedPath(release.id, s.id, next.position) {
@@ -381,7 +382,10 @@ private struct ReleaseBody: View {
                   let m = try? await Api.resolve(target.url.isEmpty ? next.url : target.url),
                   let picked = m.picked ?? m.variants.first?.url else { return nil }
             return request(m, picked, next, mk)
-        }, onWatched: { _ in markWatchedIfNeeded(ep) })
+        }, onWatched: { position in
+            // Номер серии из события «просмотрено»: отмечается именно она, а не та, что была открыта первой.
+            if let watched = list.first(where: { Int64($0.position) == position }) { markWatchedIfNeeded(watched) }
+        })
     }
 
     private func start(_ media: ResolvedMedia, _ url: String, _ ep: Episode) {

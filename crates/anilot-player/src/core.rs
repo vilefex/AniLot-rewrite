@@ -222,6 +222,8 @@ pub(crate) struct Engine {
     pub platform: Platform,
     pub shader_dir: Mutex<std::path::PathBuf>,
     pub queue: Mutex<Option<Sender<Cmd>>>,
+    /// Счётчик изменений видеовыхода + условная переменная: будит ожидающего подтверждения `release_video_output`.
+    pub vo_signal: (Mutex<u64>, std::sync::Condvar),
 }
 
 impl Engine {
@@ -241,7 +243,14 @@ impl Engine {
             platform,
             shader_dir: Mutex::new(shader_dir),
             queue: Mutex::new(None),
+            vo_signal: (Mutex::new(0), std::sync::Condvar::new()),
         })
+    }
+
+    /// Поток событий сообщает: видеовыход мог измениться (`video-reconfig`, `file-loaded`, `end-file`).
+    pub fn notify_vo_changed(&self) {
+        *lock(&self.vo_signal.0) += 1;
+        self.vo_signal.1.notify_all();
     }
 
     pub fn settings(&self) -> PlayerSettings {

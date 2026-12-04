@@ -469,3 +469,381 @@ fn stop_returns_to_idle() {
     wait_for("idle", || c.snapshot().state == PlaybackState::Idle);
     assert!(fake.commands().iter().any(|c| c[0] == "stop"));
 }
+
+// ───────────────────────── Регрессии аудита встроенного плеера ─────────────────────────
+// Все тесты ниже идут на программном бэкенде `FakeMpv` (потоки настоящие, libmpv нет): они проверяют логику
+// `anilot-player`, но НЕ заменяют проверку на настоящей libmpv и на устройствах.
+
+fn episode_session(position: i64, index: usize) -> PlayerSession {
+    let mut s = session();
+    s.episode = Some(EpisodeInfo {
+        release_id: 1,
+        source_id: 2,
+        position,
+        index,
+        count: 3,
+        ..Default::default()
+    });
+    s.position_key = Some(PositionKey {
+        release_id: 1,
+        source_id: 2,
+        position,
+    });
+    s
+}
+
+fn watched_positions(events: &[PlayerEvent]) -> Vec<i64> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            PlayerEvent::WatchedThreshold {
+                episode: Some(ep), ..
+            } => Some(ep.position),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn watched_event_carries_the_episode_it_was_fired_for() {
+    let (c, fake) = make(PlayerSettings::default(), None);
+    let rx = c.subscribe();
+    open_wait(&c, &fake, episode_session(1, 0));
+    fake.finish_loading(1440.0);
+    wait_for("playing", || c.snapshot().state == PlaybackState::Playing);
+    fake.prop_event("time-pos", PropValue::Double(1300.0));
+    wait_for("watched ep1", || {
+        watched_positions(&drain_keep(&rx)) == vec![1]
+    });
+}
+
+/// События читаются накопительно: `drain` забирает их из канала, поэтому копим в статическом буфере теста.
+fn drain_keep(rx: &Receiver<PlayerEvent>) -> Vec<PlayerEvent> {
+    thread_local! { static SEEN: std::cell::RefCell<Vec<PlayerEvent>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        s.extend(rx.try_iter());
+        s.clone()
+    })
+}
+
+#[test]
+fn stale_events_of_previous_episode_do_not_mark_the_new_one() {
+    let (c, fake) = make(PlayerSettings::default(), None);
+    let rx = c.subscribe();
+    open_wait(&c, &fake, episode_session(1, 0));
+    fake.finish_loading(1440.0);
+    wait_for("playing", || c.snapshot().state == PlaybackState::Playing);
+
+    // Переход на серию 2. Пока mpv не прислал `start-file`/`file-loaded` новой серии, из очереди выходят
+    // поздние `duration` и `time-pos` серии 1 (конец серии): они не должны отметить серию 2.
+    open_wait(&c, &fake, episode_session(2, 1));
+    fake.prop_event("duration", PropValue::Double(1440.0));
+    fake.prop_event("time-pos", PropValue::Double(1430.0));
+    wait_for("position of stale event applied", || {
+        c.snapshot().position >= 1430.0
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let before = drain(&rx);
+    assert!(
+        watched_positions(&before).is_empty(),
+        "поздние события серии 1 отметили серию 2: {before:?}"
+    );
+
+    // Серия 2 загрузилась и досмотрена до порога → ровно одно событие и именно для серии 2.
+    fake.finish_loading(1400.0);
+    wait_for("loaded ep2", || {
+        c.snapshot().state == PlaybackState::Playing
+    });
+    fake.prop_event("time-pos", PropValue::Double(1300.0));
+    fake.prop_event("time-pos", PropValue::Double(1310.0));
+    wait_for("watched ep2", || {
+        !watched_positions(&drain_keep(&rx)).is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(150));
+    let all = drain_keep(&rx);
+    assert_eq!(
+        watched_positions(&all),
+        vec![2],
+        "ожидалось одно событие для серии 2: {all:?}"
+    );
+    assert_eq!(c.snapshot().episode.unwrap().position, 2);
+}
+
+#[test]
+fn sequential_episode_switches_keep_index_and_markers() {
+    let (c, fake) = make(PlayerSettings::default(), None);
+    for (i, pos) in [(0usize, 10i64), (1, 11), (2, 12), (1, 11)] {
+        let mut s = episode_session(pos, i);
+        s.markers = Some(SkipMarkers {
+            opening: Some((5.0 * pos as f64, 5.0 * pos as f64 + 90.0)),
+            ending: None,
+            recap: None,
+        });
+        open_wait(&c, &fake, s);
+        wait_for("episode in snapshot", || {
+            c.snapshot().episode.map(|e| (e.position, e.index)) == Some((pos, i))
+        });
+        let seg = c.snapshot().skip.segments;
+        assert_eq!(seg.len(), 1);
+        assert_eq!(
+            seg[0].start,
+            5.0 * pos as f64,
+            "метки AniSkip относятся к текущей серии"
+        );
+        fake.finish_loading(1400.0);
+        wait_for("playing", || c.snapshot().state == PlaybackState::Playing);
+    }
+    let loads = fake
+        .commands()
+        .iter()
+        .filter(|c| c[0] == "loadfile")
+        .count();
+    assert_eq!(loads, 4, "каждый переход — ровно один loadfile");
+}
+
+#[test]
+fn previous_episode_position_is_saved_before_switching() {
+    let store = Arc::new(MemStore::default());
+    let (c, fake) = make(PlayerSettings::default(), Some(store.clone()));
+    open_wait(&c, &fake, episode_session(1, 0));
+    fake.finish_loading(1440.0);
+    wait_for("playing", || c.snapshot().state == PlaybackState::Playing);
+    fake.prop_event("time-pos", PropValue::Double(321.0));
+    wait_for("time", || c.snapshot().position >= 321.0);
+    open_wait(&c, &fake, episode_session(2, 1));
+    let key1 = PositionKey {
+        release_id: 1,
+        source_id: 2,
+        position: 1,
+    };
+    assert!(
+        (store.load_position(&key1) - 321.0).abs() < 0.5,
+        "позиция серии 1 потеряна при переходе"
+    );
+}
+
+#[test]
+fn local_download_session_plays_without_network_headers() {
+    let (c, fake) = make(PlayerSettings::default(), None);
+    let mut s = PlayerSession::local("/data/downloads/ep1.mp4", "Локальная серия");
+    s.episode = Some(EpisodeInfo {
+        release_id: 1,
+        source_id: 2,
+        position: 5,
+        index: 4,
+        count: 12,
+        ..Default::default()
+    });
+    open_wait(&c, &fake, s);
+    let load = fake
+        .commands()
+        .into_iter()
+        .find(|c| c[0] == "loadfile")
+        .unwrap();
+    assert_eq!(load[1], "/data/downloads/ep1.mp4");
+    assert_eq!(fake.prop("referrer").as_deref(), Some(""));
+    assert!(fake.list("http-header-fields").unwrap().is_empty());
+}
+
+#[test]
+fn shutdown_races_with_commands_without_panics_or_double_destroy() {
+    for _ in 0..20 {
+        let (c, fake) = make(PlayerSettings::default(), None);
+        open_wait(&c, &fake, session());
+        fake.finish_loading(1440.0);
+        let mut hs = Vec::new();
+        for t in 0..4 {
+            let c = c.clone();
+            hs.push(std::thread::spawn(move || {
+                let mut closed_seen = false;
+                for i in 0..200 {
+                    match c.seek_to((t * 10 + i) as f64, SeekPrecision::Fast) {
+                        Err(PlayerError::Closed) => closed_seen = true,
+                        Ok(()) => assert!(!closed_seen, "после Closed команды снова приняты"),
+                        Err(e) => panic!("{e:?}"),
+                    }
+                    let _ = c.snapshot();
+                }
+            }));
+        }
+        let closer = {
+            let c = c.clone();
+            std::thread::spawn(move || {
+                c.shutdown();
+                c.shutdown();
+            })
+        };
+        closer.join().unwrap();
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert!(fake.is_closed());
+        assert_eq!(c.play(), Err(PlayerError::Closed));
+        assert_eq!(c.open(session()), Err(PlayerError::Closed));
+    }
+}
+
+#[test]
+fn video_output_release_is_confirmed_by_the_engine_not_by_sleeping() {
+    let (c, fake) = make(PlayerSettings::default(), None);
+    open_wait(&c, &fake, session());
+    fake.finish_loading(1440.0);
+    wait_for("playing", || c.snapshot().state == PlaybackState::Playing);
+    assert_eq!(fake.prop("current-vo").as_deref(), Some("gpu-next"));
+
+    // 1. VO отпускает поверхность не сразу: подтверждения нет, пока движок не сообщил о смене видеовыхода.
+    fake.hold_vo_release(true);
+    c.backend().set_property("vo", "null").unwrap();
+    assert_eq!(
+        c.wait_video_output_released(Duration::from_millis(150)),
+        Ok(false),
+        "нельзя считать поверхность свободной"
+    );
+
+    // 2. Движок завершил переключение (событие video-reconfig) → подтверждение приходит без ожидания таймаута.
+    let fake2 = fake.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        fake2.complete_vo_release();
+    });
+    let started = Instant::now();
+    assert_eq!(
+        c.wait_video_output_released(Duration::from_secs(3)),
+        Ok(true)
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    t.join().unwrap();
+    assert_eq!(fake.prop("current-vo").as_deref(), Some("null"));
+}
+
+#[test]
+fn video_output_release_after_shutdown_counts_as_released() {
+    let (c, _fake) = make(PlayerSettings::default(), None);
+    c.shutdown();
+    assert_eq!(
+        c.wait_video_output_released(Duration::from_millis(50)),
+        Ok(true)
+    );
+}
+
+#[test]
+fn unknown_gpu_backend_is_reported_as_unverified() {
+    use anilot_player::shaders::Compat;
+    let (c, fake) = make(PlayerSettings::default(), None);
+    let id = c.shader_profiles()[0].id.clone();
+    assert!(
+        matches!(c.shader_compat(&id), Some(Compat::Unverified(_))),
+        "нет видеовыхода → совместимость не проверена"
+    );
+    open_wait(&c, &fake, session());
+    fake.finish_loading(1440.0);
+    wait_for("playing", || c.snapshot().video.gpu_api == "vulkan");
+    fake.set_prop("current-gpu-context", "winvk");
+    assert_eq!(
+        c.shader_compat(&id),
+        Some(Compat::Supported),
+        "Vulkan определён → таблица ожиданий"
+    );
+}
+
+#[test]
+fn shader_profile_switch_clears_previous_chain() {
+    let dir = std::env::temp_dir().join(format!("anilot-shaders-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for p in anilot_player::shaders::builtin_profiles() {
+        for f in &p.files {
+            std::fs::write(
+                dir.join(f),
+                "//!HOOK MAIN\n//!BIND HOOKED\nvec4 hook() { return HOOKED_texOff(0); }\n",
+            )
+            .unwrap();
+        }
+    }
+    let fake = Arc::new(FakeMpv::new());
+    let init = InitOptions {
+        platform: Some(Platform::Linux),
+        shader_dir: dir.clone(),
+        ..Default::default()
+    };
+    let c = PlayerController::new(fake.clone(), PlayerSettings::default(), None, init).unwrap();
+    c.set_shader_profile(Some("anime4k-a-fast".into())).unwrap();
+    wait_for("profile A", || {
+        c.snapshot().shader_profile.as_deref() == Some("anime4k-a-fast")
+    });
+    assert_eq!(c.snapshot().shaders.len(), 6);
+    c.set_shader_profile(Some("anime4k-c-fast".into())).unwrap();
+    wait_for("profile C", || {
+        c.snapshot().shader_profile.as_deref() == Some("anime4k-c-fast")
+    });
+    assert_eq!(
+        c.snapshot().shaders.len(),
+        5,
+        "цепочка профиля A не должна оставаться"
+    );
+    let cmds = fake.commands();
+    let clears = cmds
+        .iter()
+        .filter(|c| c.len() == 4 && c[0] == "change-list" && c[2] == "clr")
+        .count();
+    assert!(clears >= 2, "перед каждым профилем список очищается");
+    c.set_shader_profile(None).unwrap();
+    wait_for("off", || {
+        c.snapshot().shaders.is_empty() && c.snapshot().shader_profile.is_none()
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn track_selection_audio_video_subtitles_and_off() {
+    let (c, fake) = make(PlayerSettings::default(), None);
+    open_wait(&c, &fake, session());
+    fake.finish_loading(1440.0);
+    wait_for("playing", || c.snapshot().state == PlaybackState::Playing);
+    c.select_audio(Some(2)).unwrap();
+    c.select_subtitle(Some(3)).unwrap();
+    c.select_video_track(Some(4)).unwrap();
+    wait_for("tracks", || {
+        fake.prop("aid").as_deref() == Some("2")
+            && fake.prop("sid").as_deref() == Some("3")
+            && fake.prop("vid").as_deref() == Some("4")
+    });
+    c.select_subtitle(None).unwrap();
+    c.select_video_track(None).unwrap();
+    wait_for("off", || {
+        fake.prop("sid").as_deref() == Some("no") && fake.prop("vid").as_deref() == Some("auto")
+    });
+}
+
+#[test]
+fn repeated_errors_stop_retrying_after_limit() {
+    let mut settings = PlayerSettings::default();
+    settings.on_error = OnError::Retry;
+    settings.retry_count = 2;
+    let (c, fake) = make(settings, None);
+    fake.fail_loadfile("network down");
+    let rx = c.subscribe();
+    open_wait(&c, &fake, session());
+    wait_for("error state", || c.snapshot().state == PlaybackState::Error);
+    wait_for("all retries done", || {
+        let ev = drain_keep(&rx);
+        ev.iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    PlayerEvent::PlaybackError {
+                        will_retry: false,
+                        ..
+                    }
+                )
+            })
+            .count()
+            == 1
+    });
+    let loads = fake
+        .commands()
+        .iter()
+        .filter(|c| c[0] == "loadfile")
+        .count();
+    assert_eq!(loads, 3, "первая попытка + 2 повтора, затем остановка");
+}
