@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
-const SHIKI_SEARCH: &str = "https://shikimori.one/api/animes";
 const ANISKIP: &str = "https://api.aniskip.com/v2/skip-times";
 const MAL_NOT_FOUND_TTL: f64 = 7.0 * 86400.0;
 const MARKERS_TTL: f64 = 30.0 * 86400.0;
@@ -138,8 +137,10 @@ pub fn resolve_mal_via_shikimori(
     if query.trim().is_empty() {
         return (None, false);
     }
+    // Тот же выбор зеркала, что и в синхронизации: shikimori.one заблокирован РКН.
     let url = format!(
-        "{SHIKI_SEARCH}?search={}&limit=8",
+        "{}/api/animes?search={}&limit=8",
+        crate::shikimori::working_base(),
         url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
     );
     let Ok(resp) = http.get_retry(&url, &[("Accept", "application/json"), ("User-Agent", "AniLot")], 3) else {

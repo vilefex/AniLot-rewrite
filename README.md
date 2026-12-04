@@ -324,7 +324,7 @@ The IPA is **unsigned**. Installing it normally on a device requires your own si
 
 To export a list from Anixart to Shikimori, register an OAuth application:
 
-1. Open the [Shikimori OAuth applications page](https://shikimori.one/oauth/applications).
+1. Open the [Shikimori OAuth applications page](https://shikimori.io/oauth/applications). `shikimori.one` and `shiki.one` are blocked in Russia; the app probes the mirrors (`shikimori.io` first) and uses the first one that answers with JSON.
 2. Create an application.
 3. Set the Redirect URI for your platform:
    - Windows / Linux / macOS: <code>http://127.0.0.1:53682/callback</code>;
@@ -347,6 +347,7 @@ On mobile devices, the authorization code can be entered manually if the automat
 | <code>ANILOT_UPDATE_REPO</code> | GitHub repository in <code>owner/name</code> format used to check for new releases |
 | <code>ANILOT_IMAGE_PROXY</code> | Custom image-proxy template; the destination URL uses the <code>{url}</code> placeholder |
 | <code>ANILOT_DATA_DIR</code> | Overrides the application's data directory |
+| <code>ANILOT_SHIKIMORI_BASE</code> | Custom Shikimori mirror (e.g. `https://shikimori.io`), tried before the built-in list |
 
 Example build with update checking enabled:
 

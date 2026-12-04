@@ -383,8 +383,8 @@ private struct ShikimoriSettings: View {
     var body: some View {
         SettingsPage(title: "Shikimori") {
             GroupTitle("Приложение Shikimori (OAuth)")
-            NoteText("Создайте приложение на shikimori.one/oauth/applications и укажите Redirect URI: \(state.redirectUri.isEmpty ? "anilot://shikimori" : state.redirectUri)")
-            Button("Открыть страницу приложений") { Players.openURL("https://shikimori.one/oauth/applications") }
+            NoteText("Создайте приложение на shikimori.io/oauth/applications и укажите Redirect URI: \(state.redirectUri.isEmpty ? "anilot://shikimori" : state.redirectUri)")
+            Button("Открыть страницу приложений") { Players.openURL("https://shikimori.io/oauth/applications") }
                 .buttonStyle(AniButtonStyle(primary: false))
             TextField("Client ID", text: $clientId).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
             SecureField("Client Secret", text: $clientSecret).textFieldStyle(.roundedBorder)

@@ -452,9 +452,9 @@ private fun ShikimoriSettings(onBack: () -> Unit) {
 
     SettingsPageScaffold("Shikimori", onBack) {
         SectionTitle("Приложение Shikimori (OAuth)")
-        Note("Создайте приложение на shikimori.one/oauth/applications и укажите Redirect URI: ${state.redirectUri.ifBlank { "anilot://shikimori" }}")
+        Note("Создайте приложение на shikimori.io/oauth/applications и укажите Redirect URI: ${state.redirectUri.ifBlank { "anilot://shikimori" }}")
         AniButton("Открыть страницу приложений", primary = false, modifier = Modifier.padding(horizontal = 16.dp)) {
-            Players.openUrl(ctx, "https://shikimori.one/oauth/applications")
+            Players.openUrl(ctx, "https://shikimori.io/oauth/applications")
         }
         OutlinedTextField(clientId, { clientId = it }, Modifier.fillMaxWidth().padding(16.dp, 8.dp), label = { Text("Client ID") }, singleLine = true)
         OutlinedTextField(

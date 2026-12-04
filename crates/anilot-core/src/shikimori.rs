@@ -18,9 +18,93 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-pub const SHIKI_BASE: &str = "https://shikimori.io";
+/// Зеркала Shikimori в порядке предпочтения.
+///
+/// `shikimori.one` и `shiki.one` заблокированы Роскомнадзором (с января 2026), поэтому первым идёт
+/// `shikimori.io`. Все зеркала — один и тот же бэкенд: OAuth-приложение, токены и API общие.
+/// Свой адрес можно задать переменной окружения `ANILOT_SHIKIMORI_BASE`.
+pub const SHIKI_MIRRORS: [&str; 3] = ["https://shikimori.io", "https://shikimori.one", "https://shiki.one"];
+pub const SHIKI_BASE: &str = SHIKI_MIRRORS[0];
+
+/// Сколько помнить найденное рабочее зеркало.
+const BASE_TTL: Duration = Duration::from_secs(600);
+static BASE_CACHE: OnceLock<Mutex<Option<(String, Instant)>>> = OnceLock::new();
+
+fn base_cache() -> &'static Mutex<Option<(String, Instant)>> {
+    BASE_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// Адреса для проверки: пользовательский (если задан) и затем зеркала по порядку.
+pub fn candidate_bases() -> Vec<String> {
+    let mut list: Vec<String> = Vec::new();
+    if let Ok(custom) = std::env::var("ANILOT_SHIKIMORI_BASE") {
+        let c = custom.trim().trim_end_matches('/');
+        if !c.is_empty() {
+            list.push(if c.starts_with("http") { c.to_string() } else { format!("https://{c}") });
+        }
+    }
+    list.extend(SHIKI_MIRRORS.iter().map(|m| m.to_string()));
+    list
+}
+
+/// Зеркало «живое», если API отдаёт JSON. Заглушка провайдера / страница блокировки — это HTML
+/// (часто с кодом 200), поэтому одного статуса недостаточно.
+fn mirror_alive(base: &str) -> bool {
+    let http = Http::with_timeouts(4, 8);
+    let url = format!("{base}/api/animes?limit=1");
+    match http.get(&url, &[("User-Agent", "AniLot"), ("Accept", "application/json")]) {
+        Ok(r) if r.status == 429 => true,
+        Ok(r) => r.ok() && serde_json::from_slice::<Value>(&r.body).map(|v| v.is_array()).unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+/// Адрес без сетевых запросов: найденное ранее рабочее зеркало или первое по списку.
+pub fn cached_base() -> String {
+    if let Some((base, at)) = base_cache().lock().ok().and_then(|g| g.clone()) {
+        if at.elapsed() < BASE_TTL {
+            return base;
+        }
+    }
+    candidate_bases().remove(0)
+}
+
+/// Рабочее зеркало. Все кандидаты проверяются параллельно (не дольше ~8 с), выбирается первый
+/// по порядку из доступных. Результат кэшируется. Блокирует поток — вызывать только из фона.
+pub fn working_base() -> String {
+    if let Some((base, at)) = base_cache().lock().ok().and_then(|g| g.clone()) {
+        if at.elapsed() < BASE_TTL {
+            return base;
+        }
+    }
+    let candidates = candidate_bases();
+    let handles: Vec<_> = candidates
+        .iter()
+        .cloned()
+        .map(|c| std::thread::spawn(move || mirror_alive(&c)))
+        .collect();
+    let alive: Vec<bool> = handles.into_iter().map(|h| h.join().unwrap_or(false)).collect();
+    match candidates.iter().zip(alive).find(|(_, ok)| *ok) {
+        Some((base, _)) => {
+            if let Ok(mut g) = base_cache().lock() {
+                *g = Some((base.clone(), Instant::now()));
+            }
+            base.clone()
+        }
+        // Ни одно зеркало не ответило: не кэшируем, чтобы следующая попытка проверила заново.
+        None => candidates[0].clone(),
+    }
+}
+
+/// Сбросить запомненное зеркало (например, после сетевой ошибки).
+pub fn forget_base() {
+    if let Ok(mut g) = base_cache().lock() {
+        *g = None;
+    }
+}
 /// Редирект для настольных систем: одноразовый локальный сервер.
 pub const REDIRECT_LOOPBACK: &str = "http://127.0.0.1:53682/callback";
 pub const LOOPBACK_PORT: u16 = 53682;
@@ -106,11 +190,16 @@ impl Shikimori {
         Self {
             http,
             storage,
-            base: SHIKI_BASE.into(),
+            base: cached_base(),
             client_id: client_id.trim().into(),
             client_secret: client_secret.trim().into(),
             redirect_uri: default_redirect().into(),
         }
+    }
+
+    /// Адрес для сетевых запросов (может проверять зеркала — только из фонового потока).
+    fn api_base(&self) -> String {
+        working_base()
     }
 
     pub fn auth(&self) -> Option<ShikiAuth> {
@@ -132,7 +221,7 @@ impl Shikimori {
     pub fn authorize_url(&self) -> String {
         format!(
             "{}/oauth/authorize?client_id={}&redirect_uri={}&response_type=code&scope=user_rates",
-            self.base,
+            cached_base(),
             q(&self.client_id),
             q(&self.redirect_uri)
         )
@@ -175,7 +264,7 @@ impl Shikimori {
             return Err(Error::msg("Укажите Client ID и Client Secret приложения Shikimori"));
         }
         let resp = self.http.post_form(
-            &format!("{}/oauth/token", self.base),
+            &format!("{}/oauth/token", self.api_base()),
             &[
                 ("grant_type", "authorization_code"),
                 ("client_id", &self.client_id),
@@ -189,7 +278,7 @@ impl Shikimori {
         let auth = self.store_tokens(&json, None)?;
         let mut bearer = String::new();
         let who = self.http.get(
-            &format!("{}/api/users/whoami", self.base),
+            &format!("{}/api/users/whoami", self.api_base()),
             &Self::headers(Some(&auth.access_token), &mut bearer),
         )?;
         let who: Value = who.json()?;
@@ -212,7 +301,7 @@ impl Shikimori {
             return Ok(auth.access_token);
         }
         let resp = self.http.post_form(
-            &format!("{}/oauth/token", self.base),
+            &format!("{}/oauth/token", self.api_base()),
             &[
                 ("grant_type", "refresh_token"),
                 ("client_id", &self.client_id),
@@ -229,12 +318,22 @@ impl Shikimori {
         let token = if authorized { Some(self.access_token()?) } else { None };
         let mut bearer = String::new();
         let resp = self.http.get_retry(
-            &format!("{}{path}", self.base),
+            &format!("{}{path}", self.api_base()),
             &Self::headers(token.as_deref(), &mut bearer),
             3,
         )?;
         let status = resp.status;
-        Ok((status, resp.json().unwrap_or(Value::Null)))
+        match resp.json::<Value>() {
+            Ok(v) => Ok((status, v)),
+            Err(_) => {
+                // HTML вместо JSON — заглушка провайдера или защитная страница: пробуем другое зеркало.
+                forget_base();
+                Err(Error::msg(format!(
+                    "Shikimori вернул не JSON (HTTP {status}). Возможно, домен заблокирован — \
+                     включите VPN или задайте зеркало в ANILOT_SHIKIMORI_BASE"
+                )))
+            }
+        }
     }
 
     // ───────────────────────── соответствия релизов ─────────────────────────
@@ -539,7 +638,7 @@ impl Shikimori {
         let headers = Self::headers(Some(&token), &mut bearer);
 
         let existing = self.http.get_retry(
-            &format!("{}/api/v2/user_rates?user_id={user_id}&target_id={target_id}&target_type=Anime", self.base),
+            &format!("{}/api/v2/user_rates?user_id={user_id}&target_id={target_id}&target_type=Anime", self.api_base()),
             &headers,
             3,
         )?;
@@ -556,7 +655,7 @@ impl Shikimori {
         let resp = match existing_id {
             Some(id) => self.http.send_json(
                 "PATCH",
-                &format!("{}/api/v2/user_rates/{id}", self.base),
+                &format!("{}/api/v2/user_rates/{id}", self.api_base()),
                 &json!({ "user_rate": rate }),
                 &headers,
             )?,
@@ -565,7 +664,7 @@ impl Shikimori {
                 rate["target_id"] = json!(target_id);
                 rate["target_type"] = json!("Anime");
                 self.http.post_json(
-                    &format!("{}/api/v2/user_rates", self.base),
+                    &format!("{}/api/v2/user_rates", self.api_base()),
                     &json!({ "user_rate": rate }),
                     &headers,
                 )?
@@ -695,6 +794,15 @@ mod tests {
         let s = Shikimori::new(Http::new(), Storage::memory(), "id", "secret");
         let u = s.authorize_url();
         assert!(u.contains("client_id=id") && u.contains("scope=user_rates") && u.contains("response_type=code"));
+    }
+
+    #[test]
+    fn mirrors_prefer_unblocked_domain() {
+        // shikimori.one заблокирован РКН — рабочее зеркало должно идти первым.
+        assert_eq!(SHIKI_MIRRORS[0], "https://shikimori.io");
+        assert!(SHIKI_MIRRORS.iter().any(|m| m.contains("shikimori.one")));
+        let list = candidate_bases();
+        assert_eq!(list.last().map(String::as_str), Some("https://shiki.one"));
     }
 
     #[test]

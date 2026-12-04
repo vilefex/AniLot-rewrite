@@ -347,6 +347,22 @@ pub struct Profile {
     /// Несколько друзей для превью на странице профиля.
     #[serde(deserialize_with = "lenient_vec")]
     pub friends_preview: Vec<Profile>,
+    /// Приватность: пользователь скрыл статистику / счётчики / соцсети. Без этих флагов
+    /// скрытые значения выглядели как «0 серий, 0 комментариев».
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_private: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_stats_hidden: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_counts_hidden: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_social_hidden: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_friend_requests_disallowed: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_verified: bool,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub subscription_count: i32,
 }
 
 /// Состояние дружбы (см. [`Profile::friend_status`]).
@@ -361,6 +377,12 @@ pub enum Friendship {
 }
 
 impl Profile {
+    /// Время просмотра в секундах. Anixart отдаёт `watched_time` в **минутах**
+    /// (831 серия ≈ 20 101 мин), а не в секундах — раньше это давало «5 ч.» вместо «13 д.».
+    pub fn watched_seconds(&self) -> i64 {
+        self.watched_time.max(0).saturating_mul(60)
+    }
+
     pub fn friendship(&self) -> Friendship {
         match self.friend_status {
             Some(0) => Friendship::RequestSent,
@@ -899,5 +921,18 @@ mod tests {
         assert_eq!(p(serde_json::json!({"friend_status": 0})), Friendship::RequestSent);
         assert_eq!(p(serde_json::json!({"friend_status": 1})), Friendship::RequestReceived);
         assert_eq!(p(serde_json::json!({"friend_status": "2"})), Friendship::Friends);
+    }
+    #[test]
+    fn profile_watch_time_is_minutes() {
+        // Реальный ответ API: 831 серия, watched_time = 20101 (минуты, ≈ 24 мин. на серию).
+        let p: Profile = serde_json::from_value(serde_json::json!({
+            "id": 250000, "login": "x", "watched_episode_count": 831, "watched_time": 20101,
+            "is_stats_hidden": true, "is_counts_hidden": "0", "subscription_count": 2
+        }))
+        .unwrap();
+        assert_eq!(p.watched_seconds(), 20101 * 60);
+        assert!(p.is_stats_hidden && !p.is_counts_hidden);
+        assert_eq!(p.subscription_count, 2);
+        assert_eq!(Profile::default().watched_seconds(), 0);
     }
 }

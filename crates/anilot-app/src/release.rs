@@ -36,7 +36,7 @@ impl AniLotApp {
                 return div().flex().flex_col().gap_3().child(self.back_header("Релиз", cx)).child(self.loading_box(cx)).into_any_element()
             }
         };
-        let (pw, ph) = if crate::host::is_mobile() { (112.0, 160.0) } else { (150.0, 214.0) };
+        let (pw, ph) = if crate::host::is_mobile() { (112.0, 160.0) } else { (220.0, 314.0) };
         let poster = self.poster(&release.image, pw, ph, cx);
         let mut facts: Vec<String> = Vec::new();
         let mut fact = |label: &str, value: String| {
@@ -183,10 +183,17 @@ impl AniLotApp {
         if !release.screenshot_images.is_empty() {
             col = col.child(theme::section("Кадры", &p));
             let urls = release.screenshot_images.clone();
-            let mut row = theme::lock_axis(div().id("shots").flex().gap_3().overflow_x_scroll().pb_2());
+            let mobile = crate::host::is_mobile();
+            // ПК: кадры — переносимая сетка (горизонтальную ленту мышью не прокрутить).
+            let mut row = if mobile {
+                theme::lock_axis(div().id("shots").flex().gap_3().overflow_x_scroll().pb_2())
+            } else {
+                div().id("shots").flex().flex_wrap().gap_3().pb_2()
+            };
             for (i, u) in urls.iter().enumerate() {
                 let all = urls.clone();
-                let shot = self.poster(u, 220.0, 124.0, cx);
+                let (sw, sh) = if mobile { (220.0, 124.0) } else { (280.0, 158.0) };
+                let shot = self.poster(u, sw, sh, cx);
                 row = row.child(div().id(("shot", i)).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     this.push(Screen::Gallery { urls: all.clone(), index: i }, cx)
                 })).child(shot));
@@ -196,12 +203,12 @@ impl AniLotApp {
         if !release.related_releases.is_empty() {
             col = col.child(theme::section("Связанное", &p));
             let items = release.related_releases.clone();
-            col = col.child(self.strip("related", &items, cx));
+            col = col.child(self.strip_rows("related", &items, 2, cx));
         }
         if !release.recommended_releases.is_empty() {
             col = col.child(theme::section("Похожее", &p));
             let items = release.recommended_releases.clone();
-            col = col.child(self.strip("similar", &items, cx));
+            col = col.child(self.strip_rows("similar", &items, 2, cx));
         }
         col.into_any_element()
     }

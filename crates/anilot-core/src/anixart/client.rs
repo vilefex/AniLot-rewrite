@@ -549,7 +549,12 @@ impl AnixartClient {
 
     pub fn profile(&self, id: i64) -> Result<Profile> {
         let v = self.get_value(&format!("/profile/{id}"), &[])?;
-        Self::field(&v, "profile")
+        let mut profile: Profile = Self::field(&v, "profile")?;
+        // «Это я» приходит на верхнем уровне ответа (`is_my_profile`), а не внутри `profile`.
+        if v.get("is_my_profile").and_then(Value::as_bool).unwrap_or(false) {
+            profile.is_me = true;
+        }
+        Ok(profile)
     }
 
     pub fn my_list(&self, status: ListStatus, page: i32) -> Result<Page<Release>> {

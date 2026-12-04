@@ -451,7 +451,8 @@ impl AniLotApp {
             .rounded_full()
             .overflow_hidden()
             .bg(p.surface2)
-            .child(self.poster(url, size, size, cx))
+            // Скругляем саму картинку: `overflow_hidden` круглую обрезку не делает.
+            .child(self.poster_shaped(url, size, size, true, cx))
             .into_any_element()
     }
 
@@ -868,20 +869,25 @@ impl AniLotApp {
         }
 
         // шапка
-        let avatar = self.avatar(&profile.avatar, 80.0, cx);
-        let presence = if profile.is_online {
+        let avatar = self.avatar(&profile.avatar, if host::is_mobile() { 80.0 } else { 104.0 }, cx);
+        // Anixart присылает `is_online`, но у части аккаунтов флаг не выставлен, хотя активность была
+        // только что — считаем «в сети» тех, кто был активен в последние 5 минут.
+        let recently_active = profile.last_activity_time > 0 && now_secs() - profile.last_activity_time < 300;
+        let online = profile.is_online || recently_active;
+        let presence = if online {
             "● в сети".to_string()
         } else if profile.last_activity_time > 0 {
             format!("был(а) {}", format_ago(profile.last_activity_time))
         } else {
             String::new()
         };
-        let mut info = div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().text_xl().font_weight(FontWeight::BOLD).truncate().child(profile.login.clone()));
+        let login = if profile.is_verified { format!("{} ✓", profile.login) } else { profile.login.clone() };
+        let mut info = div().flex_1().min_w_0().flex().flex_col().gap_1().child(div().text_xl().font_weight(FontWeight::BOLD).truncate().child(login));
         if !profile.status.trim().is_empty() {
             info = info.child(div().text_sm().text_color(p.text).line_clamp(3).child(profile.status.clone()));
         }
         if !presence.is_empty() {
-            info = info.child(div().text_xs().text_color(if profile.is_online { p.success } else { p.muted }).child(presence));
+            info = info.child(div().text_xs().text_color(if online { p.success } else { p.muted }).child(presence));
         }
         if profile.register_date > 0 {
             info = info.child(theme::muted(format!("На сайте с {}", format_date(profile.register_date)), &p));
@@ -889,7 +895,7 @@ impl AniLotApp {
         if profile.is_banned {
             info = info.child(div().text_xs().text_color(p.danger).child("Аккаунт заблокирован"));
         }
-        col = col.child(theme::card(&p).flex().gap_4().child(avatar).child(info));
+        let head = theme::card(&p).flex().items_center().gap_4().child(avatar).child(info);
 
         // действия
         let mut actions = div().flex().flex_wrap().gap_2();
@@ -906,30 +912,58 @@ impl AniLotApp {
             };
             if profile.is_me_blocked || profile.is_blocked {
                 actions = actions.child(theme::muted("Действия недоступны: один из вас заблокировал другого", &p));
+            } else if profile.is_friend_requests_disallowed && profile.friendship() == Friendship::None {
+                actions = actions.child(theme::muted("Пользователь не принимает заявки в друзья", &p));
             } else if busy {
                 actions = actions.child(theme::muted("Подождите…", &p));
             } else {
                 actions = actions.child(theme::button("profile-friend", label, &p, primary).on_click(cx.listener(move |this, _, _, cx| this.change_friendship(id, cx))));
             }
         }
-        actions = actions.child(
-            theme::button("profile-friends", format!("Друзья · {}", profile.friend_count), &p, false).on_click(cx.listener(move |this, _, _, cx| this.open_friends(id, cx))),
-        );
-        col = col.child(actions);
+        // Счётчик друзей скрыт настройками приватности — не показываем «0», это вводит в заблуждение.
+        let friends_label = if profile.is_counts_hidden && !is_me {
+            "Друзья".to_string()
+        } else {
+            format!("Друзья · {}", profile.friend_count)
+        };
+        actions = actions.child(theme::button("profile-friends", friends_label, &p, false).on_click(cx.listener(move |this, _, _, cx| this.open_friends(id, cx))));
 
         // статистика
-        let mut stats = div().flex().flex_wrap().gap_2();
-        stats = stats
-            .child(self.stat_box(profile.watched_episode_count.to_string(), "серий просмотрено", cx))
-            .child(self.stat_box(format_watch_time(profile.watched_time), "время просмотра", cx))
-            .child(self.stat_box(profile.comment_count.to_string(), "комментариев", cx))
-            .child(self.stat_box(profile.collection_count.to_string(), "коллекций", cx));
-        if profile.favorite_count > 0 {
-            stats = stats.child(self.stat_box(profile.favorite_count.to_string(), "в избранном", cx));
-        }
-        col = col.child(stats);
+        let stats_hidden = (profile.is_stats_hidden || profile.is_private) && !is_me;
+        let stats = if stats_hidden {
+            div().child(theme::card(&p).child(theme::muted("Пользователь скрыл статистику", &p)))
+        } else {
+            let mut stats = div().flex().flex_wrap().gap_2();
+            stats = stats
+                .child(self.stat_box(profile.watched_episode_count.to_string(), "серий просмотрено", cx))
+                // `watched_time` приходит в минутах, а не в секундах.
+                .child(self.stat_box(format_watch_time(profile.watched_seconds()), "время просмотра", cx))
+                .child(self.stat_box(profile.comment_count.to_string(), "комментариев", cx))
+                .child(self.stat_box(profile.collection_count.to_string(), "коллекций", cx));
+            if profile.favorite_count > 0 {
+                stats = stats.child(self.stat_box(profile.favorite_count.to_string(), "в избранном", cx));
+            }
+            if profile.subscription_count > 0 {
+                stats = stats.child(self.stat_box(profile.subscription_count.to_string(), "подписок", cx));
+            }
+            stats
+        };
 
-        let socials = profile.socials();
+        if host::is_mobile() {
+            col = col.child(head).child(actions).child(stats);
+        } else {
+            // ПК: шапка и кнопки слева, статистика справа — вместо длинной узкой колонки.
+            col = col.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_4()
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap_3().child(head).child(actions))
+                    .child(div().flex_1().min_w_0().child(stats)),
+            );
+        }
+
+        let socials = if profile.is_social_hidden && !is_me { Vec::new() } else { profile.socials() };
         if !socials.is_empty() {
             let mut row = div().flex().flex_wrap().gap_2();
             for (i, (name, value)) in socials.into_iter().enumerate() {
@@ -946,14 +980,18 @@ impl AniLotApp {
         if !profile.history.is_empty() {
             col = col.child(theme::section("Недавно смотрел", &p));
             let hist: Vec<Release> = profile.history.iter().take(20).cloned().collect();
-            col = col.child(self.strip("profile-history", &hist, cx));
+            col = col.child(self.strip_rows("profile-history", &hist, 1, cx));
         }
 
         // списки и оценки
         col = col.child(theme::section(if is_me { "Мои списки" } else { "Списки" }, &p));
         let mut chips = div().flex().flex_wrap().gap_2();
         for (i, s) in ListStatus::LISTS.into_iter().enumerate() {
-            let label = format!("{} · {}", s.label(), list_count(&profile, s));
+            let label = if profile.is_counts_hidden && !is_me {
+                s.label().to_string()
+            } else {
+                format!("{} · {}", s.label(), list_count(&profile, s))
+            };
             let w = ProfileList::Status(s);
             chips = chips.child(theme::chip(("plist", i), label, which == w, &p).on_click(cx.listener(move |this, _, _, cx| this.load_profile_list(id, w, 0, cx))));
         }
@@ -961,8 +999,8 @@ impl AniLotApp {
         col = col.child(chips);
 
         let items = self.social.profiles.get(&id).map(|d| d.list.items.clone()).unwrap_or_default();
-        for (i, r) in items.iter().enumerate() {
-            col = col.child(self.release_row("plist-row", i, r, cx));
+        if !items.is_empty() {
+            col = col.child(self.release_grid("plist-row", &items, cx));
         }
         if let Some(d) = self.social.profiles.get(&id) {
             let hint = "Здесь пока пусто (или пользователь скрыл список)";

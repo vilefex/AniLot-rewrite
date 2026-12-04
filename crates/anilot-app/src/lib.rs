@@ -6,6 +6,7 @@
 
 mod app;
 mod backend;
+mod desktop;
 mod downloads;
 pub mod host;
 mod icons;
