@@ -148,7 +148,10 @@ struct Loadable<T, Content: View>: View {
         .task(id: "\(id)#\(attempt)") {
             phase = .loading
             do { phase = .ok(try await load()) }
-            catch is CancellationError {}
+            catch is CancellationError {
+                // Не оставляем экран с вечным ProgressView после отмены SwiftUI task.
+                phase = .failed("Загрузка прервана. Нажмите «Повторить».")
+            }
             catch { phase = .failed(humanMessage(error)) }
         }
     }
