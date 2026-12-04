@@ -8,36 +8,44 @@ FFI="$ROOT/platform/ffi"
 APP="$ROOT/platform/android-compose"
 
 cd "$FFI"
-# 1. libanilot_ffi.so → jniLibs
-cargo ndk -t arm64-v8a -P 26 -o "$APP/app/src/main/jniLibs" build --release
+# 1. Собираем host-библиотеку. UniFFI metadata extraction выполняется
+# из host cdylib (так же, как в build-ios-swiftui.sh), а не из Android ELF.
+cargo build --release --features bindgen --lib
+HOST_LIBRARY="$FFI/target/release/libanilot_ffi.so"
+if [ ! -s "$HOST_LIBRARY" ]; then
+  echo "Host UniFFI library not found: $HOST_LIBRARY" >&2
+  exit 1
+fi
 
-# 2. Kotlin-биндинги. Генерируем в build/ и явно подключаем каталог в Gradle,
-# чтобы не смешивать исходники приложения с автоматически создаваемым кодом.
+# 2. Kotlin-биндинги генерируются из host cdylib и попадают в отдельный
+# Gradle generated-source каталог.
 KOTLIN_OUT="$APP/app/build/generated/source/uniffi"
 rm -rf "$KOTLIN_OUT"
 mkdir -p "$KOTLIN_OUT"
 cargo run --release --features bindgen --bin uniffi-bindgen -- generate \
-  --library "target/aarch64-linux-android/release/libanilot_ffi.so" \
+  --library "$HOST_LIBRARY" \
   --language kotlin --no-format \
   --out-dir "$KOTLIN_OUT"
 
-# Не запускаем Gradle с пустыми биндингами: это приводило к каскаду
-# "Unresolved reference: uniffi/Engine" вместо исходной причины.
+# Fail early with a useful diagnostic if metadata was not embedded/read.
 if ! find "$KOTLIN_OUT" -type f -name '*.kt' -print -quit | grep -q .; then
-  echo "UniFFI не создал Kotlin-файлы в $KOTLIN_OUT" >&2
-  find "$APP/app/src/main/java" -type f -name '*.kt' -print >&2
+  echo "UniFFI did not generate Kotlin files from $HOST_LIBRARY" >&2
+  find "$KOTLIN_OUT" -maxdepth 6 -type f -print >&2
   exit 1
 fi
 if ! grep -R -qE 'class Engine|interface Engine' "$KOTLIN_OUT"; then
-  echo "UniFFI создал Kotlin-файлы, но класс Engine отсутствует:" >&2
-  find "$KOTLIN_OUT" -type f -maxdepth 8 -print >&2
+  echo "UniFFI generated Kotlin files, but Engine is missing:" >&2
+  find "$KOTLIN_OUT" -type f -name '*.kt' -print >&2
   grep -R '^package ' "$KOTLIN_OUT" --include='*.kt' >&2 || true
   exit 1
 fi
 echo "Generated UniFFI Kotlin bindings:"
 find "$KOTLIN_OUT" -type f -name '*.kt' -print
 
-# 3. APK
+# 3. Собираем Android ARM64 native library → jniLibs.
+cargo ndk -t arm64-v8a -P 26 -o "$APP/app/src/main/jniLibs" build --release
+
+# 4. APK
 cd "$APP"
 if [ ! -f gradlew ]; then gradle wrapper --gradle-version 8.9; fi
 ./gradlew assembleDebug
