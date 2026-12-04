@@ -244,16 +244,20 @@ final class PlayerModel: ObservableObject {
         awaitingSessionStart = true
         let h = handle
         let r = req.ffi()
+        let requestedRelease = req.releaseId
+        let requestedSource = req.sourceId
+        let requestedPosition = req.position
+        let requestedURL = req.url
         Task.detached { [weak self] in
             do {
                 try h.open(request: r)
             } catch {
                 await MainActor.run {
                     guard let self,
-                          self.current.releaseId == req.releaseId,
-                          self.current.sourceId == req.sourceId,
-                          self.current.position == req.position,
-                          self.current.url == req.url else { return }
+                          self.current.releaseId == requestedRelease,
+                          self.current.sourceId == requestedSource,
+                          self.current.position == requestedPosition,
+                          self.current.url == requestedURL else { return }
                     self.awaitingSessionStart = false
                     self.message = "\(error)"
                 }
