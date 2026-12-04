@@ -20,6 +20,28 @@ fetch_pinned libass "$LIBASS_REPO" "$LIBASS_TAG" "$LIBASS_COMMIT"
 fetch_pinned libplacebo "$LIBPLACEBO_REPO" "$LIBPLACEBO_TAG" "$LIBPLACEBO_COMMIT"
 fetch_pinned mpv "$MPV_REPO" "$MPV_TAG" "$MPV_COMMIT"
 
+# Python 3.14 tightened ElementTree's constructor: libplacebo passes an
+# ElementTree where its VkXML subclass needs the root Element. Patch the
+# pinned generator deterministically on Windows, and fail if upstream changes.
+if [ "$OS" = windows ]; then
+  PYTHON_BIN="$(command -v python3 || command -v python || true)"
+  [ -n "$PYTHON_BIN" ] || { echo "ОШИБКА: Python 3 нужен для патча libplacebo utils_gen.py" >&2; exit 1; }
+  "$PYTHON_BIN" - "$BUILD_ROOT/src/libplacebo/src/vulkan/utils_gen.py" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+old = "registry = VkXML(ET.parse(xmlfile))"
+new = "registry = VkXML(ET.parse(xmlfile).getroot())"
+if old in source:
+    source = source.replace(old, new, 1)
+elif new not in source:
+    raise SystemExit(f"ОШИБКА: неизвестный вызов ElementTree в {path}")
+path.write_text(source, encoding="utf-8")
+PY
+fi
+
 # 0. NVDEC (Linux): заголовки ffnvcodec — зафиксированная версия, установленная в наш prefix (а не системные из пакета).
 if [ "$OS" = linux ]; then
   fetch_pinned nv-codec-headers "$NV_CODEC_HEADERS_REPO" "$NV_CODEC_HEADERS_TAG" "$NV_CODEC_HEADERS_COMMIT"
@@ -67,11 +89,12 @@ meson install -C "$BUILD_ROOT/obj/libass-$OS"
 # 3. libplacebo (gpu-next, шейдеры); glslang/shaderc берутся из подмодулей/системы.
 # Ubuntu's glslang static-library metadata on Noble omits libglslang from the link interface.
 # Use shaderc explicitly on Linux; preserve normal auto-detection on macOS/Windows.
-PLACEBO_FEATURES=()
+# Avoid expanding an empty Bash array under macOS's system Bash 3.2 + set -u.
 if [ "$OS" = linux ]; then
-  PLACEBO_FEATURES=(-Dshaderc=enabled -Dglslang=disabled)
+  msetup "$BUILD_ROOT/obj/libplacebo-$OS" "$BUILD_ROOT/src/libplacebo" --prefix="$PREFIX" --libdir=lib --default-library=shared --buildtype=release -Ddemos=false -Dtests=false -Dshaderc=enabled -Dglslang=disabled
+else
+  msetup "$BUILD_ROOT/obj/libplacebo-$OS" "$BUILD_ROOT/src/libplacebo" --prefix="$PREFIX" --libdir=lib --default-library=shared --buildtype=release -Ddemos=false -Dtests=false
 fi
-msetup "$BUILD_ROOT/obj/libplacebo-$OS" "$BUILD_ROOT/src/libplacebo" --prefix="$PREFIX" --libdir=lib --default-library=shared --buildtype=release -Ddemos=false -Dtests=false "${PLACEBO_FEATURES[@]}"
 meson install -C "$BUILD_ROOT/obj/libplacebo-$OS"
 
 # libplacebo links against shaderc at runtime on Linux. Read the exact SONAME
