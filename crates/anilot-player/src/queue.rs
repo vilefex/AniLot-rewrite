@@ -11,15 +11,20 @@ pub struct CommandQueue<C: Send + 'static> {
 
 impl<C: Send + 'static> CommandQueue<C> {
     /// `handler` возвращает `false`, чтобы остановить поток (команда Shutdown).
-    pub fn spawn(name: &str, mut handler: impl FnMut(C) -> bool + Send + 'static) -> std::io::Result<Self> {
+    pub fn spawn(
+        name: &str,
+        mut handler: impl FnMut(C) -> bool + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (tx, rx) = channel::<C>();
-        let handle = std::thread::Builder::new().name(name.into()).spawn(move || {
-            while let Ok(cmd) = rx.recv() {
-                if !handler(cmd) {
-                    break;
+        let handle = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    if !handler(cmd) {
+                        break;
+                    }
                 }
-            }
-        })?;
+            })?;
         Ok(Self { tx, handle })
     }
 }

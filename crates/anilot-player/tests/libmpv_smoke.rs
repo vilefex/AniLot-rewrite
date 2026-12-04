@@ -24,14 +24,24 @@ fn real_libmpv_plays_seeks_and_shuts_down() {
         return;
     }
     let init = InitOptions {
-        extra: vec![("vo".into(), "null".into()), ("ao".into(), "null".into()), ("hwdec".into(), "no".into())],
+        extra: vec![
+            ("vo".into(), "null".into()),
+            ("ao".into(), "null".into()),
+            ("hwdec".into(), "no".into()),
+        ],
         ..Default::default()
     };
-    let c = PlayerController::with_libmpv(PlayerSettings::default(), None, init).expect("libmpv загружается и инициализируется");
+    let c = PlayerController::with_libmpv(PlayerSettings::default(), None, init)
+        .expect("libmpv загружается и инициализируется");
     let rx = c.subscribe();
-    let session = PlayerSession::new("av://lavfi:testsrc=size=320x240:rate=25:duration=20", "smoke");
+    let session = PlayerSession::new(
+        "av://lavfi:testsrc=size=320x240:rate=25:duration=20",
+        "smoke",
+    );
     c.open(session).unwrap();
-    wait_for("Playing", 20, || c.snapshot().state == PlaybackState::Playing);
+    wait_for("Playing", 20, || {
+        c.snapshot().state == PlaybackState::Playing
+    });
     wait_for("position advances", 10, || c.snapshot().position > 0.5);
     assert_eq!(c.snapshot().video.width, 320);
     assert!(!c.snapshot().video_tracks.is_empty());
@@ -39,7 +49,9 @@ fn real_libmpv_plays_seeks_and_shuts_down() {
     c.pause().unwrap();
     wait_for("Paused", 10, || c.snapshot().state == PlaybackState::Paused);
     c.seek_to(10.0, SeekPrecision::Exact).unwrap();
-    wait_for("seek landed", 10, || (c.snapshot().position - 10.0).abs() < 1.0);
+    wait_for("seek landed", 10, || {
+        (c.snapshot().position - 10.0).abs() < 1.0
+    });
     c.frame_step().unwrap();
     c.set_speed(1.5).unwrap();
     wait_for("speed", 10, || (c.snapshot().speed - 1.5).abs() < 0.01);
@@ -47,7 +59,11 @@ fn real_libmpv_plays_seeks_and_shuts_down() {
     wait_for("volume", 10, || (c.snapshot().volume - 40.0).abs() < 1.0);
 
     // Несуществующий файл → состояние Error, плеер остаётся рабочим.
-    c.open(PlayerSession::new("/nonexistent/anilot-missing.mkv", "missing")).unwrap();
+    c.open(PlayerSession::new(
+        "/nonexistent/anilot-missing.mkv",
+        "missing",
+    ))
+    .unwrap();
     wait_for("Error", 15, || c.snapshot().state == PlaybackState::Error);
 
     c.shutdown();

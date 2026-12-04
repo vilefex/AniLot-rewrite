@@ -35,6 +35,17 @@ build_stamp() { # скрипт-платформы параметры…
   { cat "$HERE/versions.env" "$HERE/common.sh" "$HERE/$script"; printf '%s\n' "$(uname -s)-$(uname -m)" "$@"; } | hash_stdin | cut -c1-16
 }
 
+# `version_ge A B` — A ≥ B (сортировка версий).
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+
+# mpv v0.40.0 требует meson ≥ 1.3.0 (libass 0.17.3 — ≥ 0.64, libplacebo v7.349.0 — ≥ 0.63). Старый meson (например, apt в Ubuntu 22.04: 0.61)
+# падает посреди сборки с невнятной ошибкой — проверяем заранее.
+require_meson() { # минимальная-версия
+  local need="${1:-1.3.0}" have
+  have="$(meson --version 2>/dev/null)" || { echo "ОШИБКА: meson не найден" >&2; exit 1; }
+  version_ge "$have" "$need" || { echo "ОШИБКА: meson $have старше требуемого $need (mpv $MPV_TAG). Установите: python3 -m pip install --user 'meson>=$need'" >&2; exit 1; }
+}
+
 # Meson: первая настройка или переконфигурация; ошибки НЕ скрываются (раньше `--wipe 2>/dev/null || …` их маскировал).
 msetup() { # каталог-сборки исходники аргументы…
   local obj="$1" src="$2"; shift 2

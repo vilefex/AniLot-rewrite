@@ -53,6 +53,8 @@ pub(crate) struct Core {
     pub dirty: bool,
     pub last_publish: Instant,
     pub revision: u64,
+    /// Монотонный счётчик поколений воспроизведения (`PlayerSnapshot::session_id`).
+    pub session_seq: u64,
 }
 
 impl Core {
@@ -65,8 +67,14 @@ impl Core {
             sub_delay: settings.sub_delay,
             sub_scale: settings.sub_scale,
             sub_pos: settings.sub_pos,
-            skip: SkipStatus { auto_skip: settings.auto_skip, ..Default::default() },
-            hwdec: HwDecodeInfo { requested: settings.hwdec.mpv_value(Platform::current()), ..Default::default() },
+            skip: SkipStatus {
+                auto_skip: settings.auto_skip,
+                ..Default::default()
+            },
+            hwdec: HwDecodeInfo {
+                requested: settings.hwdec.mpv_value(Platform::current()),
+                ..Default::default()
+            },
             ..Default::default()
         };
         Self {
@@ -84,6 +92,7 @@ impl Core {
             dirty: true,
             last_publish: Instant::now() - PUBLISH_INTERVAL,
             revision: 0,
+            session_seq: 0,
         }
     }
 
@@ -142,18 +151,31 @@ impl Core {
                 active: None,
                 auto_skip: settings.auto_skip,
             },
-            hwdec: HwDecodeInfo { requested: settings.hwdec.mpv_value(Platform::current()), ..Default::default() },
-            pip: PipState { active: keep_pip, supported: self.snap.pip.supported },
+            hwdec: HwDecodeInfo {
+                requested: settings.hwdec.mpv_value(Platform::current()),
+                ..Default::default()
+            },
+            pip: PipState {
+                active: keep_pip,
+                supported: self.snap.pip.supported,
+            },
             shaders: self.snap.shaders.clone(),
             shader_profile: self.snap.shader_profile.clone(),
             ..Default::default()
         };
+        self.session_seq += 1;
+        self.snap.session_id = self.session_seq;
         self.recompute();
         self.dirty = true;
     }
 
     /// Должна ли позиция быть записана сейчас. Возвращает ключ и секунды.
-    pub fn due_save(&mut self, now: Instant, force: bool, save_enabled: bool) -> Option<(PositionKey, f64)> {
+    pub fn due_save(
+        &mut self,
+        now: Instant,
+        force: bool,
+        save_enabled: bool,
+    ) -> Option<(PositionKey, f64)> {
         if !save_enabled {
             return None;
         }
@@ -179,14 +201,26 @@ impl Core {
 pub(crate) fn segments_from(m: &Option<SkipMarkers>) -> Vec<SkipSegment> {
     let Some(m) = m else { return Vec::new() };
     let mut v = Vec::new();
-    for (kind, span) in [(SkipKind::Recap, m.recap), (SkipKind::Opening, m.opening), (SkipKind::Ending, m.ending)] {
+    for (kind, span) in [
+        (SkipKind::Recap, m.recap),
+        (SkipKind::Opening, m.opening),
+        (SkipKind::Ending, m.ending),
+    ] {
         if let Some((a, b)) = span {
             if b > a {
-                v.push(SkipSegment { kind, start: a, end: b });
+                v.push(SkipSegment {
+                    kind,
+                    start: a,
+                    end: b,
+                });
             }
         }
     }
-    v.sort_by(|x, y| x.start.partial_cmp(&y.start).unwrap_or(std::cmp::Ordering::Equal));
+    v.sort_by(|x, y| {
+        x.start
+            .partial_cmp(&y.start)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     v
 }
 
@@ -203,7 +237,11 @@ pub(crate) fn redact(text: &str) -> String {
     let mut out = Vec::new();
     for tok in text.split_whitespace() {
         let lower = tok.to_ascii_lowercase();
-        if lower.contains("http://") || lower.contains("https://") || lower.contains("token") || lower.contains("cookie") {
+        if lower.contains("http://")
+            || lower.contains("https://")
+            || lower.contains("token")
+            || lower.contains("cookie")
+        {
             out.push("<скрыто>");
         } else {
             out.push(tok);
@@ -323,7 +361,10 @@ impl Engine {
 
     /// Серия досмотрена: запись позиции удаляется (как в `after_playback` приложения).
     pub fn clear_position(&self) {
-        let key = lock(&self.core).session.as_ref().and_then(|s| s.position_key);
+        let key = lock(&self.core)
+            .session
+            .as_ref()
+            .and_then(|s| s.position_key);
         if let (Some(key), Some(store)) = (key, &self.store) {
             if lock(&self.settings).save_position {
                 store.save_position(&key, 0.0);
@@ -333,21 +374,31 @@ impl Engine {
 
     pub fn fail(&self, message: String) {
         let settings = self.settings();
-        let (will_retry, close) = {
+        let (session_id, will_retry, close) = {
             let mut c = lock(&self.core);
             c.flags.errored = true;
             c.snap.error = Some(message.clone());
             c.recompute();
             c.dirty = true;
-            let retry = settings.on_error == crate::settings::OnError::Retry && c.retries < settings.retry_count;
+            let retry = settings.on_error == crate::settings::OnError::Retry
+                && c.retries < settings.retry_count;
             if retry {
                 c.retries += 1;
                 let backoff = Duration::from_millis(1000 * (1u64 << (c.retries - 1).min(4)));
                 c.retry_at = Some(Instant::now() + backoff);
             }
-            (retry, settings.on_error == crate::settings::OnError::Close)
+            (
+                c.snap.session_id,
+                retry,
+                settings.on_error == crate::settings::OnError::Close,
+            )
         };
-        self.emit(PlayerEvent::PlaybackError { message, will_retry, close });
+        self.emit(PlayerEvent::PlaybackError {
+            session_id,
+            message,
+            will_retry,
+            close,
+        });
         self.publish(true);
     }
 }

@@ -43,9 +43,19 @@ pub enum RawEvent {
     AudioReconfig,
     Seek,
     PlaybackRestart,
-    EndFile { reason: EndReason, error: Option<String> },
-    Property { name: String, value: PropValue },
-    Log { level: String, prefix: String, text: String },
+    EndFile {
+        reason: EndReason,
+        error: Option<String>,
+    },
+    Property {
+        name: String,
+        value: PropValue,
+    },
+    Log {
+        level: String,
+        prefix: String,
+        text: String,
+    },
 }
 
 /// Потокобезопасный доступ к одному экземпляру mpv.
@@ -62,6 +72,13 @@ pub trait MpvBackend: Send + Sync {
     /// Список строк без экранирования (`http-header-fields`, `sub-files`): через `mpv_node`.
     fn set_property_list(&self, name: &str, values: &[String]) -> Result<()>;
     fn get_property(&self, name: &str) -> Result<Option<String>>;
+    /// Строгое чтение: `Ok(None)` — только если mpv **явно** ответил «свойство недоступно»
+    /// (`MPV_ERROR_PROPERTY_UNAVAILABLE`, например `current-vo`, когда видеовыхода нет). Любая другая ошибка
+    /// (неизвестное свойство, сбой формата, неинициализированный mpv) — `Err`: она не может считаться подтверждением.
+    /// Нужен подтверждению отпускания видеовыхода; по умолчанию совпадает с `get_property`.
+    fn get_property_strict(&self, name: &str) -> Result<Option<String>> {
+        self.get_property(name)
+    }
     fn command(&self, args: &[&str]) -> Result<()>;
     fn observe(&self, id: u64, name: &str, kind: PropKind) -> Result<()>;
     fn request_log_messages(&self, min_level: &str) -> Result<()>;

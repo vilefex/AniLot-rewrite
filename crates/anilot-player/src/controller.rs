@@ -14,7 +14,7 @@ use crate::state::*;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 /// Параметры создания экземпляра mpv.
@@ -36,6 +36,8 @@ struct Inner {
     stop: Arc<AtomicBool>,
     closed: AtomicBool,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// `true`, когда `shutdown` полностью завершён (mpv уничтожен). Параллельные вызовы `shutdown` ждут его, а не возвращаются раньше.
+    done: (Mutex<bool>, Condvar),
 }
 
 #[derive(Clone)]
@@ -45,11 +47,19 @@ pub struct PlayerController {
 
 impl PlayerController {
     /// Создаёт плеер на готовом бэкенде (экземпляр mpv ещё не инициализирован).
-    pub fn new(backend: Arc<dyn MpvBackend>, mut settings: PlayerSettings, store: Option<Arc<dyn PlayerStore>>, init: InitOptions) -> Result<Self> {
+    pub fn new(
+        backend: Arc<dyn MpvBackend>,
+        mut settings: PlayerSettings,
+        store: Option<Arc<dyn PlayerStore>>,
+        init: InitOptions,
+    ) -> Result<Self> {
         settings.sanitize();
         let platform = init.platform.unwrap_or(Platform::current());
-        let mut options: Vec<(String, String)> =
-            settings.init_options(platform).into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let mut options: Vec<(String, String)> = settings
+            .init_options(platform)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
         if init.detached_window {
             options.push(("force-window".into(), "yes".into()));
             options.push(("title".into(), "AniLot".into()));
@@ -70,7 +80,8 @@ impl PlayerController {
         let stop = Arc::new(AtomicBool::new(false));
 
         let e2 = engine.clone();
-        let queue = CommandQueue::spawn("anilot-mpv-commands", move |cmd| commands::run(&e2, cmd)).map_err(|e| PlayerError::Io(e.to_string()))?;
+        let queue = CommandQueue::spawn("anilot-mpv-commands", move |cmd| commands::run(&e2, cmd))
+            .map_err(|e| PlayerError::Io(e.to_string()))?;
         *lock(&engine.queue) = Some(queue.tx.clone());
 
         let (e3, s3) = (engine.clone(), stop.clone());
@@ -79,12 +90,24 @@ impl PlayerController {
             .spawn(move || events::run(e3, s3))
             .map_err(|e| PlayerError::Io(e.to_string()))?;
 
-        Ok(Self { inner: Arc::new(Inner { engine, stop, closed: AtomicBool::new(false), threads: Mutex::new(vec![queue.handle, ev]) }) })
+        Ok(Self {
+            inner: Arc::new(Inner {
+                engine,
+                stop,
+                closed: AtomicBool::new(false),
+                threads: Mutex::new(vec![queue.handle, ev]),
+                done: (Mutex::new(false), Condvar::new()),
+            }),
+        })
     }
 
     /// Загружает libmpv (рядом с приложением) и создаёт плеер.
     #[cfg(any(feature = "dynamic", feature = "static-link"))]
-    pub fn with_libmpv(settings: PlayerSettings, store: Option<Arc<dyn PlayerStore>>, init: InitOptions) -> Result<Self> {
+    pub fn with_libmpv(
+        settings: PlayerSettings,
+        store: Option<Arc<dyn PlayerStore>>,
+        init: InitOptions,
+    ) -> Result<Self> {
         let backend: Arc<dyn MpvBackend> = Arc::new(crate::libmpv::LibMpv::create()?);
         Self::new(backend, settings, store, init)
     }
@@ -118,7 +141,7 @@ impl PlayerController {
         let deadline = std::time::Instant::now() + timeout;
         loop {
             let seen = *lock(&e.vo_signal.0);
-            match e.backend.get_property("current-vo") {
+            match e.backend.get_property_strict("current-vo") {
                 Ok(None) => return Ok(true),
                 Ok(Some(v)) if v.is_empty() || v == "null" => return Ok(true),
                 Ok(Some(_)) => {}
@@ -171,10 +194,18 @@ impl PlayerController {
         self.send(Cmd::Stop)
     }
     pub fn seek_to(&self, secs: f64, precision: SeekPrecision) -> Result<()> {
-        self.send(Cmd::Seek { value: secs, relative: false, precision })
+        self.send(Cmd::Seek {
+            value: secs,
+            relative: false,
+            precision,
+        })
     }
     pub fn seek_by(&self, delta: f64, precision: SeekPrecision) -> Result<()> {
-        self.send(Cmd::Seek { value: delta, relative: true, precision })
+        self.send(Cmd::Seek {
+            value: delta,
+            relative: true,
+            precision,
+        })
     }
     pub fn frame_step(&self) -> Result<()> {
         self.send(Cmd::FrameStep)
@@ -257,12 +288,28 @@ impl PlayerController {
         self.send(Cmd::ApplySettings(Box::new(s)))
     }
     pub fn set_pip_supported(&self, supported: bool) {
-        self.inner.engine.update(|c| c.snap.pip.supported = supported);
+        self.inner
+            .engine
+            .update(|c| c.snap.pip.supported = supported);
         self.inner.engine.publish(true);
     }
     pub fn set_pip_active(&self, active: bool) {
         self.inner.engine.update(|c| c.snap.pip.active = active);
         self.inner.engine.publish(true);
+    }
+
+    /// Текущая серия для повторного запуска на новом экземпляре mpv (аварийное пересоздание плеера после того, как
+    /// видеовыход не удалось безопасно отключить). `start` — последняя известная позиция (если ≥ 5 с).
+    /// `None` — серия не открыта. Возвращает также признак паузы пользователя.
+    pub fn resume_point(&self) -> Option<(PlayerSession, bool)> {
+        let e = &self.inner.engine;
+        let c = lock(&e.core);
+        let mut s = c.session.clone()?;
+        if c.snap.position >= 5.0 {
+            s.start = c.snap.position;
+        }
+        let paused = matches!(c.snap.state, PlaybackState::Paused);
+        Some((s, paused))
     }
 
     /// Останавливает потоки и освобождает mpv. Идемпотентно; вызывается и из `Drop`.
@@ -275,8 +322,15 @@ impl Inner {
     fn shutdown(&self) {
         let i = self;
         if i.closed.swap(true, Ordering::AcqRel) {
+            // Другой поток уже закрывает плеер: возвращаемся только когда mpv действительно уничтожен —
+            // вызывающий (например, освобождение Surface) полагается на это.
+            let mut done = lock(&i.done.0);
+            while !*done {
+                done = i.done.1.wait(done).unwrap_or_else(|e| e.into_inner());
+            }
             return;
         }
+        let _done = DoneGuard(i);
         let e = &i.engine;
         e.save_position_if_due(true);
         // `stop` прерывает загрузку/перемотку, чтобы поток команд не держал нас на сетевом вызове.
@@ -297,6 +351,16 @@ impl Inner {
         });
         e.emit(PlayerEvent::Closed);
         lock(&e.subs).clear();
+    }
+}
+
+/// Помечает `shutdown` завершённым даже при панике внутри него — ожидающие не должны зависать навсегда.
+struct DoneGuard<'a>(&'a Inner);
+
+impl Drop for DoneGuard<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.done.0) = true;
+        self.0.done.1.notify_all();
     }
 }
 impl Drop for Inner {

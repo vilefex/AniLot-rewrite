@@ -149,6 +149,10 @@ pub struct QualityVariant {
 pub struct PlayerSnapshot {
     /// Растёт при каждом изменении — интерфейс может не перерисовываться без смены ревизии.
     pub revision: u64,
+    /// Идентификатор поколения воспроизведения: растёт при каждом `open` / повторе / смене качества.
+    /// `0` — сессии ещё не было. События несут тот же номер, поэтому запоздавшее событие старой серии
+    /// можно отличить от событий новой.
+    pub session_id: u64,
     pub state: PlaybackState,
     pub title: String,
     pub position: f64,
@@ -199,17 +203,40 @@ impl PlayerSnapshot {
 pub enum PlayerEvent {
     Snapshot(PlayerSnapshot),
     /// Ошибка воспроизведения (файл не открылся, поток оборвался).
-    PlaybackError { message: String, will_retry: bool, close: bool },
+    PlaybackError {
+        session_id: u64,
+        message: String,
+        will_retry: bool,
+        close: bool,
+    },
     /// Ошибка отдельной команды (например, дорожки с таким id нет).
-    CommandFailed { command: String, message: String },
+    CommandFailed {
+        command: String,
+        message: String,
+    },
     /// Ошибка компиляции/загрузки шейдера (текст из лога mpv).
-    ShaderError { message: String },
+    ShaderError {
+        message: String,
+    },
     /// Автопропуск сработал.
-    Skipped { kind: SkipKind, to: f64 },
+    Skipped {
+        session_id: u64,
+        kind: SkipKind,
+        to: f64,
+    },
     /// Просмотрено нужное количество серии: пора отметить её просмотренной.
-    WatchedThreshold { episode: Option<EpisodeInfo>, position: f64, duration: f64 },
+    WatchedThreshold {
+        session_id: u64,
+        episode: Option<EpisodeInfo>,
+        position: f64,
+        duration: f64,
+    },
     /// Серия закончилась; `next_episode` — нужно открыть следующую (настройка «автопереход»).
-    EndReached { episode: Option<EpisodeInfo>, next_episode: bool },
+    EndReached {
+        session_id: u64,
+        episode: Option<EpisodeInfo>,
+        next_episode: bool,
+    },
     /// Плеер закрыт, потоки остановлены.
     Closed,
 }

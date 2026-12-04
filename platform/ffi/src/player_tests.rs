@@ -29,16 +29,14 @@ struct TestSurface {
 
 impl Drop for TestSurface {
     fn drop(&mut self) {
-        let vo = self
-            .fake
-            .lock()
-            .unwrap()
-            .last()
-            .and_then(|f| f.prop("current-vo"));
+        let last = self.fake.lock().unwrap().last().cloned();
+        let vo = last.as_ref().and_then(|f| f.prop("current-vo"));
+        let destroyed = last.as_ref().map(|f| f.is_closed()).unwrap_or(false);
         self.log.lock().unwrap().push(format!(
-            "drop {} (current-vo={})",
+            "drop {} (current-vo={}){}",
             self.name,
-            vo.unwrap_or_else(|| "-".into())
+            vo.unwrap_or_else(|| "-".into()),
+            if destroyed { " [mpv destroyed]" } else { "" }
         ));
     }
 }
@@ -202,37 +200,80 @@ fn android_attach_enables_output_and_detach_releases_after_confirmation() {
 }
 
 #[test]
-fn android_detach_without_confirmation_keeps_surface_alive_until_close() {
+fn android_unconfirmed_detach_destroys_mpv_before_releasing_surface_and_restarts_the_session() {
     let rig = Rig::new(SurfaceKind::AndroidSurface);
+    rig.h.set_vo_timeout(Duration::from_millis(150));
+    rig.h.open(request(7)).unwrap();
     rig.h.attach_surface(1, rig.surface("A")).unwrap();
-    rig.fake().hold_vo_release(true); // VO ещё не отпустил поверхность
+    finish(&rig);
+    wait_for("playing", || snapshot(&rig.h)["state"] == "Playing");
+    let old = rig.fake();
+    old.set_prop("time-pos", "321");
+    old.prop_event("time-pos", anilot_player::backend::PropValue::Double(321.0));
+    wait_for("position", || {
+        snapshot(&rig.h)["position"].as_f64() == Some(321.0)
+    });
+
+    old.hold_vo_release(true); // VO ещё не отпустил поверхность
     let started = Instant::now();
     assert!(
-        !rig.h.detach_surface(),
-        "подтверждения нет — detach обязан сообщить об этом"
+        rig.h.detach_surface(),
+        "после возврата поверхность не используется"
     );
     assert!(
-        started.elapsed() >= Duration::from_secs(1),
-        "ждали подтверждения, а не вернулись сразу"
+        started.elapsed() >= Duration::from_millis(150),
+        "сначала ждали подтверждения, а не вернулись сразу"
     );
     assert!(
-        rig.log().is_empty(),
-        "поверхность нельзя освобождать, пока VO мог её использовать"
+        old.is_closed(),
+        "таймаут не считается подтверждением: mpv уничтожен"
     );
+    assert_eq!(
+        rig.log(),
+        vec!["drop A (current-vo=gpu-next) [mpv destroyed]"],
+        "поверхность освобождена ровно один раз и только после уничтожения mpv"
+    );
+    assert!(rig.h.play().is_err(), "старый контроллер снят");
 
-    // mpv завершил переключение → следующая попытка подтверждает и освобождает.
-    rig.fake().complete_vo_release();
-    assert!(rig.h.detach_surface());
-    assert_eq!(rig.log(), vec!["drop A (current-vo=null)"]);
+    // Следующий attach создаёт новый mpv и продолжает серию с той же позиции.
+    rig.h.attach_surface(2, rig.surface("B")).unwrap();
+    assert_eq!(rig.created.load(Ordering::SeqCst), 2);
+    let new = rig.fake();
+    wait_for("loadfile на новом mpv", || {
+        new.commands().iter().any(|c| c[0] == "loadfile")
+    });
+    let load = new
+        .commands()
+        .into_iter()
+        .find(|c| c[0] == "loadfile")
+        .unwrap();
+    assert!(
+        load.iter().any(|a| a == "start=321.000"),
+        "позиция восстановлена: {load:?}"
+    );
+    assert_eq!(new.option("wid").as_deref(), Some("2"));
 }
 
 #[test]
-fn unconfirmed_surface_is_released_only_after_mpv_is_destroyed() {
+fn rejected_vo_command_is_not_a_confirmation() {
+    // Ошибка команды `vo=null` не может быть принята за «отпущено», даже если current-vo ещё не создан.
+    let rig = Rig::new(SurfaceKind::AndroidSurface);
+    rig.h.set_vo_timeout(Duration::from_millis(100));
+    rig.h.attach_surface(1, rig.surface("A")).unwrap();
+    let f = rig.fake();
+    f.fail_property("vo");
+    assert!(rig.h.detach_surface());
+    assert!(
+        f.is_closed(),
+        "mpv отверг vo=null → аварийное уничтожение, а не молчаливое освобождение Surface"
+    );
+    assert_eq!(rig.log(), vec!["drop A (current-vo=gpu) [mpv destroyed]"]);
+}
+
+#[test]
+fn unconfirmed_surface_is_released_only_after_mpv_is_destroyed_on_close() {
     let rig = Rig::new(SurfaceKind::AndroidSurface);
     rig.h.attach_surface(1, rig.surface("A")).unwrap();
-    rig.fake().hold_vo_release(true);
-    assert!(!rig.h.detach_surface());
-    assert!(rig.log().is_empty());
     rig.h.close();
     assert!(rig.fake().is_closed());
     assert_eq!(
@@ -240,6 +281,43 @@ fn unconfirmed_surface_is_released_only_after_mpv_is_destroyed() {
         1,
         "после mpv_terminate_destroy поверхность освобождена ровно один раз"
     );
+    assert!(rig.log()[0].ends_with("[mpv destroyed]"), "{:?}", rig.log());
+}
+
+#[test]
+fn unreadable_current_vo_triggers_emergency_destroy_instead_of_release() {
+    let rig = Rig::new(SurfaceKind::AndroidSurface);
+    rig.h.set_vo_timeout(Duration::from_millis(100));
+    rig.h.attach_surface(1, rig.surface("A")).unwrap();
+    let f = rig.fake();
+    f.fail_strict_read("current-vo");
+    assert!(rig.h.detach_surface());
+    assert!(f.is_closed(), "ошибка чтения current-vo — не подтверждение");
+    assert!(rig.log()[0].ends_with("[mpv destroyed]"), "{:?}", rig.log());
+}
+
+#[test]
+fn detach_clears_wid_so_mpv_keeps_no_dangling_surface_pointer() {
+    let rig = Rig::new(SurfaceKind::AndroidSurface);
+    rig.h.attach_surface(0x1000, rig.surface("A")).unwrap();
+    assert!(rig.h.detach_surface());
+    assert_eq!(rig.fake().option("wid").as_deref(), Some("0"));
+}
+
+#[test]
+fn attach_after_surface_destroyed_is_refused_and_surface_is_not_used() {
+    // surfaceCreated → (surfaceDestroyed до начала attach) → attach: гонка, которую раньше пропускал `detach_seq`.
+    let rig = Rig::new(SurfaceKind::AndroidSurface);
+    let seq = rig.h.surface_seq();
+    assert!(rig.h.detach_surface());
+    let r = rig.h.attach_surface_at(1, rig.surface("dead"), seq);
+    assert!(r.is_err());
+    assert_eq!(
+        rig.created.load(Ordering::SeqCst),
+        0,
+        "mpv для мёртвой поверхности не создаётся"
+    );
+    assert_eq!(rig.log().len(), 1, "токен освобождён ровно один раз");
 }
 
 #[test]
@@ -263,15 +341,20 @@ fn reattach_with_new_surface_releases_old_one_first() {
 }
 
 #[test]
-fn reattach_is_refused_while_old_surface_is_still_in_use() {
+fn reattach_while_old_surface_is_stuck_recreates_mpv_instead_of_using_both() {
     let rig = Rig::new(SurfaceKind::AndroidSurface);
+    rig.h.set_vo_timeout(Duration::from_millis(150));
     rig.h.attach_surface(1, rig.surface("old")).unwrap();
-    rig.fake().hold_vo_release(true);
-    let r = rig.h.attach_surface(2, rig.surface("new"));
-    assert!(r.is_err());
-    // Новая поверхность не использовалась и освобождена; старая жива (VO ещё работает на ней).
-    assert_eq!(rig.log(), vec!["drop new (current-vo=gpu)"]);
-    assert_eq!(rig.fake().option("wid").as_deref(), Some("1"));
+    let old = rig.fake();
+    old.hold_vo_release(true);
+    rig.h.attach_surface(2, rig.surface("new")).unwrap();
+    assert!(
+        old.is_closed(),
+        "старая поверхность не отпущена → старый mpv уничтожен"
+    );
+    assert_eq!(rig.created.load(Ordering::SeqCst), 2);
+    assert_eq!(rig.log(), vec!["drop old (current-vo=gpu) [mpv destroyed]"]);
+    assert_eq!(rig.fake().option("wid").as_deref(), Some("2"));
 }
 
 #[test]
@@ -510,17 +593,28 @@ fn ios_recreated_view_passes_the_new_layer() {
 }
 
 #[test]
-fn ios_detach_not_confirmed_is_reported_so_that_layer_stays_alive() {
+fn ios_unconfirmed_detach_destroys_mpv_so_the_layer_can_be_released() {
     let rig = Rig::new(SurfaceKind::MetalLayer);
+    rig.h.set_vo_timeout(Duration::from_millis(150));
     rig.h.open(request(1)).unwrap();
     rig.h.attach_surface(0x100, rig.surface("layer")).unwrap();
     finish(&rig);
     wait_for("playing", || snapshot(&rig.h)["state"] == "Playing");
     rig.fake().hold_vo_release(true);
     assert!(
-        !rig.h.detach_surface(),
-        "false → Swift обязан удерживать CAMetalLayer"
+        rig.h.detach_surface(),
+        "true → mpv больше не использует слой (уничтожен), Swift может освободить CAMetalLayer"
     );
+    assert!(rig.fake().is_closed());
+
+    // Возврат из фона: новый mpv получает слой при инициализации и продолжает серию.
+    rig.h.attach_surface(0x200, rig.surface("layer2")).unwrap();
+    assert_eq!(rig.created.load(Ordering::SeqCst), 2);
+    assert_eq!(rig.fake().option("wid").as_deref(), Some("512"));
+    let new = rig.fake();
+    wait_for("loadfile", || {
+        new.commands().iter().any(|c| c[0] == "loadfile")
+    });
 }
 
 #[test]

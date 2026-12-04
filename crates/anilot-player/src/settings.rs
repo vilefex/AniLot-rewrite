@@ -76,7 +76,9 @@ impl HwDecodeMode {
 }
 
 fn is_safe_token(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ',' || c == '_')
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ',' || c == '_')
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -189,7 +191,10 @@ impl PlayerSettings {
         self.auto_skip = app.auto_skip && app.aniskip;
         self.save_position = app.save_position;
         self.auto_next = app.auto_next;
-        if self.quality == "auto" && app.preferred_quality != "auto" && !app.preferred_quality.is_empty() {
+        if self.quality == "auto"
+            && app.preferred_quality != "auto"
+            && !app.preferred_quality.is_empty()
+        {
             self.quality = app.preferred_quality.clone();
         }
     }
@@ -290,7 +295,11 @@ impl PlayerSettings {
                 o.push(("ao", "audiounit".into()));
             }
         }
-        o.extend(self.runtime_options(platform).into_iter().map(|(k, v)| (k, v)));
+        o.extend(
+            self.runtime_options(platform)
+                .into_iter()
+                .map(|(k, v)| (k, v)),
+        );
         o
     }
 
@@ -305,7 +314,14 @@ impl PlayerSettings {
             ("sub-visibility", yes_no(self.subtitles_enabled)),
             ("alang", self.audio_langs.clone()),
             ("slang", self.subtitle_langs.clone()),
-            ("sub-ass-override", if self.override_ass_style { "scale".into() } else { "no".into() }),
+            (
+                "sub-ass-override",
+                if self.override_ass_style {
+                    "scale".into()
+                } else {
+                    "no".into()
+                },
+            ),
         ];
         // `sub-ass-override=no` оставляет ASS/SSA полностью libass; масштаб, положение и цвет
         // действуют на SRT/WebVTT и (при `override_ass_style`) на ASS.
@@ -325,7 +341,8 @@ fn is_hex_color(s: &str) -> bool {
 }
 
 fn is_lang_list(s: &str) -> bool {
-    s.chars().all(|c| c.is_ascii_alphanumeric() || c == ',' || c == '-')
+    s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == ',' || c == '-')
 }
 
 #[cfg(test)]
@@ -336,18 +353,30 @@ mod tests {
     fn hwdec_per_platform() {
         let auto = HwDecodeMode::Auto;
         assert!(auto.mpv_value(Platform::Windows).starts_with("d3d11va"));
-        assert!(auto.mpv_value(Platform::Linux).contains("vaapi") && auto.mpv_value(Platform::Linux).contains("nvdec"));
+        assert!(
+            auto.mpv_value(Platform::Linux).contains("vaapi")
+                && auto.mpv_value(Platform::Linux).contains("nvdec")
+        );
         assert_eq!(auto.mpv_value(Platform::MacOs), "videotoolbox");
         assert_eq!(auto.mpv_value(Platform::Ios), "videotoolbox");
         assert!(auto.mpv_value(Platform::Android).starts_with("mediacodec"));
         assert_eq!(HwDecodeMode::Off.mpv_value(Platform::Linux), "no");
         // Небезопасное значение не попадает в опции mpv.
-        assert!(!HwDecodeMode::Prefer("x;rm -rf".into()).mpv_value(Platform::Linux).contains(';'));
+        assert!(!HwDecodeMode::Prefer("x;rm -rf".into())
+            .mpv_value(Platform::Linux)
+            .contains(';'));
     }
 
     #[test]
     fn sanitize_clamps_broken_values() {
-        let mut s = PlayerSettings { speed: f64::NAN, volume: 900.0, sub_scale: -1.0, sub_color: "red".into(), audio_langs: "a b;c".into(), ..Default::default() };
+        let mut s = PlayerSettings {
+            speed: f64::NAN,
+            volume: 900.0,
+            sub_scale: -1.0,
+            sub_color: "red".into(),
+            audio_langs: "a b;c".into(),
+            ..Default::default()
+        };
         s.sanitize();
         assert_eq!((s.speed, s.volume, s.sub_scale), (1.0, 130.0, 0.3));
         assert_eq!(s.sub_color, "#FFFFFF");
@@ -365,15 +394,25 @@ mod tests {
     fn ass_is_not_overridden_by_default() {
         let o = PlayerSettings::default().runtime_options(Platform::Linux);
         assert!(o.contains(&("sub-ass-override", "no".to_string())));
-        let o = PlayerSettings { override_ass_style: true, ..Default::default() }.runtime_options(Platform::Linux);
+        let o = PlayerSettings {
+            override_ass_style: true,
+            ..Default::default()
+        }
+        .runtime_options(Platform::Linux);
         assert!(o.contains(&("sub-ass-override", "scale".to_string())));
     }
 
     #[test]
     fn mobile_uses_gles_and_ios_uses_moltenvk() {
-        let a: std::collections::HashMap<_, _> = PlayerSettings::default().init_options(Platform::Android).into_iter().collect();
+        let a: std::collections::HashMap<_, _> = PlayerSettings::default()
+            .init_options(Platform::Android)
+            .into_iter()
+            .collect();
         assert_eq!(a["gpu-context"], "android");
-        let i: std::collections::HashMap<_, _> = PlayerSettings::default().init_options(Platform::Ios).into_iter().collect();
+        let i: std::collections::HashMap<_, _> = PlayerSettings::default()
+            .init_options(Platform::Ios)
+            .into_iter()
+            .collect();
         assert_eq!(i["gpu-context"], "moltenvk");
         assert_eq!(i["hwdec"], "videotoolbox");
     }

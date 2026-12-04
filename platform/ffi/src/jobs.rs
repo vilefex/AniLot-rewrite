@@ -103,7 +103,13 @@ pub struct Downloads {
 
 impl Downloads {
     pub fn new(http: Http, storage: Storage, data_dir: PathBuf) -> Arc<Self> {
-        Arc::new(Self { http, storage, data_dir, jobs: Mutex::new(Vec::new()), next_id: AtomicU64::new(1) })
+        Arc::new(Self {
+            http,
+            storage,
+            data_dir,
+            jobs: Mutex::new(Vec::new()),
+            next_id: AtomicU64::new(1),
+        })
     }
 
     /// Ставит серию в очередь. Возвращает id задачи (0 — серия уже скачана или уже в очереди).
@@ -113,11 +119,15 @@ impl Downloads {
         }
         let id = {
             let mut jobs = lock(&self.jobs);
-            if jobs.iter().any(|j| j.matches(req.release_id, req.source_id, req.position) && !j.phase().finished()) {
+            if jobs.iter().any(|j| {
+                j.matches(req.release_id, req.source_id, req.position) && !j.phase().finished()
+            }) {
                 return 0;
             }
             // Старую неудавшуюся/отменённую попытку заменяем новой.
-            jobs.retain(|j| !(j.matches(req.release_id, req.source_id, req.position) && j.phase().finished()));
+            jobs.retain(|j| {
+                !(j.matches(req.release_id, req.source_id, req.position) && j.phase().finished())
+            });
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             jobs.push(Arc::new(Job {
                 id,
@@ -138,10 +148,15 @@ impl Downloads {
     fn pump(self: &Arc<Self>) {
         let to_start: Vec<Arc<Job>> = {
             let jobs = lock(&self.jobs);
-            let running = jobs.iter().filter(|j| j.started.load(Ordering::Relaxed) && !j.phase().finished()).count();
+            let running = jobs
+                .iter()
+                .filter(|j| j.started.load(Ordering::Relaxed) && !j.phase().finished())
+                .count();
             let free = MAX_PARALLEL.saturating_sub(running);
             jobs.iter()
-                .filter(|j| !j.started.load(Ordering::Relaxed) && matches!(j.phase(), Phase::Queued))
+                .filter(|j| {
+                    !j.started.load(Ordering::Relaxed) && matches!(j.phase(), Phase::Queued)
+                })
                 .take(free)
                 .cloned()
                 .inspect(|j| j.started.store(true, Ordering::Relaxed))
@@ -150,11 +165,13 @@ impl Downloads {
         for job in to_start {
             let me = self.clone();
             let worker = job.clone();
-            let spawned = std::thread::Builder::new().name(format!("anilot-dl-{}", job.id)).spawn(move || {
-                let phase = me.work(&worker);
-                worker.set(phase);
-                me.pump();
-            });
+            let spawned = std::thread::Builder::new()
+                .name(format!("anilot-dl-{}", job.id))
+                .spawn(move || {
+                    let phase = me.work(&worker);
+                    worker.set(phase);
+                    me.pump();
+                });
             if spawned.is_err() {
                 job.set(Phase::Failed("не удалось запустить поток загрузки".into()));
             }
@@ -167,11 +184,18 @@ impl Downloads {
         }
         job.set(Phase::Preparing);
         let req = &job.req;
-        let target = match job.client.episode_target(req.release_id, req.source_id, req.position) {
+        let target = match job
+            .client
+            .episode_target(req.release_id, req.source_id, req.position)
+        {
             Ok(t) => t,
             Err(e) => return Phase::Failed(e.to_string()),
         };
-        let url = if target.url.is_empty() { req.episode_url.clone() } else { target.url };
+        let url = if target.url.is_empty() {
+            req.episode_url.clone()
+        } else {
+            target.url
+        };
         let media = match sources::resolve(&self.http, &url) {
             Ok(m) => m,
             Err(e) => return Phase::Failed(e.to_string()),
@@ -199,7 +223,15 @@ impl Downloads {
             quality: &req.quality,
         };
         let progress = |f: f64| job.progress.store(f.to_bits(), Ordering::Relaxed);
-        match download::download(&self.http, &self.storage, &media, &variant, &r, &progress, &job.cancel) {
+        match download::download(
+            &self.http,
+            &self.storage,
+            &media,
+            &variant,
+            &r,
+            &progress,
+            &job.cancel,
+        ) {
             Ok(_) => Phase::Done,
             Err(Error::Cancelled) => Phase::Cancelled,
             Err(e) => Phase::Failed(e.to_string()),
@@ -212,7 +244,11 @@ impl Downloads {
             jobs.iter()
                 .map(|j| {
                     let phase = j.phase();
-                    let error = if let Phase::Failed(e) = &phase { e.clone() } else { String::new() };
+                    let error = if let Phase::Failed(e) = &phase {
+                        e.clone()
+                    } else {
+                        String::new()
+                    };
                     json!({
                         "id": j.id,
                         "release_id": j.req.release_id,
@@ -242,7 +278,10 @@ impl Downloads {
 
     /// Повторяет неудавшуюся или отменённую загрузку.
     pub fn retry(self: &Arc<Self>, id: u64) -> u64 {
-        let found = lock(&self.jobs).iter().find(|j| j.id == id).map(|j| (j.req.clone(), j.client.clone()));
+        let found = lock(&self.jobs)
+            .iter()
+            .find(|j| j.id == id)
+            .map(|j| (j.req.clone(), j.client.clone()));
         match found {
             Some((req, client)) => self.enqueue(req, client),
             None => 0,
@@ -302,7 +341,10 @@ pub struct SyncJob {
 
 impl SyncJob {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(SyncState::default()), cancel: AtomicBool::new(false) })
+        Arc::new(Self {
+            state: Mutex::new(SyncState::default()),
+            cancel: AtomicBool::new(false),
+        })
     }
 
     pub fn status(&self) -> Value {
@@ -336,29 +378,35 @@ impl SyncJob {
             }
             *s = SyncState {
                 running: true,
-                kind: if nickname.is_some() { "import".into() } else { "export".into() },
+                kind: if nickname.is_some() {
+                    "import".into()
+                } else {
+                    "export".into()
+                },
                 step: "Подготовка".into(),
                 ..SyncState::default()
             };
         }
         self.cancel.store(false, Ordering::Relaxed);
         let me = self.clone();
-        let spawned = std::thread::Builder::new().name("anilot-shiki".into()).spawn(move || {
-            let progress = |step: &str, f: f64| {
+        let spawned = std::thread::Builder::new()
+            .name("anilot-shiki".into())
+            .spawn(move || {
+                let progress = |step: &str, f: f64| {
+                    let mut s = lock(&me.state);
+                    s.step = step.to_string();
+                    s.progress = f.clamp(0.0, 1.0);
+                };
+                let report: SyncReport = match &nickname {
+                    Some(n) => shiki.import_lists(&client, n, sync_progress, &progress, &me.cancel),
+                    None => shiki.export_lists(&client, sync_progress, &progress, &me.cancel),
+                };
                 let mut s = lock(&me.state);
-                s.step = step.to_string();
-                s.progress = f.clamp(0.0, 1.0);
-            };
-            let report: SyncReport = match &nickname {
-                Some(n) => shiki.import_lists(&client, n, sync_progress, &progress, &me.cancel),
-                None => shiki.export_lists(&client, sync_progress, &progress, &me.cancel),
-            };
-            let mut s = lock(&me.state);
-            s.running = false;
-            s.progress = 1.0;
-            s.failed = report.fatal_error.is_some();
-            s.report = Some(report.summary());
-        });
+                s.running = false;
+                s.progress = 1.0;
+                s.failed = report.fatal_error.is_some();
+                s.report = Some(report.summary());
+            });
         match spawned {
             Ok(_) => Ok(()),
             Err(e) => {

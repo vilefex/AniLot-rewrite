@@ -24,6 +24,8 @@ struct State {
     vo_stuck: bool,
     fail_props: Vec<String>,
     pending_vo: Option<Option<String>>,
+    /// `get_property_strict(name)` возвращает ошибку (не «недоступно»): сбой чтения не должен считаться подтверждением.
+    strict_read_errors: Vec<String>,
 }
 
 #[derive(Default)]
@@ -43,7 +45,10 @@ impl FakeMpv {
     }
 
     pub fn prop_event(&self, name: &str, value: PropValue) {
-        self.push(RawEvent::Property { name: name.into(), value });
+        self.push(RawEvent::Property {
+            name: name.into(),
+            value,
+        });
     }
 
     pub fn commands(&self) -> Vec<Vec<String>> {
@@ -87,10 +92,12 @@ impl FakeMpv {
     pub fn set_tracks(&self, tracks: &[(&str, i64, &str, &str, bool)]) {
         {
             let mut st = self.st.lock().unwrap();
-            st.props.insert("track-list/count".into(), tracks.len().to_string());
+            st.props
+                .insert("track-list/count".into(), tracks.len().to_string());
             for (i, (kind, id, lang, title, sel)) in tracks.iter().enumerate() {
                 let set = |st: &mut State, f: &str, v: &str| {
-                    st.props.insert(format!("track-list/{i}/{f}"), v.to_string());
+                    st.props
+                        .insert(format!("track-list/{i}/{f}"), v.to_string());
                 };
                 set(&mut st, "type", kind);
                 set(&mut st, "id", &id.to_string());
@@ -127,6 +134,11 @@ impl FakeMpv {
         }
     }
 
+    /// Чтение свойства в строгом режиме завершается ошибкой (а не «свойство недоступно»).
+    pub fn fail_strict_read(&self, name: &str) {
+        self.st.lock().unwrap().strict_read_errors.push(name.into());
+    }
+
     pub fn set_prop(&self, name: &str, value: &str) {
         self.st
             .lock()
@@ -155,7 +167,11 @@ impl FakeMpv {
 
 impl MpvBackend for FakeMpv {
     fn set_option(&self, name: &str, value: &str) -> Result<()> {
-        self.st.lock().unwrap().options.insert(name.into(), value.into());
+        self.st
+            .lock()
+            .unwrap()
+            .options
+            .insert(name.into(), value.into());
         Ok(())
     }
     fn set_option_i64(&self, name: &str, value: i64) -> Result<()> {
@@ -197,29 +213,54 @@ impl MpvBackend for FakeMpv {
         let ev = match name {
             "pause" => Some(PropValue::Flag(value == "yes")),
             "mute" => Some(PropValue::Flag(value == "yes")),
-            "speed" | "volume" | "audio-delay" | "sub-delay" => value.parse::<f64>().ok().map(PropValue::Double),
-            "aid" | "sid" | "vid" => Some(value.parse::<i64>().map(PropValue::Int).unwrap_or(PropValue::None)),
+            "speed" | "volume" | "audio-delay" | "sub-delay" => {
+                value.parse::<f64>().ok().map(PropValue::Double)
+            }
+            "aid" | "sid" | "vid" => Some(
+                value
+                    .parse::<i64>()
+                    .map(PropValue::Int)
+                    .unwrap_or(PropValue::None),
+            ),
             _ => None,
         };
         if let Some(v) = ev {
-            st.events.push_back(RawEvent::Property { name: name.into(), value: v });
+            st.events.push_back(RawEvent::Property {
+                name: name.into(),
+                value: v,
+            });
             self.cv.notify_all();
         }
         Ok(())
     }
     fn set_property_list(&self, name: &str, values: &[String]) -> Result<()> {
-        self.st.lock().unwrap().lists.insert(name.into(), values.to_vec());
+        self.st
+            .lock()
+            .unwrap()
+            .lists
+            .insert(name.into(), values.to_vec());
         Ok(())
     }
     fn get_property(&self, name: &str) -> Result<Option<String>> {
         Ok(self.st.lock().unwrap().props.get(name).cloned())
+    }
+    fn get_property_strict(&self, name: &str) -> Result<Option<String>> {
+        let st = self.st.lock().unwrap();
+        if st.closed {
+            return Err(PlayerError::Closed);
+        }
+        if st.strict_read_errors.iter().any(|p| p == name) {
+            return Err(PlayerError::Mpv(format!("property {name}: error")));
+        }
+        Ok(st.props.get(name).cloned())
     }
     fn command(&self, args: &[&str]) -> Result<()> {
         let mut st = self.st.lock().unwrap();
         if st.closed {
             return Err(PlayerError::Closed);
         }
-        st.commands.push(args.iter().map(|s| s.to_string()).collect());
+        st.commands
+            .push(args.iter().map(|s| s.to_string()).collect());
         let name = args.first().copied().unwrap_or("");
         if st.fail_commands.iter().any(|c| c == name) {
             return Err(PlayerError::Mpv(format!("command {name} failed")));
@@ -228,20 +269,44 @@ impl MpvBackend for FakeMpv {
             "loadfile" => {
                 if let Some(msg) = st.loadfile_error.clone() {
                     st.events.push_back(RawEvent::StartFile);
-                    st.events.push_back(RawEvent::EndFile { reason: EndReason::Error, error: Some(msg) });
+                    st.events.push_back(RawEvent::EndFile {
+                        reason: EndReason::Error,
+                        error: Some(msg),
+                    });
                     self.cv.notify_all();
                 }
             }
-            "frame-back-step" if st.no_back_step => return Err(PlayerError::Mpv("unsupported".into())),
+            "frame-back-step" if st.no_back_step => {
+                return Err(PlayerError::Mpv("unsupported".into()))
+            }
             "seek" => {
-                if let (Some(t), Some(mode)) = (args.get(1).and_then(|v| v.parse::<f64>().ok()), args.get(2)) {
-                    let cur: f64 = st.props.get("time-pos").and_then(|v| v.parse().ok()).unwrap_or(0.0);
-                    let target = if mode.starts_with("relative") { cur + t } else { t };
+                if let (Some(t), Some(mode)) =
+                    (args.get(1).and_then(|v| v.parse::<f64>().ok()), args.get(2))
+                {
+                    let cur: f64 = st
+                        .props
+                        .get("time-pos")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0.0);
+                    let target = if mode.starts_with("relative") {
+                        cur + t
+                    } else {
+                        t
+                    };
                     st.props.insert("time-pos".into(), target.to_string());
-                    st.events.push_back(RawEvent::Property { name: "seeking".into(), value: PropValue::Flag(true) });
-                    st.events.push_back(RawEvent::Property { name: "time-pos".into(), value: PropValue::Double(target) });
+                    st.events.push_back(RawEvent::Property {
+                        name: "seeking".into(),
+                        value: PropValue::Flag(true),
+                    });
+                    st.events.push_back(RawEvent::Property {
+                        name: "time-pos".into(),
+                        value: PropValue::Double(target),
+                    });
                     st.events.push_back(RawEvent::PlaybackRestart);
-                    st.events.push_back(RawEvent::Property { name: "seeking".into(), value: PropValue::Flag(false) });
+                    st.events.push_back(RawEvent::Property {
+                        name: "seeking".into(),
+                        value: PropValue::Flag(false),
+                    });
                     self.cv.notify_all();
                 }
             }
@@ -267,7 +332,10 @@ impl MpvBackend for FakeMpv {
         if timeout_secs <= 0.0 {
             return RawEvent::None;
         }
-        let (mut st, _) = self.cv.wait_timeout(st, Duration::from_secs_f64(timeout_secs)).unwrap();
+        let (mut st, _) = self
+            .cv
+            .wait_timeout(st, Duration::from_secs_f64(timeout_secs))
+            .unwrap();
         if st.closed {
             return RawEvent::Shutdown;
         }

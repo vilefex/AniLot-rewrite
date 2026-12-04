@@ -11,11 +11,15 @@ use crate::player::lookup;
 ///
 /// Rust **не** удерживает слой: владелец (`PlayerModel` в Swift) обязан держать `CAMetalLayer` строго живым, пока
 /// libmpv может им пользоваться, т. е. до возврата `true` из `anilot_player_detach_surface` или до завершения `close()`.
+/// Попытка attach, начатая после `anilot_player_detach_surface`, не отменяется: на iOS операции идут по одной последовательной очереди.
 ///
 /// # Safety
 /// `layer` должен быть валидным указателем на `CAMetalLayer`, живущий до подтверждённого detach/close.
 #[no_mangle]
-pub unsafe extern "C" fn anilot_player_attach_surface(id: u64, layer: *mut std::ffi::c_void) -> bool {
+pub unsafe extern "C" fn anilot_player_attach_surface(
+    id: u64,
+    layer: *mut std::ffi::c_void,
+) -> bool {
     if layer.is_null() {
         return false;
     }
@@ -27,8 +31,8 @@ pub unsafe extern "C" fn anilot_player_attach_surface(id: u64, layer: *mut std::
     .unwrap_or(false)
 }
 
-/// Отключает видеовыход. `true` — mpv подтвердил, что слой больше не используется (можно освобождать);
-/// `false` — не подтверждено или плеер уже закрыт: слой нужно оставить живым до `close()`.
+/// Отключает видеовыход. `true` — слой больше не используется (mpv подтвердил отпускание VO, либо был уничтожен аварийно,
+/// либо плеера уже нет): слой можно освобождать. Блокирует до подтверждения (до ~1.5 с, затем уничтожение mpv) — не с главного потока.
 #[no_mangle]
 pub extern "C" fn anilot_player_detach_surface(id: u64) -> bool {
     std::panic::catch_unwind(|| match lookup(id) {
@@ -54,22 +58,58 @@ mod android {
         JNI_VERSION_1_6
     }
 
+    /// `surfaceCreated` (главный поток): запоминает «поколение» поверхности. Только атомарное чтение — без блокировок и без mpv.
+    /// Значение нужно передать в `nativeAttachSurface`: если до начала attach придёт `surfaceDestroyed`, attach откажется
+    /// использовать уже уничтоженную `Surface`.
+    #[no_mangle]
+    pub extern "system" fn Java_dev_anilot_app_PlayerNative_nativeSurfaceSeq(
+        _env: JNIEnv,
+        _class: JClass,
+        id: jlong,
+    ) -> jlong {
+        std::panic::catch_unwind(|| {
+            lookup(id as u64)
+                .map(|h| h.surface_seq() as jlong)
+                .unwrap_or(-1)
+        })
+        .unwrap_or(-1)
+    }
+
     /// Вызывается из фонового потока (создание mpv блокирует). `GlobalRef` создаётся здесь и сразу переходит во владение
     /// `PlayerHandle`: при ошибке он освобождается там же — в глобальной таблице ничего не остаётся.
+    /// `seq` — значение `nativeSurfaceSeq`, прочитанное в `surfaceCreated`.
     #[no_mangle]
-    pub extern "system" fn Java_dev_anilot_app_PlayerNative_nativeAttachSurface(env: JNIEnv, _class: JClass, id: jlong, surface: JObject) -> jboolean {
+    pub extern "system" fn Java_dev_anilot_app_PlayerNative_nativeAttachSurface(
+        env: JNIEnv,
+        _class: JClass,
+        id: jlong,
+        surface: JObject,
+        seq: jlong,
+    ) -> jboolean {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let handle = lookup(id as u64)?;
             let global = env.new_global_ref(&surface).ok()?;
             let wid = global.as_obj().as_raw() as i64;
-            handle.attach_surface(wid, Box::new(global)).ok()
+            handle
+                .attach_surface_at(wid, Box::new(global), seq as u64)
+                .ok()
         }));
-        if matches!(result, Ok(Some(()))) { JNI_TRUE } else { JNI_FALSE }
+        if matches!(result, Ok(Some(()))) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
     }
 
     /// Размер только запоминается/передаётся движку под блокировкой жизненного цикла — вызывать из того же фонового потока, что и attach.
     #[no_mangle]
-    pub extern "system" fn Java_dev_anilot_app_PlayerNative_nativeSurfaceChanged(_env: JNIEnv, _class: JClass, id: jlong, width: jint, height: jint) {
+    pub extern "system" fn Java_dev_anilot_app_PlayerNative_nativeSurfaceChanged(
+        _env: JNIEnv,
+        _class: JClass,
+        id: jlong,
+        width: jint,
+        height: jint,
+    ) {
         let _ = std::panic::catch_unwind(|| {
             if let Some(h) = lookup(id as u64) {
                 h.surface_resized(width, height);
@@ -77,8 +117,9 @@ mod android {
         });
     }
 
-    /// `surfaceDestroyed`: возвращается только после подтверждения, что VO отпустил поверхность (или по таймауту — тогда
-    /// `GlobalRef` остаётся у `PlayerHandle` до `close()`, и `false` сообщает об этом).
+    /// `surfaceDestroyed`: возвращается, только когда `Surface` больше не используется — после подтверждения, что VO отпустил
+    /// поверхность, либо (если подтверждения нет за таймаут) после уничтожения mpv. `true` в обоих случаях; серия перезапустится
+    /// при следующем attach.
     #[no_mangle]
     pub extern "system" fn Java_dev_anilot_app_PlayerNative_nativeDetachSurface(
         _env: JNIEnv,

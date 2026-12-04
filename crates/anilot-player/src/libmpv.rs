@@ -21,6 +21,9 @@ const FORMAT_DOUBLE: c_int = 5;
 const FORMAT_NODE: c_int = 6;
 const FORMAT_NODE_ARRAY: c_int = 7;
 
+/// `MPV_ERROR_PROPERTY_UNAVAILABLE` из `mpv/client.h`: свойство существует, но сейчас значения нет (например, нет видеовыхода).
+const ERROR_PROPERTY_UNAVAILABLE: c_int = -10;
+
 const EV_SHUTDOWN: c_int = 1;
 const EV_LOG_MESSAGE: c_int = 2;
 const EV_START_FILE: c_int = 6;
@@ -95,6 +98,7 @@ struct Api {
     set_property_string: unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int,
     set_property: unsafe extern "C" fn(Handle, *const c_char, c_int, *mut c_void) -> c_int,
     get_property_string: unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char,
+    get_property: unsafe extern "C" fn(Handle, *const c_char, c_int, *mut c_void) -> c_int,
     free: unsafe extern "C" fn(*mut c_void),
     command: unsafe extern "C" fn(Handle, *const *const c_char) -> c_int,
     observe_property: unsafe extern "C" fn(Handle, u64, *const c_char, c_int) -> c_int,
@@ -126,6 +130,7 @@ mod linked {
         pub fn mpv_set_property_string(h: Handle, n: *const c_char, v: *const c_char) -> c_int;
         pub fn mpv_set_property(h: Handle, n: *const c_char, f: c_int, d: *mut c_void) -> c_int;
         pub fn mpv_get_property_string(h: Handle, n: *const c_char) -> *mut c_char;
+        pub fn mpv_get_property(h: Handle, n: *const c_char, f: c_int, d: *mut c_void) -> c_int;
         pub fn mpv_free(d: *mut c_void);
         pub fn mpv_command(h: Handle, a: *const *const c_char) -> c_int;
         pub fn mpv_observe_property(h: Handle, id: u64, n: *const c_char, f: c_int) -> c_int;
@@ -175,6 +180,7 @@ impl Api {
             set_property_string: mpv_set_property_string,
             set_property: mpv_set_property,
             get_property_string: mpv_get_property_string,
+            get_property: mpv_get_property,
             free: mpv_free,
             command: mpv_command,
             observe_property: mpv_observe_property,
@@ -195,7 +201,8 @@ impl Api {
                     .map_err(|e| PlayerError::IncompatibleLibrary(format!("нет символа {}: {e}", String::from_utf8_lossy(&$name[..$name.len() - 1]))))?
             };
         }
-        let version: unsafe extern "C" fn() -> std::ffi::c_ulong = sym!(b"mpv_client_api_version\0");
+        let version: unsafe extern "C" fn() -> std::ffi::c_ulong =
+            sym!(b"mpv_client_api_version\0");
         check_version(unsafe { version() } as u64)?;
         Ok(Api {
             create: sym!(b"mpv_create\0"),
@@ -206,6 +213,7 @@ impl Api {
             set_property_string: sym!(b"mpv_set_property_string\0"),
             set_property: sym!(b"mpv_set_property\0"),
             get_property_string: sym!(b"mpv_get_property_string\0"),
+            get_property: sym!(b"mpv_get_property\0"),
             free: sym!(b"mpv_free\0"),
             command: sym!(b"mpv_command\0"),
             observe_property: sym!(b"mpv_observe_property\0"),
@@ -219,7 +227,9 @@ impl Api {
 
     #[cfg(not(any(feature = "dynamic", feature = "static-link")))]
     fn load() -> Result<Api> {
-        Err(PlayerError::LibraryNotFound("включите feature `dynamic` или `static-link`".into()))
+        Err(PlayerError::LibraryNotFound(
+            "включите feature `dynamic` или `static-link`".into(),
+        ))
     }
 }
 
@@ -227,7 +237,11 @@ fn check_version(v: u64) -> Result<()> {
     // Старшие 16 бит — major; клиентский API 2.x стабилен для всех mpv 0.3x/0.4x.
     let major = v >> 16;
     if major != 2 {
-        return Err(PlayerError::IncompatibleLibrary(format!("клиентский API {}.{}, нужен 2.x", major, v & 0xffff)));
+        return Err(PlayerError::IncompatibleLibrary(format!(
+            "клиентский API {}.{}, нужен 2.x",
+            major,
+            v & 0xffff
+        )));
     }
     Ok(())
 }
@@ -328,7 +342,10 @@ impl LibMpv {
         if handle.is_null() {
             return Err(PlayerError::Mpv("mpv_create вернула NULL".into()));
         }
-        Ok(LibMpv { api, inner: RwLock::new(Some(Inner { handle })) })
+        Ok(LibMpv {
+            api,
+            inner: RwLock::new(Some(Inner { handle })),
+        })
     }
 
     fn err_text(&self, code: c_int) -> String {
@@ -355,13 +372,24 @@ impl LibMpv {
 impl MpvBackend for LibMpv {
     fn set_option(&self, name: &str, value: &str) -> Result<()> {
         let (n, v) = (cstr(name)?, cstr(value)?);
-        self.with(|h| self.check(unsafe { (self.api.set_option_string)(h, n.as_ptr(), v.as_ptr()) }))
+        self.with(|h| {
+            self.check(unsafe { (self.api.set_option_string)(h, n.as_ptr(), v.as_ptr()) })
+        })
     }
 
     fn set_option_i64(&self, name: &str, value: i64) -> Result<()> {
         let n = cstr(name)?;
         let mut v = value;
-        self.with(|h| self.check(unsafe { (self.api.set_option)(h, n.as_ptr(), FORMAT_INT64, &mut v as *mut i64 as *mut c_void) }))
+        self.with(|h| {
+            self.check(unsafe {
+                (self.api.set_option)(
+                    h,
+                    n.as_ptr(),
+                    FORMAT_INT64,
+                    &mut v as *mut i64 as *mut c_void,
+                )
+            })
+        })
     }
 
     fn initialize(&self) -> Result<()> {
@@ -370,7 +398,9 @@ impl MpvBackend for LibMpv {
 
     fn set_property(&self, name: &str, value: &str) -> Result<()> {
         let (n, v) = (cstr(name)?, cstr(value)?);
-        self.with(|h| self.check(unsafe { (self.api.set_property_string)(h, n.as_ptr(), v.as_ptr()) }))
+        self.with(|h| {
+            self.check(unsafe { (self.api.set_property_string)(h, n.as_ptr(), v.as_ptr()) })
+        })
     }
 
     fn set_property_list(&self, name: &str, values: &[String]) -> Result<()> {
@@ -378,17 +408,62 @@ impl MpvBackend for LibMpv {
         let strings: Vec<CString> = values.iter().map(|s| cstr(s)).collect::<Result<_>>()?;
         let mut nodes: Vec<Node> = strings
             .iter()
-            .map(|s| Node { u: NodeValue { string: s.as_ptr() as *mut c_char }, format: FORMAT_STRING })
+            .map(|s| Node {
+                u: NodeValue {
+                    string: s.as_ptr() as *mut c_char,
+                },
+                format: FORMAT_STRING,
+            })
             .collect();
-        let mut list = NodeList { num: nodes.len() as c_int, values: nodes.as_mut_ptr(), keys: std::ptr::null_mut() };
-        let mut root = Node { u: NodeValue { list: &mut list }, format: FORMAT_NODE_ARRAY };
+        let mut list = NodeList {
+            num: nodes.len() as c_int,
+            values: nodes.as_mut_ptr(),
+            keys: std::ptr::null_mut(),
+        };
+        let mut root = Node {
+            u: NodeValue { list: &mut list },
+            format: FORMAT_NODE_ARRAY,
+        };
         // `strings`, `nodes` и `list` живут до конца функции — mpv копирует данные внутри вызова.
-        self.with(|h| self.check(unsafe { (self.api.set_property)(h, n.as_ptr(), FORMAT_NODE, &mut root as *mut Node as *mut c_void) }))
+        self.with(|h| {
+            self.check(unsafe {
+                (self.api.set_property)(
+                    h,
+                    n.as_ptr(),
+                    FORMAT_NODE,
+                    &mut root as *mut Node as *mut c_void,
+                )
+            })
+        })
     }
 
     fn get_property(&self, name: &str) -> Result<Option<String>> {
         let n = cstr(name)?;
-        self.with(|h| Ok(take_string(&self.api, unsafe { (self.api.get_property_string)(h, n.as_ptr()) })))
+        self.with(|h| {
+            Ok(take_string(&self.api, unsafe {
+                (self.api.get_property_string)(h, n.as_ptr())
+            }))
+        })
+    }
+
+    fn get_property_strict(&self, name: &str) -> Result<Option<String>> {
+        let n = cstr(name)?;
+        self.with(|h| {
+            let mut out: *mut c_char = std::ptr::null_mut();
+            let code = unsafe {
+                (self.api.get_property)(
+                    h,
+                    n.as_ptr(),
+                    FORMAT_STRING,
+                    &mut out as *mut *mut c_char as *mut c_void,
+                )
+            };
+            if code == ERROR_PROPERTY_UNAVAILABLE {
+                return Ok(None);
+            }
+            self.check(code)?;
+            Ok(take_string(&self.api, out))
+        })
     }
 
     fn command(&self, args: &[&str]) -> Result<()> {
@@ -416,7 +491,9 @@ impl MpvBackend for LibMpv {
 
     fn wait_event(&self, timeout_secs: f64) -> RawEvent {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-        let Some(inner) = guard.as_ref() else { return RawEvent::Shutdown };
+        let Some(inner) = guard.as_ref() else {
+            return RawEvent::Shutdown;
+        };
         let ev = unsafe { (self.api.wait_event)(inner.handle, timeout_secs) };
         if ev.is_null() {
             return RawEvent::None;
@@ -446,7 +523,11 @@ impl MpvBackend for LibMpv {
             }
             EV_LOG_MESSAGE if !ev.data.is_null() => {
                 let l = unsafe { &*(ev.data as *const EventLog) };
-                RawEvent::Log { level: borrowed(l.level), prefix: borrowed(l.prefix), text: borrowed(l.text) }
+                RawEvent::Log {
+                    level: borrowed(l.level),
+                    prefix: borrowed(l.prefix),
+                    text: borrowed(l.text),
+                }
             }
             EV_PROPERTY_CHANGE if !ev.data.is_null() => {
                 let p = unsafe { &*(ev.data as *const EventProperty) };
@@ -458,12 +539,17 @@ impl MpvBackend for LibMpv {
                             FORMAT_FLAG => PropValue::Flag(*(p.data as *const c_int) != 0),
                             FORMAT_INT64 => PropValue::Int(*(p.data as *const i64)),
                             FORMAT_DOUBLE => PropValue::Double(*(p.data as *const c_double)),
-                            FORMAT_STRING => PropValue::Str(borrowed(*(p.data as *const *const c_char))),
+                            FORMAT_STRING => {
+                                PropValue::Str(borrowed(*(p.data as *const *const c_char)))
+                            }
                             _ => PropValue::None,
                         }
                     }
                 };
-                RawEvent::Property { name: borrowed(p.name), value }
+                RawEvent::Property {
+                    name: borrowed(p.name),
+                    value,
+                }
             }
             _ => RawEvent::None,
         }
@@ -494,9 +580,11 @@ impl Drop for LibMpv {
 /// Вызывается из `JNI_OnLoad` после `System.loadLibrary("mpv")`.
 #[cfg(feature = "dynamic")]
 pub fn set_java_vm(vm: *mut c_void) -> Result<()> {
-    let lib = unsafe { libloading::Library::new("libavcodec.so") }.map_err(|e| PlayerError::LibraryNotFound(e.to_string()))?;
+    let lib = unsafe { libloading::Library::new("libavcodec.so") }
+        .map_err(|e| PlayerError::LibraryNotFound(e.to_string()))?;
     let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int =
-        *unsafe { lib.get(b"av_jni_set_java_vm\0") }.map_err(|e| PlayerError::IncompatibleLibrary(e.to_string()))?;
+        *unsafe { lib.get(b"av_jni_set_java_vm\0") }
+            .map_err(|e| PlayerError::IncompatibleLibrary(e.to_string()))?;
     let code = unsafe { f(vm, std::ptr::null_mut()) };
     // Библиотека должна жить до конца процесса: FFmpeg хранит указатель на VM.
     std::mem::forget(lib);

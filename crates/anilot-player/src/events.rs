@@ -122,7 +122,11 @@ fn handle(e: &Arc<Engine>, ev: RawEvent) {
             // Stop приходит и при `loadfile replace` — состояние определяют start-file / file-loaded.
             _ => e.notify_vo_changed(),
         },
-        RawEvent::Log { level, prefix, text } => on_log(e, &level, &prefix, &text),
+        RawEvent::Log {
+            level,
+            prefix,
+            text,
+        } => on_log(e, &level, &prefix, &text),
         RawEvent::Property { name, value } => on_property(e, &name, value),
     }
 }
@@ -165,9 +169,13 @@ fn on_property(e: &Arc<Engine>, name: &str, v: PropValue) {
             c.recompute();
         }),
         "eof-reached" => on_eof(e, as_flag(&v)),
-        "cache-buffering-state" => e.update(|c| c.snap.buffering_percent = as_f64(&v).unwrap_or(0.0).clamp(0.0, 100.0)),
+        "cache-buffering-state" => {
+            e.update(|c| c.snap.buffering_percent = as_f64(&v).unwrap_or(0.0).clamp(0.0, 100.0))
+        }
         "demuxer-cache-time" => e.update(|c| {
-            c.snap.buffered_ahead = as_f64(&v).map(|t| (t - c.snap.position).max(0.0)).unwrap_or(0.0);
+            c.snap.buffered_ahead = as_f64(&v)
+                .map(|t| (t - c.snap.position).max(0.0))
+                .unwrap_or(0.0);
         }),
         "speed" => e.update(|c| c.snap.speed = as_f64(&v).unwrap_or(1.0)),
         "volume" => e.update(|c| c.snap.volume = as_f64(&v).unwrap_or(100.0)),
@@ -219,15 +227,23 @@ fn on_time(e: &Arc<Engine>, pos: f64) {
     let settings_watched = lock(&e.settings).watched_percent;
     let mut auto_target = None;
     let mut watched = None;
+    let session_id;
     {
         let mut c = lock(&e.core);
         c.snap.position = pos;
+        // События уходят с номером той сессии, в рамках которой они вычислены (под этой же блокировкой).
+        session_id = c.snap.session_id;
         c.dirty = true;
         // AniSkip: метки приходят из `anilot_core::aniskip`, логика попадания в интервал — тоже оттуда.
         let hit = c.markers.as_ref().and_then(|m| m.skip_target(pos));
         let active = hit.and_then(|(kind, _)| {
             let kind = map_skip(kind);
-            c.snap.skip.segments.iter().find(|s| s.kind == kind).cloned()
+            c.snap
+                .skip
+                .segments
+                .iter()
+                .find(|s| s.kind == kind)
+                .cloned()
         });
         if c.snap.skip.active != active {
             c.snap.skip.active = active.clone();
@@ -249,17 +265,30 @@ fn on_time(e: &Arc<Engine>, pos: f64) {
         }
     }
     if let Some((kind, to)) = auto_target {
-        e.send(Cmd::Seek { value: to, relative: false, precision: SeekPrecision::Exact });
-        e.emit(PlayerEvent::Skipped { kind, to });
+        e.send(Cmd::Seek {
+            value: to,
+            relative: false,
+            precision: SeekPrecision::Exact,
+        });
+        e.emit(PlayerEvent::Skipped {
+            session_id,
+            kind,
+            to,
+        });
     }
     if let Some((episode, position, duration)) = watched {
-        e.emit(PlayerEvent::WatchedThreshold { episode, position, duration });
+        e.emit(PlayerEvent::WatchedThreshold {
+            session_id,
+            episode,
+            position,
+            duration,
+        });
     }
     e.save_position_if_due(false);
 }
 
 fn on_eof(e: &Arc<Engine>, eof: bool) {
-    let mut fire: Option<(Option<EpisodeInfo>, bool, Option<(f64, f64)>)> = None;
+    let mut fire: Option<(u64, Option<EpisodeInfo>, bool, Option<(f64, f64)>)> = None;
     {
         let mut c = lock(&e.core);
         c.flags.eof = eof && c.flags.loaded;
@@ -274,16 +303,30 @@ fn on_eof(e: &Arc<Engine>, eof: bool) {
                 None
             };
             let s = lock(&e.settings);
-            let next = s.auto_next && c.snap.episode.as_ref().map(|x| x.has_next()).unwrap_or(false);
-            fire = Some((c.snap.episode.clone(), next, watched));
+            let next = s.auto_next
+                && c.snap
+                    .episode
+                    .as_ref()
+                    .map(|x| x.has_next())
+                    .unwrap_or(false);
+            fire = Some((c.snap.session_id, c.snap.episode.clone(), next, watched));
         }
     }
-    if let Some((episode, next_episode, watched)) = fire {
+    if let Some((session_id, episode, next_episode, watched)) = fire {
         e.clear_position();
         if let Some((position, duration)) = watched {
-            e.emit(PlayerEvent::WatchedThreshold { episode: episode.clone(), position, duration });
+            e.emit(PlayerEvent::WatchedThreshold {
+                session_id,
+                episode: episode.clone(),
+                position,
+                duration,
+            });
         }
-        e.emit(PlayerEvent::EndReached { episode, next_episode });
+        e.emit(PlayerEvent::EndReached {
+            session_id,
+            episode,
+            next_episode,
+        });
         e.publish(true);
     }
 }
@@ -293,7 +336,10 @@ fn on_log(e: &Arc<Engine>, level: &str, prefix: &str, text: &str) {
         return;
     }
     let lower = text.to_ascii_lowercase();
-    let is_gpu = prefix.starts_with("vo") || prefix.contains("gpu") || prefix.contains("libplacebo") || prefix.contains("opengl");
+    let is_gpu = prefix.starts_with("vo")
+        || prefix.contains("gpu")
+        || prefix.contains("libplacebo")
+        || prefix.contains("opengl");
     if is_gpu && (lower.contains("shader") || lower.contains("glsl") || lower.contains("compile")) {
         let message = redact(text);
         e.update(|c| {
@@ -304,7 +350,15 @@ fn on_log(e: &Arc<Engine>, level: &str, prefix: &str, text: &str) {
         e.emit(PlayerEvent::ShaderError { message });
         return;
     }
-    const HW: [&str; 7] = ["hwdec", "hardware", "vaapi", "d3d11va", "videotoolbox", "mediacodec", "nvdec"];
+    const HW: [&str; 7] = [
+        "hwdec",
+        "hardware",
+        "vaapi",
+        "d3d11va",
+        "videotoolbox",
+        "mediacodec",
+        "nvdec",
+    ];
     if HW.iter().any(|k| lower.contains(k)) {
         let message = redact(text);
         e.update(|c| {
@@ -316,7 +370,11 @@ fn on_log(e: &Arc<Engine>, level: &str, prefix: &str, text: &str) {
 }
 
 fn get(e: &Engine, name: &str) -> Option<String> {
-    e.backend.get_property(name).ok().flatten().filter(|s| !s.is_empty())
+    e.backend
+        .get_property(name)
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
 }
 
 fn yes(v: Option<String>) -> bool {
@@ -325,12 +383,16 @@ fn yes(v: Option<String>) -> bool {
 
 /// Перечитывает список дорожек (поток событий; на каждый `track-list/count`).
 fn refresh_tracks(e: &Engine) {
-    let n: i64 = get(e, "track-list/count").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let n: i64 = get(e, "track-list/count")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     let (mut audio, mut subs, mut video) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..n.clamp(0, 256) {
         let p = |f: &str| get(e, &format!("track-list/{i}/{f}"));
         let Some(kind) = p("type") else { continue };
-        let Some(id) = p("id").and_then(|s| s.parse::<i64>().ok()) else { continue };
+        let Some(id) = p("id").and_then(|s| s.parse::<i64>().ok()) else {
+            continue;
+        };
         let title = p("title").unwrap_or_default();
         let lang = p("lang").unwrap_or_default();
         let codec = p("codec").unwrap_or_default();
@@ -348,14 +410,25 @@ fn refresh_tracks(e: &Engine) {
                 selected,
                 external,
             }),
-            "sub" => subs.push(SubtitleTrack { id, title, lang, codec, default, forced: yes(p("forced")), selected, external }),
+            "sub" => subs.push(SubtitleTrack {
+                id,
+                title,
+                lang,
+                codec,
+                default,
+                forced: yes(p("forced")),
+                selected,
+                external,
+            }),
             "video" if !yes(p("albumart")) => video.push(VideoTrack {
                 id,
                 title,
                 codec,
                 width: p("demux-w").and_then(|s| s.parse().ok()).unwrap_or(0),
                 height: p("demux-h").and_then(|s| s.parse().ok()).unwrap_or(0),
-                bitrate: p("demux-bitrate").and_then(|s| s.parse::<f64>().ok()).map(|b| b as i64),
+                bitrate: p("demux-bitrate")
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .map(|b| b as i64),
                 fps: p("demux-fps").and_then(|s| s.parse().ok()),
                 selected,
             }),
@@ -374,11 +447,19 @@ fn refresh_tracks(e: &Engine) {
 
 fn refresh_video(e: &Engine) {
     let info = VideoInfo {
-        width: get(e, "video-params/w").and_then(|s| s.parse().ok()).unwrap_or(0),
-        height: get(e, "video-params/h").and_then(|s| s.parse().ok()).unwrap_or(0),
+        width: get(e, "video-params/w")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
+        height: get(e, "video-params/h")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0),
         pixel_format: get(e, "video-params/pixelformat").unwrap_or_default(),
-        codec: get(e, "video-codec").or_else(|| get(e, "video-format")).unwrap_or_default(),
-        fps: get(e, "container-fps").and_then(|s| s.parse().ok()).unwrap_or(0.0),
+        codec: get(e, "video-codec")
+            .or_else(|| get(e, "video-format"))
+            .unwrap_or_default(),
+        fps: get(e, "container-fps")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0.0),
         vo: get(e, "current-vo").unwrap_or_default(),
         gpu_api: get(e, "gpu-api").unwrap_or_default(),
     };

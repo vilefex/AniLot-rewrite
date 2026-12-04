@@ -25,7 +25,11 @@ pub(crate) enum Cmd {
     Play,
     Pause,
     TogglePause,
-    Seek { value: f64, relative: bool, precision: SeekPrecision },
+    Seek {
+        value: f64,
+        relative: bool,
+        precision: SeekPrecision,
+    },
     FrameStep,
     FrameBackStep,
     Speed(f64),
@@ -98,7 +102,10 @@ pub(crate) fn run(e: &Arc<Engine>, cmd: Cmd) -> bool {
         if name == "open" || name == "retry" || name == "quality" {
             e.fail(err.to_string());
         } else {
-            e.emit(PlayerEvent::CommandFailed { command: name.into(), message: err.to_string() });
+            e.emit(PlayerEvent::CommandFailed {
+                command: name.into(),
+                message: err.to_string(),
+            });
         }
     }
     e.publish(false);
@@ -123,13 +130,21 @@ fn execute(e: &Arc<Engine>, cmd: Cmd) -> Result<()> {
             }
             set(e, "pause", if paused { "no" } else { "yes" })
         }
-        Cmd::Seek { value, relative, precision } => seek(e, value, relative, precision),
+        Cmd::Seek {
+            value,
+            relative,
+            precision,
+        } => seek(e, value, relative, precision),
         Cmd::FrameStep => be.command(&["frame-step"]),
         Cmd::FrameBackStep => {
             // `frame-back-step` не поддерживается некоторыми форматами/декодерами — тогда
             // сдвигаемся на длительность кадра точной перемоткой (без зависания интерфейса).
             if be.command(&["frame-back-step"]).is_err() {
-                let fps = be.get_property("container-fps")?.and_then(|v| v.parse::<f64>().ok()).filter(|f| *f > 1.0).unwrap_or(24.0);
+                let fps = be
+                    .get_property("container-fps")?
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|f| *f > 1.0)
+                    .unwrap_or(24.0);
                 set(e, "pause", "yes")?;
                 be.command(&["seek", &format!("{:.5}", -1.0 / fps), "relative+exact"])?;
             }
@@ -149,12 +164,24 @@ fn execute(e: &Arc<Engine>, cmd: Cmd) -> Result<()> {
             lock(&e.settings).muted = m;
             set(e, "mute", if m { "yes" } else { "no" })
         }
-        Cmd::Audio(id) => set(e, "aid", &id.map(|i| i.to_string()).unwrap_or_else(|| "no".into())),
+        Cmd::Audio(id) => set(
+            e,
+            "aid",
+            &id.map(|i| i.to_string()).unwrap_or_else(|| "no".into()),
+        ),
         Cmd::Subtitle(id) => {
             lock(&e.settings).subtitles_enabled = id.is_some();
-            set(e, "sid", &id.map(|i| i.to_string()).unwrap_or_else(|| "no".into()))
+            set(
+                e,
+                "sid",
+                &id.map(|i| i.to_string()).unwrap_or_else(|| "no".into()),
+            )
         }
-        Cmd::Video(id) => set(e, "vid", &id.map(|i| i.to_string()).unwrap_or_else(|| "auto".into())),
+        Cmd::Video(id) => set(
+            e,
+            "vid",
+            &id.map(|i| i.to_string()).unwrap_or_else(|| "auto".into()),
+        ),
         Cmd::AudioDelay(v) => {
             let v = v.clamp(-30.0, 30.0);
             lock(&e.settings).audio_delay = v;
@@ -197,7 +224,9 @@ fn execute(e: &Arc<Engine>, cmd: Cmd) -> Result<()> {
         }
         Cmd::ShaderProfile(id) => {
             let profile = match &id {
-                Some(id) => Some(e.settings().find_profile(id).ok_or_else(|| PlayerError::InvalidArgument(format!("нет профиля шейдеров «{id}»")))?),
+                Some(id) => Some(e.settings().find_profile(id).ok_or_else(|| {
+                    PlayerError::InvalidArgument(format!("нет профиля шейдеров «{id}»"))
+                })?),
                 None => None,
             };
             {
@@ -232,13 +261,16 @@ fn execute(e: &Arc<Engine>, cmd: Cmd) -> Result<()> {
                 let c = lock(&e.core);
                 (c.session.clone(), c.snap.position)
             };
-            let mut s = session.ok_or_else(|| PlayerError::InvalidArgument("нет открытой серии".into()))?;
+            let mut s =
+                session.ok_or_else(|| PlayerError::InvalidArgument("нет открытой серии".into()))?;
             let v = s
                 .variants
                 .iter()
                 .find(|v| v.label == label)
                 .cloned()
-                .ok_or_else(|| PlayerError::InvalidArgument(format!("нет варианта качества «{label}»")))?;
+                .ok_or_else(|| {
+                    PlayerError::InvalidArgument(format!("нет варианта качества «{label}»"))
+                })?;
             s.url = v.url;
             s.quality = v.label;
             s.start = pos;
@@ -251,7 +283,11 @@ fn execute(e: &Arc<Engine>, cmd: Cmd) -> Result<()> {
             };
             if let Some(seg) = seg {
                 lock(&e.core).auto_skipped.insert(seg.kind);
-                let target = if duration > 0.0 { seg.end.min(duration) } else { seg.end };
+                let target = if duration > 0.0 {
+                    seg.end.min(duration)
+                } else {
+                    seg.end
+                };
                 seek(e, target, false, SeekPrecision::Exact)?;
             }
             Ok(())
@@ -298,7 +334,8 @@ fn execute(e: &Arc<Engine>, cmd: Cmd) -> Result<()> {
                 c.retry_at = None;
                 (c.session.clone(), c.snap.position)
             };
-            let mut s = session.ok_or_else(|| PlayerError::InvalidArgument("нет серии для повтора".into()))?;
+            let mut s = session
+                .ok_or_else(|| PlayerError::InvalidArgument("нет серии для повтора".into()))?;
             if pos >= 5.0 {
                 s.start = pos;
             }
@@ -316,7 +353,9 @@ fn persist_settings(e: &Engine) {
 
 fn seek(e: &Engine, value: f64, relative: bool, precision: SeekPrecision) -> Result<()> {
     if !value.is_finite() {
-        return Err(PlayerError::InvalidArgument("некорректное время перемотки".into()));
+        return Err(PlayerError::InvalidArgument(
+            "некорректное время перемотки".into(),
+        ));
     }
     let duration = lock(&e.core).snap.duration;
     let mut value = value;
@@ -349,11 +388,16 @@ fn seek(e: &Engine, value: f64, relative: bool, precision: SeekPrecision) -> Res
 
 fn attach_subtitle(e: &Engine, s: &ExternalSubtitle, select: bool) -> Result<()> {
     let mode = if select { "select" } else { "auto" };
-    let label = if s.label.is_empty() { "Внешние" } else { &s.label };
+    let label = if s.label.is_empty() {
+        "Внешние"
+    } else {
+        &s.label
+    };
     if s.lang.is_empty() {
         e.backend.command(&["sub-add", &s.url, mode, label])
     } else {
-        e.backend.command(&["sub-add", &s.url, mode, label, &s.lang])
+        e.backend
+            .command(&["sub-add", &s.url, mode, label, &s.lang])
     }
 }
 
@@ -369,13 +413,22 @@ fn shader_dir(e: &Engine) -> PathBuf {
 /// Проверяет файлы, применяет рабочие (`glsl-shaders`), ошибки сообщает событиями и в снимке.
 fn apply_shader_files(e: &Engine, files: &[String], profile: Option<String>) -> Result<()> {
     let (ok, issues) = shaders::resolve_files(files, &shader_dir(e));
-    e.backend.command(&["change-list", "glsl-shaders", "clr", ""])?;
+    e.backend
+        .command(&["change-list", "glsl-shaders", "clr", ""])?;
     for p in &ok {
-        e.backend.command(&["change-list", "glsl-shaders", "append", &p.to_string_lossy()])?;
+        e.backend.command(&[
+            "change-list",
+            "glsl-shaders",
+            "append",
+            &p.to_string_lossy(),
+        ])?;
     }
     let messages: Vec<String> = issues.iter().map(|i| i.to_string()).collect();
     e.update(|c| {
-        c.snap.shaders = ok.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        c.snap.shaders = ok
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
         c.snap.shader_profile = profile;
         c.snap.shader_errors = messages.clone();
     });
@@ -425,7 +478,11 @@ fn open_inner(e: &Arc<Engine>, mut s: PlayerSession, reset_retries: bool) -> Res
         let files = if !settings.custom_shaders.is_empty() {
             Some((settings.custom_shaders.clone(), None))
         } else {
-            settings.shader_profile.as_ref().and_then(|id| settings.find_profile(id)).map(|p| (p.files.clone(), Some(p.id)))
+            settings
+                .shader_profile
+                .as_ref()
+                .and_then(|id| settings.find_profile(id))
+                .map(|p| (p.files.clone(), Some(p.id)))
         };
         if let Some((files, id)) = files {
             apply_shader_files(e, &files, id)?;
@@ -433,7 +490,13 @@ fn open_inner(e: &Arc<Engine>, mut s: PlayerSession, reset_retries: bool) -> Res
     }
 
     if s.start >= 5.0 {
-        be.command(&["loadfile", &s.url, "replace", "-1", &format!("start={:.3}", s.start)])?;
+        be.command(&[
+            "loadfile",
+            &s.url,
+            "replace",
+            "-1",
+            &format!("start={:.3}", s.start),
+        ])?;
     } else {
         be.command(&["loadfile", &s.url, "replace"])?;
     }
