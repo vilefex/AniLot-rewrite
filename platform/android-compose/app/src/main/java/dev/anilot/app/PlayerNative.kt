@@ -13,8 +13,15 @@ object PlayerNative {
         System.loadLibrary("anilot_ffi")
     }.isSuccess
 
-    external fun nativeAttachSurface(id: Long, surface: Surface): Boolean
+    /** Поколение поверхности: читать в `surfaceCreated` (главный поток), передавать в [nativeAttachSurface]. `-1` — плеер закрыт. */
+    external fun nativeSurfaceSeq(id: Long): Long
+    /** Фоновый поток. [seq] — значение [nativeSurfaceSeq] из `surfaceCreated`: если поверхность уже уничтожена, она не используется. */
+    external fun nativeAttachSurface(id: Long, surface: Surface, seq: Long): Boolean
     external fun nativeSurfaceChanged(id: Long, width: Int, height: Int)
-    /** `true` — mpv подтвердил, что поверхность больше не используется. Блокирует до подтверждения (контракт `surfaceDestroyed`). */
+    /**
+     * `true` — поверхность больше не используется: mpv подтвердил отпускание видеовыхода либо (при отсутствии подтверждения
+     * за таймаут) экземпляр mpv уничтожен и серия перезапустится при следующем attach. Блокирует до этого момента
+     * (контракт `SurfaceHolder.Callback.surfaceDestroyed`).
+     */
     external fun nativeDetachSurface(id: Long): Boolean
 }

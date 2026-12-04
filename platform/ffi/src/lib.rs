@@ -69,9 +69,15 @@ fn catalog_kind(kind: &str) -> Catalog {
 fn block_json(b: &ArticleBlock) -> Value {
     match b {
         ArticleBlock::Paragraph(t) => json!({"type": "paragraph", "text": t}),
-        ArticleBlock::Header { text, level } => json!({"type": "header", "text": text, "level": level}),
-        ArticleBlock::Quote { text, caption } => json!({"type": "quote", "text": text, "caption": caption}),
-        ArticleBlock::List { ordered, items } => json!({"type": "list", "ordered": ordered, "items": items}),
+        ArticleBlock::Header { text, level } => {
+            json!({"type": "header", "text": text, "level": level})
+        }
+        ArticleBlock::Quote { text, caption } => {
+            json!({"type": "quote", "text": text, "caption": caption})
+        }
+        ArticleBlock::List { ordered, items } => {
+            json!({"type": "list", "ordered": ordered, "items": items})
+        }
         ArticleBlock::Media(urls) => json!({"type": "media", "urls": urls}),
         ArticleBlock::Embed { url, title } => json!({"type": "embed", "url": url, "title": title}),
         ArticleBlock::Delimiter => json!({"type": "delimiter"}),
@@ -81,9 +87,17 @@ fn block_json(b: &ArticleBlock) -> Value {
 fn article_json(a: &Article) -> FfiResult<Value> {
     let mut v = serde_json::to_value(a).map_err(err)?;
     if let Some(obj) = v.as_object_mut() {
-        obj.insert("blocks".into(), Value::Array(a.blocks.iter().map(block_json).collect()));
+        obj.insert(
+            "blocks".into(),
+            Value::Array(a.blocks.iter().map(block_json).collect()),
+        );
         obj.insert("preview".into(), Value::String(a.preview(280)));
-        obj.insert("first_image".into(), a.first_image().map(|s| Value::String(s.to_string())).unwrap_or(Value::Null));
+        obj.insert(
+            "first_image".into(),
+            a.first_image()
+                .map(|s| Value::String(s.to_string()))
+                .unwrap_or(Value::Null),
+        );
     }
     Ok(v)
 }
@@ -118,7 +132,8 @@ impl Engine {
 
     fn client(&self) -> AnixartClient {
         let s = self.st();
-        AnixartClient::new(self.http.clone(), s.settings.alternative_connection).with_token(s.token.clone())
+        AnixartClient::new(self.http.clone(), s.settings.alternative_connection)
+            .with_token(s.token.clone())
     }
 
     /// Клиент для входа в аккаунт. Обычный агент (3 с на соединение, 8 с на запрос) рассчитан на
@@ -185,12 +200,18 @@ impl Engine {
             http_img: Http::for_images(),
             storage,
             data_dir: dir,
-            state: Mutex::new(State { settings, token, profile_id }),
+            state: Mutex::new(State {
+                settings,
+                token,
+                profile_id,
+            }),
             recover_lock: Mutex::new(()),
         });
         // Выбираем рабочее зеркало API заранее, пока пользователь вводит логин.
         let client = engine.client();
-        let _ = std::thread::Builder::new().name("anilot-warmup".into()).spawn(move || client.warm_up());
+        let _ = std::thread::Builder::new()
+            .name("anilot-warmup".into())
+            .spawn(move || client.warm_up());
         engine
     }
 
@@ -207,7 +228,10 @@ impl Engine {
     }
 
     pub fn sign_in(&self, login: String, password: String) -> FfiResult<String> {
-        let session = self.auth_client().sign_in(login.trim(), &password).map_err(err)?;
+        let session = self
+            .auth_client()
+            .sign_in(login.trim(), &password)
+            .map_err(err)?;
         self.finish_sign_in(login.trim(), &password, &session)
     }
 
@@ -216,8 +240,13 @@ impl Engine {
             .into_iter()
             .find(|a| a.matches(&login))
             .ok_or_else(|| err("сохранённый аккаунт не найден"))?;
-        let password = account.password(&self.storage).ok_or_else(|| err("не удалось прочитать пароль"))?;
-        let session = self.auth_client().sign_in(&account.login, &password).map_err(err)?;
+        let password = account
+            .password(&self.storage)
+            .ok_or_else(|| err("не удалось прочитать пароль"))?;
+        let session = self
+            .auth_client()
+            .sign_in(&account.login, &password)
+            .map_err(err)?;
         self.finish_sign_in(&account.login, &password, &session)
     }
 
@@ -245,7 +274,9 @@ impl Engine {
             _ => return self.session_info(),
         }
         let login: String = self.storage.get(LOGIN_KEY).unwrap_or_default();
-        let account = settings::saved_accounts(&self.storage).into_iter().find(|a| a.matches(&login));
+        let account = settings::saved_accounts(&self.storage)
+            .into_iter()
+            .find(|a| a.matches(&login));
         if let Some((account, password)) =
             account.and_then(|a| a.password(&self.storage).map(|p| (a, p)))
         {
@@ -259,8 +290,10 @@ impl Engine {
     }
 
     pub fn saved_accounts(&self) -> FfiResult<String> {
-        let names: Vec<String> =
-            settings::saved_accounts(&self.storage).iter().map(|a| a.display_name().to_string()).collect();
+        let names: Vec<String> = settings::saved_accounts(&self.storage)
+            .iter()
+            .map(|a| a.display_name().to_string())
+            .collect();
         js(&names)
     }
 
@@ -282,7 +315,11 @@ impl Engine {
     // ───────── Каталог ─────────
 
     pub fn catalog(&self, kind: String, page_no: i32) -> FfiResult<String> {
-        page(self.client().catalog(catalog_kind(&kind), page_no).map_err(err)?)
+        page(
+            self.client()
+                .catalog(catalog_kind(&kind), page_no)
+                .map_err(err)?,
+        )
     }
 
     pub fn recommendations(&self, page_no: i32, previous_page: i32) -> FfiResult<String> {
@@ -299,7 +336,11 @@ impl Engine {
 
     pub fn schedule(&self) -> FfiResult<String> {
         let s = self.client().schedule().map_err(err)?;
-        let days: Vec<Value> = s.days.iter().map(|(label, list)| json!({"label": label, "items": list})).collect();
+        let days: Vec<Value> = s
+            .days
+            .iter()
+            .map(|(label, list)| json!({"label": label, "items": list}))
+            .collect();
         js(&days)
     }
 
@@ -307,7 +348,11 @@ impl Engine {
         if page_no == 0 {
             settings::add_search_history(&self.storage, &query);
         }
-        page(self.client().search_releases(&query, page_no).map_err(err)?)
+        page(
+            self.client()
+                .search_releases(&query, page_no)
+                .map_err(err)?,
+        )
     }
 
     pub fn search_history(&self) -> FfiResult<String> {
@@ -333,7 +378,9 @@ impl Engine {
     }
 
     pub fn add_comment(&self, release_id: i64, message: String, spoiler: bool) -> FfiResult<()> {
-        self.client().add_comment(release_id, &message, spoiler).map_err(err)
+        self.client()
+            .add_comment(release_id, &message, spoiler)
+            .map_err(err)
     }
 
     pub fn vote(&self, release_id: i64, stars: i32) -> FfiResult<()> {
@@ -351,20 +398,35 @@ impl Engine {
     }
 
     pub fn episode_sources(&self, release_id: i64, type_id: i64) -> FfiResult<String> {
-        js(&self.client().episode_sources(release_id, type_id).map_err(err)?)
+        js(&self
+            .client()
+            .episode_sources(release_id, type_id)
+            .map_err(err)?)
     }
 
     pub fn episodes(&self, release_id: i64, type_id: i64, source_id: i64) -> FfiResult<String> {
-        js(&self.client().episodes(release_id, type_id, source_id).map_err(err)?)
+        js(&self
+            .client()
+            .episodes(release_id, type_id, source_id)
+            .map_err(err)?)
     }
 
-    pub fn episode_target(&self, release_id: i64, source_id: i64, position: i32) -> FfiResult<String> {
-        js(&self.client().episode_target(release_id, source_id, position).map_err(err)?)
+    pub fn episode_target(
+        &self,
+        release_id: i64,
+        source_id: i64,
+        position: i32,
+    ) -> FfiResult<String> {
+        js(&self
+            .client()
+            .episode_target(release_id, source_id, position)
+            .map_err(err)?)
     }
 
     pub fn mark_watched(&self, release_id: i64, source_id: i64, position: i32) -> FfiResult<()> {
         let c = self.client();
-        c.mark_watched(release_id, source_id, position).map_err(err)?;
+        c.mark_watched(release_id, source_id, position)
+            .map_err(err)?;
         let _ = c.history_add(release_id, source_id, position);
         Ok(())
     }
@@ -387,18 +449,34 @@ impl Engine {
         js(&settings::remembered_source(&self.storage, release_id))
     }
 
-    pub fn remember_source(&self, release_id: i64, type_id: i64, type_name: String, source_id: i64, source_name: String) {
+    pub fn remember_source(
+        &self,
+        release_id: i64,
+        type_id: i64,
+        type_name: String,
+        source_id: i64,
+        source_name: String,
+    ) {
         settings::remember_source(
             &self.storage,
             release_id,
-            RememberedSource { type_id, type_name, source_id, source_name },
+            RememberedSource {
+                type_id,
+                type_name,
+                source_id,
+                source_name,
+            },
         );
     }
 
     // ───────── Списки и профиль ─────────
 
     pub fn my_list(&self, status: i32, page_no: i32) -> FfiResult<String> {
-        page(self.client().my_list(ListStatus::from_id(status), page_no).map_err(err)?)
+        page(
+            self.client()
+                .my_list(ListStatus::from_id(status), page_no)
+                .map_err(err)?,
+        )
     }
 
     pub fn favorites(&self, page_no: i32) -> FfiResult<String> {
@@ -414,16 +492,22 @@ impl Engine {
         let c = self.client();
         if status == 0 {
             if old_status != 0 {
-                c.list_remove(ListStatus::from_id(old_status), release_id).map_err(err)?;
+                c.list_remove(ListStatus::from_id(old_status), release_id)
+                    .map_err(err)?;
             }
             return Ok(());
         }
-        c.list_add(ListStatus::from_id(status), release_id).map_err(err)
+        c.list_add(ListStatus::from_id(status), release_id)
+            .map_err(err)
     }
 
     pub fn set_favorite(&self, release_id: i64, on: bool) -> FfiResult<()> {
         let c = self.client();
-        if on { c.favorite_add(release_id).map_err(err) } else { c.favorite_remove(release_id).map_err(err) }
+        if on {
+            c.favorite_add(release_id).map_err(err)
+        } else {
+            c.favorite_remove(release_id).map_err(err)
+        }
     }
 
     pub fn profile(&self, id: i64) -> FfiResult<String> {
@@ -434,10 +518,17 @@ impl Engine {
 
     pub fn feed(&self, page_no: i32, latest: bool) -> FfiResult<String> {
         let c = self.client();
-        let p = if latest { c.feed_latest(page_no) } else { c.feed(page_no, None) }.map_err(err)?;
+        let p = if latest {
+            c.feed_latest(page_no)
+        } else {
+            c.feed(page_no, None)
+        }
+        .map_err(err)?;
         let has_next = p.has_next();
         let items: Vec<Value> = p.items.iter().map(article_json).collect::<FfiResult<_>>()?;
-        js(&json!({"items": items, "page": p.page, "total_pages": p.total_pages, "total_count": p.total_count, "has_next": has_next}))
+        js(
+            &json!({"items": items, "page": p.page, "total_pages": p.total_pages, "total_count": p.total_count, "has_next": has_next}),
+        )
     }
 
     pub fn article(&self, id: i64) -> FfiResult<String> {
@@ -469,7 +560,11 @@ impl Engine {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         images::upgrade_https(&url).hash(&mut h);
-        let name = if thumb { format!("{:016x}_s.jpg", h.finish()) } else { format!("{:016x}.img", h.finish()) };
+        let name = if thumb {
+            format!("{:016x}_s.jpg", h.finish())
+        } else {
+            format!("{:016x}.img", h.finish())
+        };
         let dir = self.data_dir.join("images");
         let path = dir.join(name);
         if path.exists() {
@@ -478,7 +573,11 @@ impl Engine {
         let _ = std::fs::create_dir_all(&dir);
         let opts = self.image_opts();
         let bytes = images::fetch(&self.http_img, &url, &opts).map_err(err)?;
-        let bytes = if thumb { images::downscale(&bytes, THUMB_SIDE).unwrap_or(bytes) } else { bytes };
+        let bytes = if thumb {
+            images::downscale(&bytes, THUMB_SIDE).unwrap_or(bytes)
+        } else {
+            bytes
+        };
         let tmp = path.with_extension("part");
         std::fs::write(&tmp, &bytes).map_err(err)?;
         std::fs::rename(&tmp, &path).map_err(err)?;

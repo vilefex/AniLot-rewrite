@@ -45,9 +45,16 @@ pub fn create(parent: NativeParent, rect: Rect) -> Result<Box<dyn VideoSurface>>
     match parent {
         #[cfg(windows)]
         NativeParent::Win32(hwnd) => Ok(Box::new(win32::Win32Surface::new(hwnd, rect)?)),
-        #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), feature = "dynamic"))]
+        #[cfg(all(
+            unix,
+            not(target_vendor = "apple"),
+            not(target_os = "android"),
+            feature = "dynamic"
+        ))]
         NativeParent::X11(window) => Ok(Box::new(x11::X11Surface::new(window, rect)?)),
-        other => Err(PlayerError::InvalidArgument(format!("встроенная поверхность для {other:?} не поддерживается — используется окно libmpv"))),
+        other => Err(PlayerError::InvalidArgument(format!(
+            "встроенная поверхность для {other:?} не поддерживается — используется окно libmpv"
+        ))),
     }
 }
 
@@ -58,8 +65,29 @@ mod win32 {
 
     #[link(name = "user32")]
     extern "system" {
-        fn CreateWindowExW(ex: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize, inst: isize, param: *mut c_void) -> isize;
-        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        fn CreateWindowExW(
+            ex: u32,
+            class: *const u16,
+            name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: isize,
+            menu: isize,
+            inst: isize,
+            param: *mut c_void,
+        ) -> isize;
+        fn SetWindowPos(
+            hwnd: isize,
+            after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
         fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         fn DestroyWindow(hwnd: isize) -> i32;
     }
@@ -79,10 +107,25 @@ mod win32 {
         pub fn new(parent: isize, r: Rect) -> Result<Self> {
             let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
             let hwnd = unsafe {
-                CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, r.x, r.y, r.w as i32, r.h as i32, parent, 0, 0, std::ptr::null_mut())
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                    r.x,
+                    r.y,
+                    r.w as i32,
+                    r.h as i32,
+                    parent,
+                    0,
+                    0,
+                    std::ptr::null_mut(),
+                )
             };
             if hwnd == 0 {
-                return Err(PlayerError::Io("CreateWindowExW не создал дочернее окно".into()));
+                return Err(PlayerError::Io(
+                    "CreateWindowExW не создал дочернее окно".into(),
+                ));
             }
             Ok(Self { hwnd })
         }
@@ -93,7 +136,17 @@ mod win32 {
             self.hwnd as i64
         }
         fn resize(&mut self, r: Rect) {
-            unsafe { SetWindowPos(self.hwnd, 0, r.x, r.y, r.w as i32, r.h as i32, SWP_NOZORDER | SWP_NOACTIVATE) };
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    0,
+                    r.x,
+                    r.y,
+                    r.w as i32,
+                    r.h as i32,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                )
+            };
         }
         fn set_visible(&mut self, visible: bool) {
             unsafe { ShowWindow(self.hwnd, if visible { 5 } else { 0 }) };
@@ -108,7 +161,12 @@ mod win32 {
     }
 }
 
-#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), feature = "dynamic"))]
+#[cfg(all(
+    unix,
+    not(target_vendor = "apple"),
+    not(target_os = "android"),
+    feature = "dynamic"
+))]
 mod x11 {
     use super::*;
     use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
@@ -136,14 +194,25 @@ mod x11 {
 
     impl X11Surface {
         pub fn new(parent: u64, r: Rect) -> Result<Self> {
-            let lib = unsafe { libloading::Library::new("libX11.so.6") }.map_err(|e| PlayerError::Io(format!("libX11: {e}")))?;
+            let lib = unsafe { libloading::Library::new("libX11.so.6") }
+                .map_err(|e| PlayerError::Io(format!("libX11: {e}")))?;
             macro_rules! sym {
                 ($n:literal) => {
                     *unsafe { lib.get($n) }.map_err(|e| PlayerError::Io(format!("libX11: {e}")))?
                 };
             }
             let open: unsafe extern "C" fn(*const c_char) -> Display = sym!(b"XOpenDisplay\0");
-            let create: unsafe extern "C" fn(Display, c_ulong, c_int, c_int, c_uint, c_uint, c_uint, c_ulong, c_ulong) -> c_ulong = sym!(b"XCreateSimpleWindow\0");
+            let create: unsafe extern "C" fn(
+                Display,
+                c_ulong,
+                c_int,
+                c_int,
+                c_uint,
+                c_uint,
+                c_uint,
+                c_ulong,
+                c_ulong,
+            ) -> c_ulong = sym!(b"XCreateSimpleWindow\0");
             let f = Fns {
                 map: sym!(b"XMapWindow\0"),
                 unmap: sym!(b"XUnmapWindow\0"),
@@ -154,14 +223,33 @@ mod x11 {
             };
             let display = unsafe { open(std::ptr::null()) };
             if display.is_null() {
-                return Err(PlayerError::Io("XOpenDisplay: нет подключения к X-серверу".into()));
+                return Err(PlayerError::Io(
+                    "XOpenDisplay: нет подключения к X-серверу".into(),
+                ));
             }
-            let window = unsafe { create(display, parent as c_ulong, r.x, r.y, r.w.max(1), r.h.max(1), 0, 0, 0) };
+            let window = unsafe {
+                create(
+                    display,
+                    parent as c_ulong,
+                    r.x,
+                    r.y,
+                    r.w.max(1),
+                    r.h.max(1),
+                    0,
+                    0,
+                    0,
+                )
+            };
             unsafe {
                 (f.map)(display, window);
                 (f.flush)(display);
             }
-            Ok(Self { _lib: lib, display, window, f })
+            Ok(Self {
+                _lib: lib,
+                display,
+                window,
+                f,
+            })
         }
     }
 
@@ -177,7 +265,11 @@ mod x11 {
         }
         fn set_visible(&mut self, visible: bool) {
             unsafe {
-                if visible { (self.f.map)(self.display, self.window) } else { (self.f.unmap)(self.display, self.window) };
+                if visible {
+                    (self.f.map)(self.display, self.window)
+                } else {
+                    (self.f.unmap)(self.display, self.window)
+                };
                 (self.f.flush)(self.display);
             }
         }

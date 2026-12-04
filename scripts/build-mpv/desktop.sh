@@ -11,6 +11,7 @@ JOBS="${JOBS:-$( (nproc || sysctl -n hw.ncpu) 2>/dev/null || echo 4)}"
 STAMP="$(build_stamp desktop.sh "$OS" "ffmpeg=lgpl" "mpv=-Dgpl=false")"
 if [ -f "$PREFIX/.done-$STAMP" ]; then echo "libmpv для $OS уже собрана (кэш $STAMP)"; exit 0; fi
 rm -f "$PREFIX"/.done-*   # маркеры других конфигураций недействительны
+require_meson 1.3.0
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/lib64/pkgconfig:${PKG_CONFIG_PATH:-}"
 export PATH="$PREFIX/bin:$PATH"
 
@@ -26,6 +27,11 @@ if [ "$OS" = linux ]; then
   pkg-config --exists ffnvcodec || { echo "ОШИБКА: ffnvcodec.pc не найден в $PREFIX" >&2; exit 1; }
   # Системные заголовки не должны подменять наши: pkg-config обязан указывать в prefix.
   case "$(pkg-config --variable=prefix ffnvcodec)" in "$PREFIX") ;; *) echo "ОШИБКА: ffnvcodec берётся не из $PREFIX" >&2; exit 1 ;; esac
+fi
+
+# Linux: FFmpeg --enable-gnutls требует dev-пакет GnuTLS (libgnutls28-dev) и gnutls.pc — проверяем до долгой сборки.
+if [ "$OS" = linux ]; then
+  pkg-config --exists gnutls || { echo "ОШИБКА: не найден gnutls.pc — установите libgnutls28-dev (без TLS HLS по https не работает)" >&2; exit 1; }
 fi
 
 # 1. FFmpeg (LGPL, динамические библиотеки, аппаратные декодеры платформы).

@@ -12,8 +12,9 @@ use crate::{err, js, Engine, FfiResult};
 use anilot_core::aniskip::SkipMarkers;
 use anilot_core::storage::Storage;
 use anilot_player::{
-    CoreStore, EpisodeInfo, ExternalSubtitle, HwDecodeMode, InitOptions, PlayerController, PlayerEvent, PlayerSession, PlayerSettings,
-    PlayerStore, PositionKey, QualityVariant, SeekPrecision, StreamHeaders,
+    CoreStore, EpisodeInfo, ExternalSubtitle, HwDecodeMode, InitOptions, PlayerController,
+    PlayerError, PlayerEvent, PlayerSession, PlayerSettings, PlayerStore, PositionKey,
+    QualityVariant, SeekPrecision, StreamHeaders,
 };
 use serde_json::json;
 use std::any::Any;
@@ -79,16 +80,40 @@ pub struct PlayerSessionRequest {
 impl PlayerSessionRequest {
     fn into_session(self) -> FfiResultInner<PlayerSession> {
         let mut s = PlayerSession::new(self.url, self.title);
-        s.headers = StreamHeaders::new(self.headers.into_iter().map(|h| (h.name, h.value))).map_err(|e| e.to_string())?;
+        s.headers = StreamHeaders::new(self.headers.into_iter().map(|h| (h.name, h.value)))
+            .map_err(|e| e.to_string())?;
         s.start = self.start_secs.max(0.0);
-        s.subtitles = self.subtitles.into_iter().map(|t| ExternalSubtitle { url: t.url, label: t.label, lang: t.lang }).collect();
-        s.variants = self.variants.into_iter().map(|v| QualityVariant { label: v.label, url: v.url }).collect();
+        s.subtitles = self
+            .subtitles
+            .into_iter()
+            .map(|t| ExternalSubtitle {
+                url: t.url,
+                label: t.label,
+                lang: t.lang,
+            })
+            .collect();
+        s.variants = self
+            .variants
+            .into_iter()
+            .map(|v| QualityVariant {
+                label: v.label,
+                url: v.url,
+            })
+            .collect();
         s.quality = self.quality;
         let span = |x: Option<PlayerSkipSpan>| x.map(|x| (x.start, x.end));
-        let markers = SkipMarkers { opening: span(self.opening), ending: span(self.ending), recap: span(self.recap) };
+        let markers = SkipMarkers {
+            opening: span(self.opening),
+            ending: span(self.ending),
+            recap: span(self.recap),
+        };
         s.markers = (!markers.is_empty()).then_some(markers);
         if self.release_id != 0 {
-            s.position_key = Some(PositionKey { release_id: self.release_id, source_id: self.source_id, position: self.position });
+            s.position_key = Some(PositionKey {
+                release_id: self.release_id,
+                source_id: self.source_id,
+                position: self.position,
+            });
             s.episode = Some(EpisodeInfo {
                 release_id: self.release_id,
                 source_id: self.source_id,
@@ -128,9 +153,10 @@ impl SurfaceKind {
     }
 }
 
-/// Сколько ждём подтверждения отпускания поверхности. Таймаут — защита от зависания UI-потока, а не замена подтверждению:
-/// при истечении поверхность остаётся живой (`retired`) до `close()`.
-const VO_RELEASE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Сколько ждём подтверждения отпускания поверхности. Таймаут **не считается** подтверждением: при его истечении включается
+/// аварийный сценарий (`hard_reset_locked`) — экземпляр mpv уничтожается целиком (`mpv_terminate_destroy`), после чего
+/// видеовыход заведомо не существует, а серия перезапускается на новом экземпляре с той же позиции.
+const VO_RELEASE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 pub(crate) type Factory = Box<
     dyn Fn(
@@ -152,6 +178,8 @@ struct Slot {
     pip_supported: bool,
     pip_active: bool,
     last_surface_error: Option<String>,
+    /// Аварийное пересоздание mpv случилось на паузе пользователя: после перезапуска серии пауза восстанавливается.
+    resume_paused: bool,
 }
 
 struct Attached {
@@ -163,7 +191,8 @@ struct Attached {
 #[derive(Default)]
 struct Surface {
     attached: Option<Attached>,
-    /// Поверхности, отпускание которых не подтверждено: остаются живыми до `close()`.
+    /// Поверхности, отпускание которых не подтверждено: остаются живыми, пока mpv не будет уничтожен
+    /// (`hard_reset_locked`) либо не придёт подтверждение при следующей попытке.
     retired: Vec<SurfaceToken>,
     size: Option<(i32, i32)>,
     /// iOS: последний переданный слой (тот же указатель повторно не устанавливается).
@@ -180,7 +209,11 @@ pub struct PlayerHandle {
     slot: Mutex<Slot>,
     surface: Mutex<Surface>,
     /// Растёт при каждом detach/close: attach, начатый раньше, прерывается на ближайшей контрольной точке.
+    /// Вызывающий читает его **в момент `surfaceCreated`** (`surface_seq`) и передаёт в `attach_surface_at`, поэтому
+    /// `surfaceDestroyed`, случившийся между созданием поверхности и началом attach, не теряется.
     detach_seq: AtomicU64,
+    /// Таймаут ожидания подтверждения отпускания VO, мс (в тестах уменьшается).
+    vo_timeout_ms: AtomicU64,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -247,9 +280,11 @@ impl PlayerHandle {
                 pip_supported: false,
                 pip_active: false,
                 last_surface_error: None,
+                resume_paused: false,
             }),
             surface: Mutex::new(Surface::default()),
             detach_seq: AtomicU64::new(0),
+            vo_timeout_ms: AtomicU64::new(VO_RELEASE_TIMEOUT.as_millis() as u64),
         });
         lock(registry()).insert(id, Arc::downgrade(&h));
         h
@@ -295,13 +330,38 @@ impl PlayerHandle {
     /// iOS: `wid` — `CAMetalLayer*`; нужен до инициализации mpv. Вызывающая сторона держит слой живым до подтверждённого
     /// `detach_surface` / `close`.
     pub(crate) fn attach_surface(&self, wid: i64, token: SurfaceToken) -> Result<(), String> {
-        let seq = self.detach_seq.load(Ordering::Acquire);
+        self.attach_surface_at(wid, token, self.surface_seq())
+    }
+
+    /// Текущее «поколение» поверхности. Читается **до** передачи поверхности в attach (в `surfaceCreated`, на потоке UI):
+    /// если до начала attach пришёл `surfaceDestroyed`, значение изменится и attach откажется использовать мёртвую Surface.
+    pub(crate) fn surface_seq(&self) -> u64 {
+        self.detach_seq.load(Ordering::Acquire)
+    }
+
+    /// То же, что `attach_surface`, но с явным поколением, зафиксированным при создании поверхности.
+    pub(crate) fn attach_surface_at(
+        &self,
+        wid: i64,
+        token: SurfaceToken,
+        seq: u64,
+    ) -> Result<(), String> {
         let mut sf = lock(&self.surface);
         let result = self.attach_locked(&mut sf, wid, token, seq);
         if let Err(e) = &result {
             self.fail_surface(e.clone());
         }
         result
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_vo_timeout(&self, t: Duration) {
+        self.vo_timeout_ms
+            .store(t.as_millis() as u64, Ordering::Release);
+    }
+
+    fn vo_timeout(&self) -> Duration {
+        Duration::from_millis(self.vo_timeout_ms.load(Ordering::Acquire))
     }
 
     fn attach_locked(
@@ -314,11 +374,18 @@ impl PlayerHandle {
         if self.is_closed() {
             return Err("плеер закрыт".into());
         }
-        // 1. Прежняя поверхность (поворот, пересоздание SurfaceView) отпускается ДО использования новой.
-        if !self.release_locked(sf) {
-            return Err("предыдущая поверхность ещё используется видеовыходом".into());
-        }
         let aborted = || self.detach_seq.load(Ordering::Acquire) != seq;
+        // Поверхность уничтожена ещё до начала attach (`surfaceDestroyed` после `surfaceCreated`): токен просто освобождается
+        // при возврате — mpv её не видел.
+        if aborted() {
+            return Err("поверхность уничтожена до начала подключения".into());
+        }
+        // 1. Прежняя поверхность (поворот, пересоздание SurfaceView) отпускается ДО использования новой.
+        //    Не удалось подтвердить за таймаут — аварийный сценарий: mpv уничтожается и создаётся заново (серия
+        //    перезапускается с той же позиции). Использовать новую поверхность рядом с неподтверждённой старой нельзя.
+        if !self.release_locked(sf) {
+            self.hard_reset_locked(sf);
+        }
         match self.controller() {
             Some(c) => {
                 if aborted() {
@@ -359,6 +426,10 @@ impl PlayerHandle {
                             c.shutdown();
                             return Err(e.to_string());
                         }
+                        // Серия перезапущена после аварийного пересоздания: пауза пользователя сохраняется.
+                        if std::mem::take(&mut slot.resume_paused) {
+                            let _ = c.pause();
+                        }
                     }
                     slot.controller = Some(c.clone());
                 }
@@ -397,7 +468,10 @@ impl PlayerHandle {
                 // Запись до первого изменения mpv: любой сбой ниже освобождает поверхность через `release_locked`.
                 sf.attached = Some(Attached { token });
                 if let Err(e) = bind_android(c, wid) {
-                    self.release_locked(sf);
+                    // Откат: частично включённый VO нужно подтверждённо выключить; не вышло — пересоздаём mpv.
+                    if !self.release_locked(sf) {
+                        self.hard_reset_locked(sf);
+                    }
                     return Err(e);
                 }
             }
@@ -456,30 +530,77 @@ impl PlayerHandle {
         confirmed
     }
 
+    /// Просит mpv отпустить видеовыход и ждёт подтверждения. `true` — только если mpv **принял** команду (ошибка команды —
+    /// не подтверждение, закрытый mpv считается подтверждением) и `current-vo` стал пустым/`null`.
     fn disable_output(&self, c: &PlayerController) -> bool {
         let be = c.backend();
-        match self.kind {
+        let accepted =
+            |r: anilot_player::Result<()>| matches!(r, Ok(()) | Err(PlayerError::Closed));
+        let ok = match self.kind {
             SurfaceKind::AndroidSurface => {
-                let _ = be.set_property("vo", "null");
+                let ok = accepted(be.set_property("vo", "null"));
+                // `force-window` лишь не даёт `vo=null` открыть окно; при `vo=null` surface не используется в любом случае.
                 let _ = be.set_property("force-window", "no");
+                ok
             }
             SurfaceKind::MetalLayer => {
                 // GPU недоступен в фоне: видеодорожка выключается, звук продолжает играть.
-                let _ = be.set_property("vid", "no");
+                let ok = accepted(be.set_property("vid", "no"));
                 let _ = be.set_property("force-window", "no");
+                ok
             }
+        };
+        if !ok {
+            return false;
         }
-        c.wait_video_output_released(VO_RELEASE_TIMEOUT)
-            .unwrap_or(false)
+        let released = c
+            .wait_video_output_released(self.vo_timeout())
+            .unwrap_or(false);
+        if released && self.kind == SurfaceKind::AndroidSurface {
+            // Как в mpv-android: после отпускания VO `wid` обнуляется, чтобы в mpv не осталось указателя на освобождаемый `Surface`.
+            // VO уже подтверждённо `null`, поэтому сбой этой команды безопасен и не отменяет подтверждения.
+            let _ = be.set_option_i64("wid", 0);
+        }
+        released
+    }
+
+    /// Аварийный сценарий: видеовыход не удалось безопасно отключить. Экземпляр mpv уничтожается целиком
+    /// (`PlayerController::shutdown` возвращается только после `mpv_terminate_destroy`), и лишь затем освобождаются все
+    /// поверхности — в том числе неподтверждённые. Серия (с позицией и паузой) сохраняется в `slot.pending` и стартует на
+    /// новом экземпляре при ближайшем attach. Вызывается под блокировкой жизненного цикла (`surface`).
+    fn hard_reset_locked(&self, sf: &mut Surface) {
+        let controller = {
+            let mut slot = lock(&self.slot);
+            let controller = slot.controller.take();
+            if let Some(c) = &controller {
+                // Подписчик старого контроллера отключается: `Closed` старого экземпляра не должен выглядеть как закрытие плеера.
+                slot.events = None;
+                if let Some((session, paused)) = c.resume_point() {
+                    slot.pending = Some(session);
+                    slot.resume_paused = paused;
+                }
+            }
+            controller
+        };
+        if let Some(c) = controller {
+            c.shutdown(); // блокирует до уничтожения mpv; slot не удерживается
+        }
+        sf.attached = None;
+        sf.retired.clear();
+        sf.last_wid = None;
     }
 
     /// Поверхность уничтожена (Android: `surfaceDestroyed`, iOS: уход в фон / закрытие View). Воспроизведение звука продолжается.
-    /// Возвращает `true`, если движок подтвердил, что поверхность больше не используется. До этого момента вызывающая
-    /// сторона обязана держать нативный объект живым (на Android — до возврата из `surfaceDestroyed`; Rust хранит `GlobalRef` сам).
+    /// Возвращает `true`, когда поверхность больше **не используется**: либо mpv подтвердил отпускание видеовыхода, либо — если
+    /// подтверждения не было за таймаут или mpv отверг команду — экземпляр mpv уничтожен (аварийный сценарий, серия
+    /// перезапустится при следующем attach). `false` не возвращается: после этого вызова вызывающий может освобождать нативный объект.
     pub(crate) fn detach_surface(&self) -> bool {
         self.detach_seq.fetch_add(1, Ordering::AcqRel);
         let mut sf = lock(&self.surface);
-        self.release_locked(&mut sf)
+        if !self.release_locked(&mut sf) {
+            self.hard_reset_locked(&mut sf);
+        }
+        true
     }
 
     pub(crate) fn surface_resized(&self, w: i32, h: i32) {
@@ -512,14 +633,38 @@ fn precision(s: &str) -> SeekPrecision {
 fn event_json(e: &PlayerEvent) -> serde_json::Value {
     match e {
         PlayerEvent::Snapshot(s) => json!({"type": "snapshot", "snapshot": s}),
-        PlayerEvent::PlaybackError { message, will_retry, close } => json!({"type": "error", "message": message, "will_retry": will_retry, "close": close}),
-        PlayerEvent::CommandFailed { command, message } => json!({"type": "command_failed", "command": command, "message": message}),
-        PlayerEvent::ShaderError { message } => json!({"type": "shader_error", "message": message}),
-        PlayerEvent::Skipped { kind, to } => json!({"type": "skipped", "kind": kind, "to": to}),
-        PlayerEvent::WatchedThreshold { episode, position, duration } => {
-            json!({"type": "watched", "episode": episode, "position": position, "duration": duration})
+        PlayerEvent::PlaybackError {
+            session_id,
+            message,
+            will_retry,
+            close,
+        } => {
+            json!({"type": "error", "session_id": session_id, "message": message, "will_retry": will_retry, "close": close})
         }
-        PlayerEvent::EndReached { episode, next_episode } => json!({"type": "ended", "episode": episode, "next_episode": next_episode}),
+        PlayerEvent::CommandFailed { command, message } => {
+            json!({"type": "command_failed", "command": command, "message": message})
+        }
+        PlayerEvent::ShaderError { message } => json!({"type": "shader_error", "message": message}),
+        PlayerEvent::Skipped {
+            session_id,
+            kind,
+            to,
+        } => json!({"type": "skipped", "session_id": session_id, "kind": kind, "to": to}),
+        PlayerEvent::WatchedThreshold {
+            session_id,
+            episode,
+            position,
+            duration,
+        } => {
+            json!({"type": "watched", "session_id": session_id, "episode": episode, "position": position, "duration": duration})
+        }
+        PlayerEvent::EndReached {
+            session_id,
+            episode,
+            next_episode,
+        } => {
+            json!({"type": "ended", "session_id": session_id, "episode": episode, "next_episode": next_episode})
+        }
         PlayerEvent::Closed => json!({"type": "closed"}),
     }
 }
@@ -572,7 +717,13 @@ impl PlayerHandle {
         self.with_ctl(|c| c.seek_by(delta, precision(&mode)))
     }
     pub fn frame_step(&self, forward: bool) -> FfiResult<()> {
-        self.with_ctl(|c| if forward { c.frame_step() } else { c.frame_back_step() })
+        self.with_ctl(|c| {
+            if forward {
+                c.frame_step()
+            } else {
+                c.frame_back_step()
+            }
+        })
     }
     pub fn set_speed(&self, v: f64) -> FfiResult<()> {
         self.with_ctl(|c| c.set_speed(v))
@@ -620,7 +771,8 @@ impl PlayerHandle {
     }
     /// Совместимость профиля с текущим GPU-бэкендом (JSON `Compat`).
     pub fn shader_compat(&self, id: String) -> FfiResult<String> {
-        self.with_ctl(|c| Ok(c.shader_compat(&id))).and_then(|v| js(&v))
+        self.with_ctl(|c| Ok(c.shader_compat(&id)))
+            .and_then(|v| js(&v))
     }
     pub fn set_shader_profile(&self, id: Option<String>) -> FfiResult<()> {
         self.with_ctl(|c| c.set_shader_profile(id))
@@ -689,7 +841,9 @@ impl PlayerHandle {
     /// Накопленные события (JSON-массив). Снимки объединены: в пакете не больше одного, последний.
     pub fn poll_events(&self) -> FfiResult<String> {
         let slot = lock(&self.slot);
-        let Some(rx) = &slot.events else { return Ok("[]".into()) };
+        let Some(rx) = &slot.events else {
+            return Ok("[]".into());
+        };
         let mut out = Vec::new();
         let mut last_snapshot = None;
         for ev in rx.try_iter() {

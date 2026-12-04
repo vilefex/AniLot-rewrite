@@ -24,6 +24,8 @@ import kotlinx.serialization.json.booleanOrNull
 
 @Serializable data class PSnapshot(
     val state: String = "Idle",
+    /** Поколение воспроизведения (`session_id` Rust-ядра): растёт при каждом open / повторе / смене качества. */
+    @SerialName("session_id") val sessionId: Long = 0,
     val title: String = "",
     val position: Double = 0.0,
     val duration: Double = 0.0,
@@ -58,10 +60,13 @@ import kotlinx.serialization.json.booleanOrNull
 
 sealed interface PlayerEventUi {
     data class Snapshot(val s: PSnapshot) : PlayerEventUi
-    data class Error(val message: String, val willRetry: Boolean, val close: Boolean) : PlayerEventUi
-    /** [position] — секунды воспроизведения; [episodePosition] — номер серии, для которой событие возникло (не «текущая на экране»). */
-    data class Watched(val position: Double, val episodePosition: Long?, val releaseId: Long?, val sourceId: Long?) : PlayerEventUi
-    data class Ended(val nextEpisode: Boolean, val episodePosition: Long?) : PlayerEventUi
+    data class Error(val message: String, val willRetry: Boolean, val close: Boolean, val sessionId: Long = 0) : PlayerEventUi
+    /**
+     * [position] — секунды воспроизведения; [episodePosition] — номер серии, для которой событие возникло (не «текущая на экране»);
+     * [sessionId] — поколение воспроизведения (`0` — неизвестно).
+     */
+    data class Watched(val position: Double, val episodePosition: Long?, val releaseId: Long?, val sourceId: Long?, val sessionId: Long = 0) : PlayerEventUi
+    data class Ended(val nextEpisode: Boolean, val episodePosition: Long?, val releaseId: Long? = null, val sourceId: Long? = null, val sessionId: Long = 0) : PlayerEventUi
     data class ShaderError(val message: String) : PlayerEventUi
 }
 
@@ -81,14 +86,15 @@ object PlayerJson {
             fun flag(k: String) = o[k]?.jsonPrimitive?.booleanOrNull ?: false
             val ep = o["episode"] as? JsonObject
             fun epLong(k: String) = ep?.get(k)?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+            fun sid() = o["session_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
             when (str("type")) {
                 "snapshot" -> PlayerEventUi.Snapshot(json.decodeFromJsonElement(PSnapshot.serializer(), o["snapshot"]!!))
-                "error" -> PlayerEventUi.Error(str("message"), flag("will_retry"), flag("close"))
+                "error" -> PlayerEventUi.Error(str("message"), flag("will_retry"), flag("close"), sid())
                 "watched" -> PlayerEventUi.Watched(
                     o["position"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: 0.0,
-                    epLong("position"), epLong("release_id"), epLong("source_id"),
+                    epLong("position"), epLong("release_id"), epLong("source_id"), sid(),
                 )
-                "ended" -> PlayerEventUi.Ended(flag("next_episode"), epLong("position"))
+                "ended" -> PlayerEventUi.Ended(flag("next_episode"), epLong("position"), epLong("release_id"), epLong("source_id"), sid())
                 "shader_error" -> PlayerEventUi.ShaderError(str("message"))
                 else -> null
             }

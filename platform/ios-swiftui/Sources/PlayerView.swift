@@ -122,12 +122,20 @@ final class PlayerModel: ObservableObject {
     private var started = false
     private var closed = false
     private var stepping = false
-    private var watchedSent = Set<Int64>()
+    /// «Просмотрено» уходит один раз на серию `(релиз, источник, номер)`.
+    private var watchedSent = Set<String>()
+    /// Автопереход — один раз на поколение воспроизведения (`session_id` ядра).
+    private var lastAutoNextSession: Int64 = 0
 
     // Владение видеоповерхностью. `layer` — СИЛЬНАЯ ссылка: CAMetalLayer живёт, пока mpv может им пользоваться, даже если
     // UIView уже уничтожен. Освобождается только после подтверждённого detach или после завершения close() (mpv уничтожен).
     private enum SurfaceState { case none, attached, detached, stuck }
     private var layer: CAMetalLayer?
+    /// Новый слой, пришедший от SwiftUI, пока старый ещё подключён к mpv: сначала старый отключается и подтверждается,
+    /// и только потом новый подключается (сильную ссылку на старый слой нельзя просто перезаписать).
+    private var nextLayer: CAMetalLayer?
+    /// Старые слои, отпускание которых mpv не подтвердил: живут до завершения `close()` (mpv уничтожен).
+    private var retainedLayers: [CAMetalLayer] = []
     private var layerViewGone = false
     private var surfaceState = SurfaceState.none
     private var surfaceBusy = false
@@ -182,6 +190,8 @@ final class PlayerModel: ObservableObject {
             let episode = ev["episode"] as? [String: Any]
             let episodePosition = (episode?["position"] as? NSNumber)?.int64Value
             let episodeRelease = (episode?["release_id"] as? NSNumber)?.int64Value
+            let episodeSource = (episode?["source_id"] as? NSNumber)?.int64Value
+            let sessionId = (ev["session_id"] as? NSNumber)?.int64Value ?? 0
             switch ev["type"] as? String {
             case "snapshot":
                 if let s = ev["snapshot"], let data = try? JSONSerialization.data(withJSONObject: s),
@@ -193,12 +203,17 @@ final class PlayerModel: ObservableObject {
             case "watched":
                 // Номер серии берётся из события, а не из `current`: после перехода «текущая» уже другая;
                 // повторно одна серия не отправляется.
-                if let p = episodePosition, episodeRelease == nil || episodeRelease == current.releaseId, watchedSent.insert(p).inserted {
+                if let p = episodePosition, episodeRelease == nil || episodeRelease == current.releaseId,
+                   watchedSent.insert("\(episodeRelease ?? current.releaseId)/\(episodeSource ?? current.sourceId)/\(p)").inserted {
                     onWatched?(p)
                 }
             case "ended":
                 // Конец устаревшей серии (событие пришло после перехода) не вызывает лишний переход.
-                if (ev["next_episode"] as? Bool) == true, episodePosition == nil || episodePosition == current.position {
+                if (ev["next_episode"] as? Bool) == true,
+                   episodePosition == nil || episodePosition == current.position,
+                   episodeRelease == nil || episodeRelease == current.releaseId,
+                   sessionId == 0 || sessionId != lastAutoNextSession {
+                    if sessionId != 0 { lastAutoNextSession = sessionId }
                     Task { await stepEpisode(1) }
                 }
             default: break
@@ -239,18 +254,26 @@ final class PlayerModel: ObservableObject {
     // MARK: Видеоповерхность
 
     /// View создан (или создан заново): модель удерживает слой и, если нужно, подключает его.
+    /// Если SwiftUI создал НОВЫЙ слой, пока старый подключён к mpv, замена идёт последовательно: старый слой остаётся
+    /// сильной ссылкой → видеовыход отключается и подтверждается → подключается новый → старый освобождается.
     func viewReady(_ newLayer: CAMetalLayer) {
         guard !closed else { return }
-        if layer === newLayer { layerViewGone = false; syncSurface(); return }
-        layer = newLayer
-        layerViewGone = false
-        attachFailed = false
+        if layer === newLayer { nextLayer = nil; layerViewGone = false; syncSurface(); return }
+        if nextLayer === newLayer { syncSurface(); return }
+        if layer == nil {
+            layer = newLayer
+            layerViewGone = false
+            attachFailed = false
+        } else {
+            nextLayer = newLayer      // прежний (`layer`) не трогаем, пока mpv может им пользоваться
+        }
         syncSurface()
     }
 
     /// View уничтожается (`dismantleUIView`). Слой остаётся живым, пока mpv не подтвердит отпускание.
     func viewGone(_ gone: CAMetalLayer) {
-        guard layer === gone else { return }
+        if nextLayer === gone { nextLayer = nil; return }      // ещё не подключался — освобождать безопасно
+        guard layer === gone else { return }                   // уже заменён: старый слой удерживает модель
         layerViewGone = true
         syncSurface()
     }
@@ -266,7 +289,8 @@ final class PlayerModel: ObservableObject {
     /// сходятся к одному подключению: после завершения операции состояние пересчитывается заново.
     private func syncSurface() {
         guard !closed, !surfaceBusy else { return }
-        let want = wantVideo && layer != nil && !layerViewGone
+        let swapping = nextLayer != nil
+        let want = wantVideo && layer != nil && !layerViewGone && !swapping
         let id = playerId
         if want, surfaceState != .attached, !attachFailed, let l = layer {
             surfaceBusy = true
@@ -281,9 +305,20 @@ final class PlayerModel: ObservableObject {
                 let confirmed = anilot_player_detach_surface(id)
                 Task { @MainActor in self?.detachFinished(confirmed) }
             }
-        } else if layerViewGone, surfaceState != .attached, surfaceState != .stuck, !surfaceBusy {
-            layer = nil      // подключения нет и подтверждено, что слой не используется
-            layerViewGone = false
+        } else if surfaceState != .attached {
+            // Слой сейчас не используется mpv (или его отпускание не подтверждено и он удержан).
+            if let next = nextLayer {
+                if surfaceState == .stuck, let old = layer { retainedLayers.append(old) }   // не освобождаем до close()
+                layer = next
+                nextLayer = nil
+                layerViewGone = false
+                attachFailed = false
+                if surfaceState == .stuck { surfaceState = .none }
+                syncSurface()
+            } else if layerViewGone, surfaceState != .stuck {
+                layer = nil      // подключения нет и подтверждено, что слой не используется
+                layerViewGone = false
+            }
         }
     }
 
@@ -305,17 +340,23 @@ final class PlayerModel: ObservableObject {
         syncSurface()
     }
 
-    /// Идемпотентно. Слой освобождается только после того, как Rust завершил `close()` (потоки остановлены, mpv уничтожен).
+    /// Идемпотентно. Слои освобождаются только после того, как Rust завершил `close()` (потоки остановлены, mpv уничтожен).
     func close() {
         guard !closed else { return }
         closed = true
         poller?.cancel()
         let h = handle
+        // Замыкание САМО удерживает всё, что может использовать mpv: PlayerModel (и слабая ссылка `self`) может быть уничтожен
+        // раньше, чем завершится `mpv_terminate_destroy`, и вместе с моделью исчез бы CAMetalLayer.
+        let held = LayerHold(([layer, nextLayer].compactMap { $0 }) + retainedLayers)
         // Остановка потоков и mpv_terminate_destroy — вне главного потока; `close()` ждёт уже идущие attach/detach.
         Task.detached { [weak self] in
             h.close()
+            withExtendedLifetime(held) {}   // слои живы до этой точки: mpv уже уничтожен (`held` захвачен замыканием, а не `self`)
             await MainActor.run {
                 self?.layer = nil
+                self?.nextLayer = nil
+                self?.retainedLayers.removeAll()
                 self?.surfaceState = .none
             }
         }
@@ -323,6 +364,13 @@ final class PlayerModel: ObservableObject {
 }
 
 // MARK: - Нативная видеоповерхность
+
+/// Контейнер сильных ссылок на `CAMetalLayer` для фоновой задачи закрытия. Слои только удерживаются (не читаются и не меняются)
+/// до завершения `mpv_terminate_destroy`, поэтому передача между потоками безопасна.
+private final class LayerHold: @unchecked Sendable {
+    let layers: [CAMetalLayer]
+    init(_ layers: [CAMetalLayer]) { self.layers = layers }
+}
 
 /// Вид с `CAMetalLayer`: именно этот слой получает libmpv (MPVKit, Vulkan поверх MoltenVK).
 /// Вид не владеет временем жизни слоя для mpv: слой удерживает `PlayerModel`.

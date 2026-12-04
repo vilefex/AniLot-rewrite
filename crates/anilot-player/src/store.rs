@@ -23,7 +23,13 @@ impl PlayerStore for CoreStore {
 
     fn save_position(&self, key: &PositionKey, secs: f64) {
         // Запись идёт в память, на диск — в фоновом потоке `Storage` (не на каждый кадр).
-        settings::save_position(&self.storage, key.release_id, key.source_id, key.position, secs);
+        settings::save_position(
+            &self.storage,
+            key.release_id,
+            key.source_id,
+            key.position,
+            secs,
+        );
     }
 
     fn save_settings(&self, s: &PlayerSettings) {

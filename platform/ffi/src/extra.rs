@@ -23,7 +23,11 @@ impl Engine {
         if let Ok(rd) = std::fs::read_dir(dir) {
             for e in rd.flatten() {
                 if let Ok(m) = e.metadata() {
-                    total += if m.is_dir() { Self::dir_size(&e.path()) } else { m.len() };
+                    total += if m.is_dir() {
+                        Self::dir_size(&e.path())
+                    } else {
+                        m.len()
+                    };
                 }
             }
         }
@@ -84,12 +88,20 @@ impl Engine {
     }
 
     /// Путь к скачанной серии (если она есть на устройстве).
-    pub fn downloaded_path(&self, release_id: i64, source_id: i64, position: i32) -> Option<String> {
+    pub fn downloaded_path(
+        &self,
+        release_id: i64,
+        source_id: i64,
+        position: i32,
+    ) -> Option<String> {
         download::find(&self.storage, release_id, source_id, position).map(|d| d.path)
     }
 
     pub fn download_remove(&self, path: String) {
-        if let Some(item) = download::list(&self.storage).into_iter().find(|d| d.path == path) {
+        if let Some(item) = download::list(&self.storage)
+            .into_iter()
+            .find(|d| d.path == path)
+        {
             download::remove(&self.storage, &item);
             self.storage.flush();
         }
@@ -116,7 +128,9 @@ impl Engine {
             return js(&Value::Null);
         };
         match aniskip::fetch_markers(&self.http_slow, &self.storage, mal, episode) {
-            Some(m) => js(&json!({"mal_id": mal, "opening": m.opening, "ending": m.ending, "recap": m.recap})),
+            Some(m) => js(
+                &json!({"mal_id": mal, "opening": m.opening, "ending": m.ending, "recap": m.recap}),
+            ),
             None => js(&Value::Null),
         }
     }
@@ -140,7 +154,9 @@ impl Engine {
     pub fn shiki_authorize_url(&self) -> FfiResult<String> {
         let shiki = self.shiki();
         if shiki.client_id.is_empty() || shiki.client_secret.is_empty() {
-            return Err(err("Укажите Client ID и Client Secret приложения Shikimori"));
+            return Err(err(
+                "Укажите Client ID и Client Secret приложения Shikimori",
+            ));
         }
         Ok(shiki.authorize_url())
     }
@@ -175,7 +191,9 @@ impl Engine {
             st.settings.save(&self.storage);
             st.settings.sync_progress
         };
-        self.sync.start(self.shiki(), client, Some(nickname), sync_progress).map_err(err)
+        self.sync
+            .start(self.shiki(), client, Some(nickname), sync_progress)
+            .map_err(err)
     }
 
     /// Экспорт списков Anixart → Shikimori (нужна авторизация в обоих сервисах).
@@ -189,7 +207,9 @@ impl Engine {
             return Err(err("Сначала войдите через Shikimori"));
         }
         let sync_progress = self.st().settings.sync_progress;
-        self.sync.start(shiki, client, None, sync_progress).map_err(err)
+        self.sync
+            .start(shiki, client, None, sync_progress)
+            .map_err(err)
     }
 
     pub fn shiki_status(&self) -> FfiResult<String> {
@@ -203,11 +223,19 @@ impl Engine {
     // ───────── Профили, друзья ─────────
 
     pub fn profile_list(&self, profile_id: i64, status: i32, page_no: i32) -> FfiResult<String> {
-        page(self.client().profile_list(profile_id, ListStatus::from_id(status), page_no).map_err(err)?)
+        page(
+            self.client()
+                .profile_list(profile_id, ListStatus::from_id(status), page_no)
+                .map_err(err)?,
+        )
     }
 
     pub fn profile_votes(&self, profile_id: i64, page_no: i32) -> FfiResult<String> {
-        page(self.client().profile_votes(profile_id, page_no).map_err(err)?)
+        page(
+            self.client()
+                .profile_votes(profile_id, page_no)
+                .map_err(err)?,
+        )
     }
 
     pub fn friends(&self, profile_id: i64, page_no: i32) -> FfiResult<String> {
@@ -217,7 +245,11 @@ impl Engine {
     /// Отправляет (`send = true`) или отзывает заявку. Возвращает новый статус дружбы (`-1` — никаких).
     pub fn friend_request(&self, profile_id: i64, send: bool) -> FfiResult<i32> {
         let c = self.client();
-        let status = if send { c.friend_request_send(profile_id) } else { c.friend_request_remove(profile_id) };
+        let status = if send {
+            c.friend_request_send(profile_id)
+        } else {
+            c.friend_request_remove(profile_id)
+        };
         Ok(status.map_err(err)?.unwrap_or(-1))
     }
 
@@ -239,12 +271,19 @@ impl Engine {
         let p = self.client().channel_articles(id, page_no).map_err(err)?;
         let has_next = p.has_next();
         let items: Vec<Value> = p.items.iter().map(article_json).collect::<FfiResult<_>>()?;
-        js(&json!({"items": items, "page": p.page, "total_pages": p.total_pages, "total_count": p.total_count, "has_next": has_next}))
+        js(
+            &json!({"items": items, "page": p.page, "total_pages": p.total_pages, "total_count": p.total_count, "has_next": has_next}),
+        )
     }
 
     pub fn channel_subscribe(&self, id: i64, on: bool) -> FfiResult<()> {
         let c = self.client();
-        if on { c.channel_subscribe(id) } else { c.channel_unsubscribe(id) }.map_err(err)
+        if on {
+            c.channel_subscribe(id)
+        } else {
+            c.channel_unsubscribe(id)
+        }
+        .map_err(err)
     }
 
     pub fn channels_subscribed(&self, page_no: i32) -> FfiResult<String> {
@@ -270,11 +309,15 @@ impl Engine {
     }
 
     pub fn mark_all_watched(&self, release_id: i64, source_id: i64) -> FfiResult<()> {
-        self.client().mark_all_watched(release_id, source_id).map_err(err)
+        self.client()
+            .mark_all_watched(release_id, source_id)
+            .map_err(err)
     }
 
     pub fn unmark_watched(&self, release_id: i64, source_id: i64, position: i32) -> FfiResult<()> {
-        self.client().unmark_watched(release_id, source_id, position).map_err(err)
+        self.client()
+            .unmark_watched(release_id, source_id, position)
+            .map_err(err)
     }
 
     // ───────── Обновления ─────────
