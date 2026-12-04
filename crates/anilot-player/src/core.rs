@@ -33,6 +33,10 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(10);
 const SESSION_ID_STRIDE: u64 = 1 << 32;
 static NEXT_SESSION_BASE: AtomicU64 = AtomicU64::new(0);
 
+fn next_session_base() -> u64 {
+    NEXT_SESSION_BASE.fetch_add(SESSION_ID_STRIDE, Ordering::Relaxed)
+}
+
 #[derive(Default)]
 pub(crate) struct Flags {
     pub loaded: bool,
@@ -97,7 +101,7 @@ impl Core {
             dirty: true,
             last_publish: Instant::now() - PUBLISH_INTERVAL,
             revision: 0,
-            session_seq: NEXT_SESSION_BASE.fetch_add(SESSION_ID_STRIDE, Ordering::Relaxed),
+            session_seq: next_session_base(),
         }
     }
 
@@ -405,5 +409,18 @@ impl Engine {
             close,
         });
         self.publish(true);
+    }
+}
+
+
+#[cfg(test)]
+mod session_id_tests {
+    use super::*;
+
+    #[test]
+    fn engine_instances_receive_disjoint_session_id_ranges() {
+        let first = next_session_base();
+        let second = next_session_base();
+        assert!(second >= first + SESSION_ID_STRIDE);
     }
 }
