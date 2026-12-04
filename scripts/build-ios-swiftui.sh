@@ -17,6 +17,8 @@ mv -f "$APP/Generated/ffi/anilot_ffi.swift" "$APP/Generated/anilot_ffi.swift"
 mv -f "$APP/Generated/ffi/anilot_ffiFFI.modulemap" "$APP/Generated/ffi/module.modulemap"
 
 # 2. Статическая библиотека для устройства (и, по желанию, симулятора)
+# The target cdylib is an intermediate artifact; the shipped static archive
+# resolves mpv_* against MPVKit's XCFramework in the final Xcode link.
 cargo build --release --target aarch64-apple-ios
 mkdir -p "$APP/Libs/iphoneos"
 cp "target/aarch64-apple-ios/release/libanilot_ffi.a" "$APP/Libs/iphoneos/"
