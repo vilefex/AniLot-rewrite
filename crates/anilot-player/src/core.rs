@@ -9,6 +9,7 @@ use crate::state::*;
 use anilot_core::aniskip::{SkipKind as CoreSkip, SkipMarkers};
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,10 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Минимальный интервал между снимками для интерфейса (объединение событий).
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
 const SAVE_INTERVAL: Duration = Duration::from_secs(10);
+// Каждому экземпляру Engine выделяется отдельный диапазон session_id. После hard reset новый Engine
+// не должен повторно выдать ID старой сессии: UI использует его для фильтрации запоздавших событий.
+const SESSION_ID_STRIDE: u64 = 1 << 32;
+static NEXT_SESSION_BASE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default)]
 pub(crate) struct Flags {
@@ -92,7 +97,7 @@ impl Core {
             dirty: true,
             last_publish: Instant::now() - PUBLISH_INTERVAL,
             revision: 0,
-            session_seq: 0,
+            session_seq: NEXT_SESSION_BASE.fetch_add(SESSION_ID_STRIDE, Ordering::Relaxed),
         }
     }
 
