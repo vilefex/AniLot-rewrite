@@ -10,6 +10,7 @@
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg) | n7.1.1 (`db69d06`) | LGPL-2.1+ (`--disable-gpl --disable-nonfree --disable-version3`) | динамические библиотеки |
 | [libass](https://github.com/libass/libass) | 0.17.3 (`e46aede`) | ISC | динамически |
 | [libplacebo](https://github.com/haasn/libplacebo) | v7.349.0 (`1fd3c7b`) | LGPL-2.1+ | динамически |
+| [shaderc](https://github.com/google/shaderc) | Ubuntu 24.04 `libshaderc1` (2023.8-1build1) | Apache-2.0 | динамически; runtime-библиотека включается в Linux-архив |
 | FreeType / FriBidi / HarfBuzz | версии пакетов сборочной среды (MSYS2 / apt / Homebrew) | FTL или GPL-2 (на выбор: берём FTL) / LGPL-2.1+ / MIT | динамически, копируются в архив |
 | [mpv-android](https://github.com/mpv-android/mpv-android) buildscripts | `1d3d90a` | сам скрипт — MIT; результат — см. строки выше (проверяется `assert_lgpl`) | Android arm64 |
 | [MPVKit](https://github.com/mpvkit/MPVKit) | 0.40.0 (`3279468`), **LGPL-вариант** (без `enable-gpl`, не `MPVKit-GPL`) с патчем сборки: убран `--enable-nonfree` | LGPL-3.0 (FFmpeg собирается с `--enable-version3`; mpv — `-Dgpl=false`) | iOS, статически |
@@ -20,6 +21,7 @@
 
 ## Обязательства при распространении
 
+* **Apache-2.0 (shaderc).** Используется Linux-сборкой libplacebo для компиляции SPIR-V; фактический SONAME определяется по `DT_NEEDED` собранной `libplacebo` и включается в desktop-архив.
 * **LGPL (mpv, FFmpeg, libplacebo, MPVKit).** Библиотеки поставляются как отдельные динамические файлы рядом с приложением
   (Windows/Linux/macOS/Android), поэтому пользователь может заменить их собственной сборкой. Исходный код зафиксированных
   версий и скрипты сборки лежат в этом репозитории (`scripts/build-mpv/`) и у апстрима. Текст лицензий должен
@@ -40,7 +42,7 @@
 * **Двоичные релизы** не следует публиковать, пока не выполнены: (1) проверка полного списка зависимостей, попавших в
   архив (`ldd`/`otool -L`/список DLL), (2) приложение текстов лицензий каждой из них.
 
-* **Инструменты сборки (не поставляются).** meson ≥ 1.3.0 (требование mpv v0.40.0; в Ubuntu 22.04 apt даёт 0.61, поэтому CI ставит его через pip, а `common.sh::require_meson` проверяет версию), `libgnutls28-dev` для Linux-сборки FFmpeg (`desktop.sh` проверяет `gnutls.pc`).
+* **Инструменты сборки (не поставляются).** meson ≥ 1.3.0 (требование mpv v0.40.0; CI использует Ubuntu 24.04 и проверяет версию через `common.sh::require_meson`), `libgnutls28-dev` для Linux-сборки FFmpeg (`desktop.sh` проверяет `gnutls.pc`).
 * Коммиты `versions.env` (mpv v0.40.0, FFmpeg n7.1.1, libass 0.17.3, libplacebo v7.349.0, nv-codec-headers n12.2.72.0, MPVKit 0.40.0) сверены с `git ls-remote` апстримов при аудите; в MPVKit 0.40.0 подтверждено наличие `--enable-nonfree` в `ffmpegConfiguers`
   (патч `ios.sh` его убирает) и каталог результата `release/xcframework`. libsmbclient (GPL) входит в сборку MPVKit только при `enableGPL`.
 
