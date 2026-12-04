@@ -321,70 +321,66 @@ impl AnixartClient {
     // ───────────────────────── Авторизация ─────────────────────────
 
     pub fn sign_in(&self, login: &str, password: &str) -> Result<Session> {
-        // Код 1 («непредвиденная ошибка») на входе бывает у конкретного узла или формата запроса:
-        // раньше вход сдавался после одного повтора на одном и том же зеркале, и пользователь видел
-        // «код 1», хотя другое зеркало отвечало нормально. Теперь: быстрое зеркало → повтор →
-        // все остальные зеркала (форма, затем параметры в адресе, как в описании API).
-        let result = match self.sign_in_once(login, password) {
-            Err(Error::Api(1)) => {
-                std::thread::sleep(Duration::from_millis(700));
-                match self.sign_in_once(login, password) {
-                    Err(Error::Api(1)) => self.sign_in_everywhere(login, password),
-                    other => other,
-                }
-            }
-            other => other,
-        };
-        result.map_err(|e| match e {
-            Error::Api(1) => Error::msg(
-                "Anixart не принял вход (код 1). Проверьте логин и пароль; если они верны — смените зеркало \
-                 в настройках («Альтернативное подключение») или повторите позже",
-            ),
-            other => other,
-        })
-    }
+        // Для авторизации используем только документированный POST с URL-encoded телом.
+        // Пароль нельзя помещать в query string: URL может попасть в логи прокси и сервера.
+        // Сначала пробуем ранее выбранное/самое быстрое зеркало, затем остальные — по одному разу.
+        let preferred = self.base.trim_end_matches('/').to_string();
+        let mut bases = self.candidate_bases();
+        if let Some(fast) = self.pick_base() {
+            bases.retain(|base| base != &fast);
+            bases.insert(0, fast);
+        }
 
-    fn sign_in_once(&self, login: &str, password: &str) -> Result<Session> {
-        let resp = self.failover(|c| {
-            c.http.post_form(
-                &format!("{}/auth/signIn", c.base),
+        let mut code_one_hosts = Vec::new();
+        let mut last_error = None;
+        for base in bases {
+            let response = self.http.post_form(
+                &format!("{base}/auth/signIn"),
                 &[("login", login), ("password", password)],
                 &Self::headers(),
-            )
-        })?;
-        Self::parse_session(&resp)
-    }
+            );
 
-    /// Последняя попытка: каждое зеркало по очереди, сначала обычной формой, потом с параметрами в адресе.
-    fn sign_in_everywhere(&self, login: &str, password: &str) -> Result<Session> {
-        let mut last = Error::Api(1);
-        for base in self.candidate_bases() {
-            for as_query in [false, true] {
-                let sent = if as_query {
-                    let url = format!("{base}/auth/signIn?login={}&password={}", enc(login), enc(password));
-                    self.http.post_form(&url, &[], &Self::headers())
-                } else {
-                    self.http.post_form(
-                        &format!("{base}/auth/signIn"),
-                        &[("login", login), ("password", password)],
-                        &Self::headers(),
-                    )
-                };
-                let resp = match sent {
-                    Ok(r) => r,
-                    Err(e) => {
-                        last = e;
-                        continue;
-                    }
-                };
-                match Self::parse_session(&resp) {
-                    Err(Error::Api(1)) => last = Error::Api(1),
-                    Err(e @ (Error::Status(_) | Error::Network(_))) => last = e,
-                    other => return other,
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    last_error = Some(error);
+                    continue;
                 }
+            };
+
+            match Self::parse_session(&response) {
+                Ok(session) => {
+                    remember_base(&base, &preferred);
+                    return Ok(session);
+                }
+                Err(Error::Api(1)) => {
+                    // Это общая ошибка сервера, а не подтверждение неправильного логина/пароля.
+                    code_one_hosts.push(base);
+                }
+                Err(error @ (Error::Api(2) | Error::Api(3))) => return Err(error),
+                Err(error) => last_error = Some(error),
             }
         }
-        Err(last)
+
+        if !code_one_hosts.is_empty() {
+            let hosts = code_one_hosts
+                .iter()
+                .filter_map(|base| url::Url::parse(base).ok()?.host_str().map(str::to_string))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let suffix = if last_error.is_some() {
+                " Другие зеркала не ответили или вернули HTTP-ошибку."
+            } else {
+                ""
+            };
+            return Err(Error::msg(format!(
+                "Anixart вернул общую ошибку входа (code 1) на сервере: {hosts}.{suffix} \
+                 Это не означает, что логин или пароль неверны. Проверьте вход в официальном приложении Anixart \
+                 и повторите попытку позже."
+            )));
+        }
+
+        Err(last_error.unwrap_or_else(|| Error::msg("Не удалось подключиться к серверам Anixart")))
     }
 
     fn parse_session(resp: &crate::http::Response) -> Result<Session> {
