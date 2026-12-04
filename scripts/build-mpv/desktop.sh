@@ -87,7 +87,7 @@ fi
 FEATURES=(-Dlibmpv=true -Dcplayer=false -Dgpl=false -Dtests=false -Dlua=disabled -Djavascript=disabled -Dmanpage-build=disabled)
 case "$OS" in
   windows) FEATURES+=(-Dd3d11=enabled -Dwin32-threads=enabled) ;;
-  linux)   FEATURES+=(-Dx11=enabled -Dwayland=enabled -Dvaapi=enabled -Dvulkan=enabled) ;;
+  linux)   FEATURES+=(-Dx11=disabled -Dwayland=enabled -Dvaapi=enabled -Dvulkan=enabled) ;;
   macos)   FEATURES+=(-Dcocoa=enabled -Dmacos-cocoa-cb=enabled -Dvideotoolbox-gl=enabled) ;;
 esac
 msetup "$BUILD_ROOT/obj/mpv-$OS" "$BUILD_ROOT/src/mpv" --prefix="$PREFIX" --libdir=lib --buildtype=release "${FEATURES[@]}"
