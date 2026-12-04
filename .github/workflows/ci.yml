@@ -155,7 +155,7 @@ jobs:
               echo "$LIST" | grep -q -x -- "$f" || { echo "В архиве нет $f" >&2; exit 1; }
             done
             if [ "${RUNNER_OS}" = "Linux" ]; then
-              echo "$LIST" | grep -q -x -- "lib/libshaderc.so.1" || { echo "В архиве нет lib/libshaderc.so.1" >&2; exit 1; }
+              echo "$LIST" | grep -q -x -- "lib/libshaderc_shared.so.1" || { echo "В архиве нет lib/libshaderc.so.1" >&2; exit 1; }
             fi
             mkdir -p /tmp/check && tar -xzf ${{ matrix.artifact }}.tar.gz -C /tmp/check
             test -x /tmp/check/anilot
