@@ -231,7 +231,8 @@ private struct ReleaseBody: View {
             Text("Серий нет").foregroundStyle(.secondary).padding(16)
         } else {
             LazyVStack(spacing: 0) {
-                ForEach(model.episodes) { ep in
+                // У серий Anixart нет поля `id` (у всех он 0) — идентифицируем по номеру.
+                ForEach(model.episodes, id: \.position) { ep in
                     HStack {
                         Text(ep.displayName).foregroundStyle(ep.isWatched ? .secondary : .primary)
                         Spacer()
@@ -321,7 +322,7 @@ private struct ReleaseBody: View {
     }
 
     private func start(_ media: ResolvedMedia, _ url: String, _ ep: Episode) {
-        Players.launch(url: url, player: app.settings.player)
+        Players.launch(url: url, player: app.settings.player) { alertText = $0 }
         markWatchedIfNeeded(ep)
     }
 

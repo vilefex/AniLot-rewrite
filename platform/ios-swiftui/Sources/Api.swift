@@ -124,24 +124,52 @@ final class AppState: ObservableObject {
 
 /// Запуск внешних плееров (в приложении нет собственного декодера).
 enum Players {
+    /// - Parameter onFailure: текст для пользователя, если ни один из вариантов запуска не открылся.
     @MainActor
-    static func launch(url: String, player: String) {
-        let enc = url.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? url
+    static func launch(url rawUrl: String, player: String, onFailure: @escaping (String) -> Void = { _ in }) {
+        let url = sanitized(rawUrl)
+        guard !url.isEmpty else { onFailure("Пустая ссылка на видео"); return }
+        let enc = url.addingPercentEncoding(withAllowedCharacters: unreserved) ?? url
         switch player {
-        case "Vlc": open("vlc-x-callback://x-callback-url/stream?url=\(enc)", fallback: url)
-        case "Outplayer": open("outplayer://\(url)", fallback: url)
-        case "NPlayer": open("nplayer-\(url)", fallback: url)
-        case "CopyLink": UIPasteboard.general.string = url
-        default: open(url, fallback: url)
+        case "CopyLink":
+            UIPasteboard.general.string = url
+        case "Vlc":
+            open(["vlc-x-callback://x-callback-url/stream?url=\(enc)", "vlc://\(url)"], name: "VLC", copy: url, onFailure: onFailure)
+        case "Outplayer":
+            open(["outplayer://\(url)"], name: "Outplayer", copy: url, onFailure: onFailure)
+        case "NPlayer":
+            // nPlayer: схема `nplayer-` + исходная ссылка (`nplayer-https://…`).
+            open(["nplayer-\(url)"], name: "nPlayer", copy: url, onFailure: onFailure)
+        default:
+            open([url], name: "Системный плеер", copy: url, onFailure: onFailure)
         }
     }
 
+    private static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+    private static let urlSafe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%")
+
+    /// `URL(string:)` на iOS 16 возвращает nil для ссылок с пробелами, кириллицей и т. п. — тогда плеер молча не запускался.
+    private static func sanitized(_ s: String) -> String {
+        s.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.map { sc -> String in
+            urlSafe.contains(sc) ? String(sc) : (String(sc).addingPercentEncoding(withAllowedCharacters: unreserved) ?? "")
+        }.joined()
+    }
+
+    /// Пробует схемы по очереди. `canOpenURL` не используем: он требует `LSApplicationQueriesSchemes`
+    /// и при любой неточности возвращал false, после чего ссылка уходила в Safari вместо плеера.
     @MainActor
-    private static func open(_ scheme: String, fallback: String) {
-        if let u = URL(string: scheme), UIApplication.shared.canOpenURL(u) {
-            UIApplication.shared.open(u)
-        } else if let f = URL(string: fallback) {
-            UIApplication.shared.open(f)
+    private static func open(_ candidates: [String], name: String, copy: String, onFailure: @escaping (String) -> Void) {
+        guard let first = candidates.first else {
+            UIPasteboard.general.string = copy
+            onFailure("\(name) не установлен или не смог открыть ссылку. Ссылка на видео скопирована — вставьте её в плеер вручную.")
+            return
+        }
+        guard let u = URL(string: first) else {
+            open(Array(candidates.dropFirst()), name: name, copy: copy, onFailure: onFailure)
+            return
+        }
+        UIApplication.shared.open(u, options: [:]) { ok in
+            if !ok { Task { @MainActor in open(Array(candidates.dropFirst()), name: name, copy: copy, onFailure: onFailure) } }
         }
     }
 }

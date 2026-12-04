@@ -133,7 +133,15 @@ fun EpisodeDownloadButton(r: Release, source: Source, ep: Episode) {
 }
 
 @Composable
-fun DownloadsScreen(onOpen: (Long) -> Unit) {
+fun DownloadsScreen(onOpen: (Long) -> Unit, onBack: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxSize()) {
+        if (onBack != null) ScreenBar("Загрузки", onBack)
+        DownloadsContent(onOpen, showTitle = onBack == null)
+    }
+}
+
+@Composable
+private fun DownloadsContent(onOpen: (Long) -> Unit, showTitle: Boolean) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val jobs = DlState.jobs
@@ -144,7 +152,7 @@ fun DownloadsScreen(onOpen: (Long) -> Unit) {
         item {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Загрузки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    if (showTitle) Text("Загрузки", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text("Занято на устройстве: ${formatSize(DlState.totalSize)}", fontSize = 12.sp, color = pal.muted)
                 }
                 if (jobs.any { !it.active }) TextButton(onClick = { scope.launch { Api.downloadClearFinished(); DlState.jobs = Api.downloadJobs() } }) {

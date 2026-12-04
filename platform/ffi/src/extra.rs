@@ -11,7 +11,7 @@ impl Engine {
     fn shiki(&self) -> shikimori::Shikimori {
         let s = self.st();
         shikimori::Shikimori::new(
-            self.http.clone(),
+            self.http_slow.clone(),
             self.storage.clone(),
             &s.settings.shikimori_client_id,
             &s.settings.shikimori_client_secret,
@@ -112,10 +112,10 @@ impl Engine {
             return js(&Value::Null);
         }
         let release = self.client().release(release_id).map_err(err)?;
-        let Some(mal) = aniskip::lookup_mal_id(&self.http, &self.storage, &release) else {
+        let Some(mal) = aniskip::lookup_mal_id(&self.http_slow, &self.storage, &release) else {
             return js(&Value::Null);
         };
-        match aniskip::fetch_markers(&self.http, &self.storage, mal, episode) {
+        match aniskip::fetch_markers(&self.http_slow, &self.storage, mal, episode) {
             Some(m) => js(&json!({"mal_id": mal, "opening": m.opening, "ending": m.ending, "recap": m.recap})),
             None => js(&Value::Null),
         }
@@ -285,7 +285,7 @@ impl Engine {
         let Some(repo) = update::update_repo() else {
             return js(&json!({"configured": false, "current": current}));
         };
-        let info = update::check(&self.http, repo, current).map_err(err)?;
+        let info = update::check(&self.http_slow, repo, current).map_err(err)?;
         {
             let mut st = self.st();
             st.settings.last_update_check = anilot_core::storage::now_secs();

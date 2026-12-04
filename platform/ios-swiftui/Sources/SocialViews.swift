@@ -351,7 +351,7 @@ private struct ArticleBody: View {
                     }
                     if let t = a.creationDate, t > 0 { Text(agoText(t)).font(.caption).foregroundStyle(pal.muted) }
                 }
-                ForEach(a.blocks) { b in block(b) }
+                ForEach(Array(a.blocks.enumerated()), id: \.offset) { _, b in block(b) }
 
                 HStack(spacing: 8) {
                     Chip(title: "▲ \(votes)", selected: vote == 1) { send(vote == 1 ? 0 : 1) }
@@ -406,7 +406,7 @@ private struct ArticleBody: View {
             }
         case "media":
             VStack(spacing: 8) {
-                ForEach(b.urls ?? [], id: \.self) { u in
+                ForEach(Array((b.urls ?? []).enumerated()), id: \.offset) { _, u in
                     Poster(url: u, thumb: false).aspectRatio(16.0 / 9.0, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 10))
                 }
             }

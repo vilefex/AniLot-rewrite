@@ -135,7 +135,10 @@ struct Block: Codable, Identifiable {
     var urls: [String]?
     var url: String?
     var title: String?
-    var id: String { UUID().uuidString }
+    /// Идентификатор создаётся один раз при разборе. Раньше это было вычисляемое свойство `UUID().uuidString`:
+    /// на каждый пересчёт `body` все блоки статьи получали новые id, SwiftUI пересоздавал их заново
+    /// (вместе с картинками), и экран статьи из ленты зависал.
+    let id = UUID()
     enum CodingKeys: String, CodingKey { case type, text, caption, level, ordered, items, urls, url, title }
 }
 

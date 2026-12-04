@@ -68,7 +68,15 @@ private fun quote(v: String) = "\"" + v.replace("\\", "\\\\").replace("\"", "\\\
 
 /** Хаб настроек: те же группы и пункты, что в «Настройках» desktop-версии. */
 @Composable
-fun SettingsHub(onNav: (String) -> Unit, onLogin: () -> Unit) {
+fun SettingsHub(onNav: (String) -> Unit, onLogin: () -> Unit, onBack: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxSize()) {
+        if (onBack != null) ScreenBar("Настройки", onBack)
+        SettingsHubContent(onNav, onLogin, showTitle = onBack == null)
+    }
+}
+
+@Composable
+private fun SettingsHubContent(onNav: (String) -> Unit, onLogin: () -> Unit, showTitle: Boolean) {
     val s = Prefs.settings
     val scope = rememberCoroutineScope()
     var version by remember { mutableStateOf("") }
@@ -81,7 +89,7 @@ fun SettingsHub(onNav: (String) -> Unit, onLogin: () -> Unit) {
     }
     val quality = if (s.preferredQuality == "auto") "авто" else "${s.preferredQuality}p"
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item { Text("Настройки", Modifier.padding(16.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
+        if (showTitle) item { Text("Настройки", Modifier.padding(16.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
         item {
             AniCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
