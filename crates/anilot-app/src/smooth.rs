@@ -48,6 +48,11 @@ impl SmoothScroll {
         // Где содержимое было до события: либо там, где остановила анимация, либо до сдвига GPUI.
         let before = if running { self.pos } else { f32::from(cur.y) - dy };
         handle.set_offset(point(cur.x, px(before)));
+        // Desktop GPUI 0.2 exposes a Size with `height`; gpui-pre 0.3.12
+        // used by Android/iOS exposes a Point with `y`.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let max = f32::from(handle.max_offset().y).max(0.0);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let max = f32::from(handle.max_offset().height).max(0.0);
         let base = if running { self.target } else { before };
         self.target = (base + dy * GAIN).clamp(-max, 0.0);
