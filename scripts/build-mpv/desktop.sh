@@ -74,6 +74,15 @@ fi
 msetup "$BUILD_ROOT/obj/libplacebo-$OS" "$BUILD_ROOT/src/libplacebo" --prefix="$PREFIX" --libdir=lib --default-library=shared --buildtype=release -Ddemos=false -Dtests=false "${PLACEBO_FEATURES[@]}"
 meson install -C "$BUILD_ROOT/obj/libplacebo-$OS"
 
+# libplacebo uses shaderc at runtime on Linux. Include the SONAME library in the
+# self-contained desktop bundle instead of relying on the user's system package.
+if [ "$OS" = linux ]; then
+  SHADERC_LIBDIR="$(pkg-config --variable=libdir shaderc)"
+  SHADERC_RUNTIME="$SHADERC_LIBDIR/libshaderc.so.1"
+  [ -f "$SHADERC_RUNTIME" ] || { echo "ОШИБКА: не найдена runtime-библиотека $SHADERC_RUNTIME" >&2; exit 1; }
+  install -m 755 "$(readlink -f "$SHADERC_RUNTIME")" "$PREFIX/lib/libshaderc.so.1"
+fi
+
 # 4. mpv → только libmpv, без GPL.
 FEATURES=(-Dlibmpv=true -Dcplayer=false -Dgpl=false -Dtests=false -Dlua=disabled -Djavascript=disabled -Dmanpage-build=disabled)
 case "$OS" in
