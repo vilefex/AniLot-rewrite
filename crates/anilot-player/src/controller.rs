@@ -168,6 +168,13 @@ impl PlayerController {
     pub fn snapshot(&self) -> PlayerSnapshot {
         self.inner.engine.snapshot()
     }
+
+    /// Следующий ID поколения, которое будет выделено при обработке команды open.
+    /// В отличие от snapshot.session_id, работает и до первого открытия серии.
+    pub fn next_session_id(&self) -> u64 {
+        lock(&self.inner.engine.core).session_seq.saturating_add(1)
+    }
+
     /// Первое событие подписчика — текущий снимок.
     pub fn subscribe(&self) -> Receiver<PlayerEvent> {
         self.inner.engine.subscribe()
