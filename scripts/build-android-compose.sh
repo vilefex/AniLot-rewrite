@@ -10,8 +10,8 @@ APP="$ROOT/platform/android-compose"
 cd "$FFI"
 # 1. Собираем host-библиотеку. UniFFI metadata extraction выполняется
 # из host cdylib (так же, как в build-ios-swiftui.sh), а не из Android ELF.
-cargo build --release --features bindgen --lib
-HOST_LIBRARY="$FFI/target/release/libanilot_ffi.so"
+cargo build --profile uniffi --features bindgen --lib
+HOST_LIBRARY="$FFI/target/uniffi/libanilot_ffi.so"
 if [ ! -s "$HOST_LIBRARY" ]; then
   echo "Host UniFFI library not found: $HOST_LIBRARY" >&2
   exit 1
@@ -22,7 +22,7 @@ fi
 KOTLIN_OUT="$APP/app/build/generated/source/uniffi"
 rm -rf "$KOTLIN_OUT"
 mkdir -p "$KOTLIN_OUT"
-cargo run --release --features bindgen --bin uniffi-bindgen -- generate \
+cargo run --profile uniffi --features bindgen --bin uniffi-bindgen -- generate \
   --library "$HOST_LIBRARY" \
   --language kotlin --no-format \
   --out-dir "$KOTLIN_OUT"
