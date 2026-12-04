@@ -15,6 +15,10 @@ SRC="$BUILD_ROOT/src/mpv-android/buildscripts"
 cd "$SRC"
 # Загрузка зависимостей по их собственным зафиксированным версиям (include/depinfo.sh) и сборка только arm64.
 ./download.sh
+# libmpv собирается этим NDK (сейчас r30); его libc++_shared.so должна идти в APK,
+# а не runtime из отдельного NDK, которым Gradle собирает JNI-мост.
+source "$SRC/include/depinfo.sh"
+MPV_NDK_ROOT="$SRC/sdk/android-ndk-${v_ndk}"
 ./buildall.sh --arch arm64 mpv
 PREFIX="$SRC/prefix/arm64"
 rm -rf "$OUT"; mkdir -p "$OUT"
@@ -26,7 +30,12 @@ find_dep() { # имя → путь: сначала prefix mpv-android, зате�
   local dep="$1" p
   [ -f "$PREFIX/lib/$dep" ] && { echo "$PREFIX/lib/$dep"; return; }
   if [ "$dep" = libc++_shared.so ]; then
-    p="$(ls "${ANDROID_NDK_HOME:-/nonexistent}"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so 2>/dev/null | head -1)"
+    # Приоритет — runtime именно того NDK, которым mpv-android собрал libmpv.
+    p="$(find "$MPV_NDK_ROOT/toolchains/llvm/prebuilt" -path '*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so' -print -quit 2>/dev/null)"
+    if [ -z "$p" ]; then
+      # Резерв для нестандартного layout NDK; не подменяем найденный runtime.
+      p="$(find "${ANDROID_NDK_HOME:-/nonexistent}/toolchains/llvm/prebuilt" -path '*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so' -print -quit 2>/dev/null)"
+    fi
     [ -n "$p" ] && echo "$p"
   fi
   return 0
