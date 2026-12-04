@@ -74,8 +74,8 @@ impl Default for SmoothScroll {
 impl SmoothScroll {
     /// Вызывается после того, как GPUI уже применил событие колеса к `handle` (встроенный обработчик
     /// срабатывает раньше пользовательского). Откатывает резкий сдвиг и превращает его в цель анимации.
-    /// Возвращает `true`, если событие перехвачено.
-    pub fn on_wheel(&mut self, key: &str, handle: &ScrollHandle, ev: &ScrollWheelEvent, line_height: Pixels) -> bool {
+    /// `max` — реальный предел прокрутки (до низа последнего контента). Возвращает `true`, если событие перехвачено.
+    pub fn on_wheel(&mut self, key: &str, handle: &ScrollHandle, ev: &ScrollWheelEvent, line_height: Pixels, max: f32) -> bool {
         if ev.delta.precise() {
             // Тачпад / сенсорный экран: прокрутка уже плавная, анимацию сбрасываем.
             self.active = false;
@@ -90,7 +90,7 @@ impl SmoothScroll {
         // Где содержимое было до события: либо там, где остановила анимация, либо до сдвига GPUI.
         let before = if running { self.pos } else { f32::from(cur.y) - raw };
         handle.set_offset(point(cur.x, px(before)));
-        let max = max_scroll(handle);
+        let max = max.max(0.0);
 
         // Фиксированная длина щелчка + ускорение, если колесо крутят быстро.
         let now = Instant::now();

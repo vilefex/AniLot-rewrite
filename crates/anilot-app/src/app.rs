@@ -234,6 +234,9 @@ pub struct AniLotApp {
     pub comments: Load<Page<Comment>>,
     /// Какая раскрывающаяся панель открыта на странице релиза (комментарии / видео).
     pub release_panel: ReleasePanel,
+    /// Низ последнего элемента контента относительно начала области прокрутки (экран, значение): измеряется
+    /// при отрисовке, чтобы на ПК нельзя было прокрутить дальше реального конца страницы.
+    pub content_bottom: std::rc::Rc<std::cell::RefCell<(String, f32)>>,
     pub videos: Load<Vec<VideoBlock>>,
     pub profile: Load<Profile>,
 
@@ -311,6 +314,7 @@ impl AniLotApp {
             scrolls: HashMap::new(),
             smooth: SmoothScroll::default(),
             release_panel: ReleasePanel::None,
+            content_bottom: Default::default(),
             view_w: 1000.0,
             content_w: 920.0,
             bar_drag: None,
@@ -1102,7 +1106,7 @@ impl gpui::Render for AniLotApp {
             // Колесо мыши: превращаем «щелчок» в плавное движение (тачпад и касания не трогаем).
             let key = this.scroll_key();
             let handle = this.scrolls.entry(key.clone()).or_default().clone();
-            if this.smooth.on_wheel(&key, &handle, ev, window.line_height()) {
+            if this.smooth.on_wheel(&key, &handle, ev, window.line_height(), crate::smooth::max_scroll(&handle)) {
                 cx.notify();
             }
             if host::is_mobile() && (host::input_active() || host::keyboard_height() > 1.0) {

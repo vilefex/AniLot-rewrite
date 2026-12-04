@@ -345,7 +345,7 @@ impl AniLotApp {
         let mut chips = div().flex().flex_wrap().gap_2();
         for (i, kind) in Catalog::ALL.into_iter().enumerate() {
             chips = chips.child(
-                theme::chip(("catalog", i), kind.label(), self.catalog_kind == kind, &p)
+                theme::chip(("catalog-kind", i), kind.label(), self.catalog_kind == kind, &p)
                     .on_click(cx.listener(move |this, _, _, cx| this.load_catalog(kind, 0, cx))),
             );
         }

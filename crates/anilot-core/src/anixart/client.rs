@@ -321,15 +321,27 @@ impl AnixartClient {
     // ───────────────────────── Авторизация ─────────────────────────
 
     pub fn sign_in(&self, login: &str, password: &str) -> Result<Session> {
-        // Код 1 («непредвиденная ошибка») на входе чаще всего временный (перегружен узел, обрыв
-        // на мобильной сети), поэтому один раз повторяем запрос. Неверный логин/пароль не повторяем.
-        match self.sign_in_once(login, password) {
+        // Код 1 («непредвиденная ошибка») на входе бывает у конкретного узла или формата запроса:
+        // раньше вход сдавался после одного повтора на одном и том же зеркале, и пользователь видел
+        // «код 1», хотя другое зеркало отвечало нормально. Теперь: быстрое зеркало → повтор →
+        // все остальные зеркала (форма, затем параметры в адресе, как в описании API).
+        let result = match self.sign_in_once(login, password) {
             Err(Error::Api(1)) => {
                 std::thread::sleep(Duration::from_millis(700));
-                self.sign_in_once(login, password)
+                match self.sign_in_once(login, password) {
+                    Err(Error::Api(1)) => self.sign_in_everywhere(login, password),
+                    other => other,
+                }
             }
             other => other,
-        }
+        };
+        result.map_err(|e| match e {
+            Error::Api(1) => Error::msg(
+                "Anixart не принял вход (код 1). Проверьте логин и пароль; если они верны — смените зеркало \
+                 в настройках («Альтернативное подключение») или повторите позже",
+            ),
+            other => other,
+        })
     }
 
     fn sign_in_once(&self, login: &str, password: &str) -> Result<Session> {
@@ -340,6 +352,42 @@ impl AnixartClient {
                 &Self::headers(),
             )
         })?;
+        Self::parse_session(&resp)
+    }
+
+    /// Последняя попытка: каждое зеркало по очереди, сначала обычной формой, потом с параметрами в адресе.
+    fn sign_in_everywhere(&self, login: &str, password: &str) -> Result<Session> {
+        let mut last = Error::Api(1);
+        for base in self.candidate_bases() {
+            for as_query in [false, true] {
+                let sent = if as_query {
+                    let url = format!("{base}/auth/signIn?login={}&password={}", enc(login), enc(password));
+                    self.http.post_form(&url, &[], &Self::headers())
+                } else {
+                    self.http.post_form(
+                        &format!("{base}/auth/signIn"),
+                        &[("login", login), ("password", password)],
+                        &Self::headers(),
+                    )
+                };
+                let resp = match sent {
+                    Ok(r) => r,
+                    Err(e) => {
+                        last = e;
+                        continue;
+                    }
+                };
+                match Self::parse_session(&resp) {
+                    Err(Error::Api(1)) => last = Error::Api(1),
+                    Err(e @ (Error::Status(_) | Error::Network(_))) => last = e,
+                    other => return other,
+                }
+            }
+        }
+        Err(last)
+    }
+
+    fn parse_session(resp: &crate::http::Response) -> Result<Session> {
         if !resp.ok() {
             return Err(Error::Status(resp.status));
         }
@@ -356,12 +404,7 @@ impl AnixartClient {
             .ok_or_else(|| Error::msg("в ответе нет токена"))?
             .to_string();
         let profile: Profile = Self::field(&value, "profile")?;
-        Ok(Session {
-            token,
-            profile_id: profile.id,
-            login: profile.login,
-            avatar: profile.avatar,
-        })
+        Ok(Session { token, profile_id: profile.id, login: profile.login, avatar: profile.avatar })
     }
 
     /// Запрос восстановления пароля (шаг 1). Возвращает `hash` для шага 2.
