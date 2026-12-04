@@ -1167,7 +1167,7 @@ fn playback_session_id_grows_and_events_carry_the_session_they_belong_to() {
 
     open_wait(&c, &fake, episode_session(1, 0));
     let first = c.snapshot().session_id;
-    assert_eq!(first, 1);
+    assert!(first > 0, "session_id уникален между экземплярами Engine");
     fake.finish_loading(1440.0);
     wait_for("playing", || c.snapshot().state == PlaybackState::Playing);
     fake.prop_event("time-pos", PropValue::Double(1300.0));
