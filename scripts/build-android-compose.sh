@@ -11,11 +11,31 @@ cd "$FFI"
 # 1. libanilot_ffi.so → jniLibs
 cargo ndk -t arm64-v8a -P 26 -o "$APP/app/src/main/jniLibs" build --release
 
-# 2. Kotlin-биндинги (uniffi/anilot_ffi/anilot_ffi.kt) из собранной библиотеки
+# 2. Kotlin-биндинги. Генерируем в build/ и явно подключаем каталог в Gradle,
+# чтобы не смешивать исходники приложения с автоматически создаваемым кодом.
+KOTLIN_OUT="$APP/app/build/generated/source/uniffi"
+rm -rf "$KOTLIN_OUT"
+mkdir -p "$KOTLIN_OUT"
 cargo run --release --features bindgen --bin uniffi-bindgen -- generate \
   --library "target/aarch64-linux-android/release/libanilot_ffi.so" \
   --language kotlin --no-format \
-  --out-dir "$APP/app/src/main/java"
+  --out-dir "$KOTLIN_OUT"
+
+# Не запускаем Gradle с пустыми биндингами: это приводило к каскаду
+# "Unresolved reference: uniffi/Engine" вместо исходной причины.
+if ! find "$KOTLIN_OUT" -type f -name '*.kt' -print -quit | grep -q .; then
+  echo "UniFFI не создал Kotlin-файлы в $KOTLIN_OUT" >&2
+  find "$APP/app/src/main/java" -type f -name '*.kt' -print >&2
+  exit 1
+fi
+if ! grep -R -qE 'class Engine|interface Engine' "$KOTLIN_OUT"; then
+  echo "UniFFI создал Kotlin-файлы, но класс Engine отсутствует:" >&2
+  find "$KOTLIN_OUT" -type f -maxdepth 8 -print >&2
+  grep -R '^package ' "$KOTLIN_OUT" --include='*.kt' >&2 || true
+  exit 1
+fi
+echo "Generated UniFFI Kotlin bindings:"
+find "$KOTLIN_OUT" -type f -name '*.kt' -print
 
 # 3. APK
 cd "$APP"
