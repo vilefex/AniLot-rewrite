@@ -38,7 +38,7 @@ jobs:
           sudo apt-get install -y ninja-build nasm pkg-config meson libfreetype-dev libfribidi-dev libharfbuzz-dev \
             libva-dev libvdpau-dev libfontconfig-dev libx11-dev libxext-dev libxrandr-dev libwayland-dev wayland-protocols libxkbcommon-dev \
             libvulkan-dev libgl-dev libegl-dev libdrm-dev libasound2-dev libshaderc-dev python3-jinja2 \
-            libgnutls28-dev
+            libgnutls28-dev ffmpeg
           meson --version
       - name: Кэш libmpv
         uses: actions/cache@v4
@@ -47,11 +47,20 @@ jobs:
           key: libmpv-linux-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
       - name: Сборка libmpv (LGPL) на зафиксированных версиях
         run: bash scripts/build-mpv/desktop.sh linux
+      - name: Подготовка seekable MP4 для smoke-теста
+        run: |
+          mkdir -p build/test-media
+          ffmpeg -hide_banner -loglevel error -nostdin -y \
+            -f lavfi -i "testsrc=size=320x240:rate=25:duration=20" \
+            -an -c:v mpeg4 -q:v 5 -g 25 -pix_fmt yuv420p \
+            -movflags +faststart build/test-media/libmpv-smoke.mp4
+          test -s build/test-media/libmpv-smoke.mp4
       - name: Проверка настоящей libmpv (воспроизведение, перемотка, завершение)
         env:
           ANILOT_LIBMPV_DIR: ${{ github.workspace }}/build/mpv/linux/lib
           LD_LIBRARY_PATH: ${{ github.workspace }}/build/mpv/linux/lib
           ANILOT_LIBMPV_TEST: "1"
+          ANILOT_LIBMPV_TEST_FILE: ${{ github.workspace }}/build/test-media/libmpv-smoke.mp4
         run: cargo test -p anilot-player --test libmpv_smoke -- --ignored --nocapture
 
   desktop:
