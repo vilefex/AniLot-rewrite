@@ -30,8 +30,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,23 +66,104 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
 
+/** Палитра desktop-версии (`crates/anilot-app/src/theme.rs`) — 1:1, включая светлую тему и любой акцент. */
+@Immutable
+data class Palette(
+    val bg: Color, val surface: Color, val surface2: Color, val border: Color,
+    val text: Color, val muted: Color, val accent: Color, val onAccent: Color,
+    val danger: Color, val success: Color,
+)
+
+private fun darkPalette(accent: Color) = Palette(
+    bg = Color(0xFF0B0B0D), surface = Color(0xFF16161A), surface2 = Color(0xFF22222A), border = Color(0xFF2E2E38),
+    text = Color(0xFFF2F2F5), muted = Color(0xFF9A9AA6), accent = accent, onAccent = Color(0xFF111111),
+    danger = Color(0xFFFF5A5F), success = Color(0xFF4CD38A),
+)
+
+private fun lightPalette(accent: Color) = Palette(
+    bg = Color(0xFFF4F4F7), surface = Color(0xFFFFFFFF), surface2 = Color(0xFFEBEBF0), border = Color(0xFFD9D9E0),
+    text = Color(0xFF16161A), muted = Color(0xFF6B6B78), accent = accent, onAccent = Color(0xFF111111),
+    danger = Color(0xFFD93644), success = Color(0xFF1E9E62),
+)
+
+val LocalPalette = staticCompositionLocalOf { darkPalette(Color(0xFFFF8A1F)) }
+
+val pal: Palette @Composable get() = LocalPalette.current
+
 @Composable
 fun AniLotTheme(content: @Composable () -> Unit) {
     val s = Prefs.settings
     val accent = Color(0xFF000000 or s.accent)
-    val scheme = if (s.theme == "Light") {
-        lightColorScheme(primary = accent, onPrimary = Color.White)
-    } else {
-        darkColorScheme(
-            primary = accent,
-            onPrimary = Color.Black,
-            background = Color(0xFF101014),
-            surface = Color(0xFF17171C),
-            surfaceVariant = Color(0xFF24242C),
-            surfaceContainer = Color(0xFF17171C),
-        )
+    val light = s.theme == "Light"
+    val p = if (light) lightPalette(accent) else darkPalette(accent)
+    val scheme = run {
+        if (light) {
+            lightColorScheme(
+                primary = p.accent, onPrimary = p.onAccent, background = p.bg, onBackground = p.text,
+                surface = p.surface, onSurface = p.text, surfaceVariant = p.surface2, onSurfaceVariant = p.muted,
+                surfaceContainer = p.surface, surfaceContainerHigh = p.surface2, outline = p.border, outlineVariant = p.border,
+                error = p.danger, secondaryContainer = p.surface2, onSecondaryContainer = p.text,
+            )
+        } else {
+            darkColorScheme(
+                primary = p.accent, onPrimary = p.onAccent, background = p.bg, onBackground = p.text,
+                surface = p.surface, onSurface = p.text, surfaceVariant = p.surface2, onSurfaceVariant = p.muted,
+                surfaceContainer = p.surface, surfaceContainerHigh = p.surface2, outline = p.border, outlineVariant = p.border,
+                error = p.danger, secondaryContainer = p.surface2, onSecondaryContainer = p.text,
+            )
+        }
     }
-    MaterialTheme(colorScheme = scheme, content = content)
+    val shapes = Shapes(
+        small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp),
+    )
+    CompositionLocalProvider(LocalPalette provides p) {
+        MaterialTheme(colorScheme = scheme, shapes = shapes, content = content)
+    }
+}
+
+/** Карточка desktop-стиля: surface, скругление 16, рамка 1dp цвета border. */
+@Composable
+fun AniCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+    val shape = RoundedCornerShape(16.dp)
+    val base = modifier.clip(shape).background(pal.surface).border(1.dp, pal.border, shape)
+    Column(if (onClick != null) base.clickable(onClick = onClick) else base, content = content)
+}
+
+/** Кнопка desktop-стиля (`theme::button`): основная — акцентом, вторичная — surface2. */
+@Composable
+fun AniButton(text: String, modifier: Modifier = Modifier, primary: Boolean = true, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(44.dp),
+        shape = RoundedCornerShape(10.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (primary) pal.accent else pal.surface2,
+            contentColor = if (primary) pal.onAccent else pal.text,
+            disabledContainerColor = pal.surface2,
+            disabledContentColor = pal.muted,
+        ),
+    ) { Text(text, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1) }
+}
+
+/** Строка меню «иконка · заголовок · подзаголовок · ›» (`nav_row` на desktop). */
+@Composable
+fun NavRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    AniCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), onClick) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Icon(icon, null, tint = pal.accent)
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.SemiBold, color = pal.text)
+                if (subtitle.isNotBlank()) Text(subtitle, fontSize = 12.sp, color = pal.muted, maxLines = 2)
+            }
+            Text("›", color = pal.muted, fontSize = 20.sp)
+        }
+    }
+}
+
+@Composable
+fun Note(text: String) {
+    Text(text, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, color = pal.muted)
 }
 
 sealed interface Ui<out T> {
@@ -138,7 +228,7 @@ fun ScreenBar(title: String, onBack: () -> Unit) {
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-    Text(text, style = MaterialTheme.typography.titleMedium, modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp))
+    Text(text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = pal.accent, modifier = modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp))
 }
 
 /** Обложка: файл из кэша ядра, показывается через Coil. */
@@ -160,10 +250,11 @@ fun Badge(text: String, modifier: Modifier = Modifier) {
         text,
         color = Color.White,
         fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
         modifier = modifier
             .padding(6.dp)
             .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xCC000000))
+            .background(Color(0xB8000000))
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
 }

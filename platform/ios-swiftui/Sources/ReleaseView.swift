@@ -69,6 +69,7 @@ private struct Chooser: Identifiable {
     let id = UUID()
     let media: ResolvedMedia
     let ep: Episode
+    var markers: SkipMarkers?
 }
 
 private struct ReleaseBody: View {
@@ -82,6 +83,8 @@ private struct ReleaseBody: View {
     @State private var showComments = false
     @State private var busyPos = -1
     @State private var chooser: Chooser?
+    @State private var showVideos = false
+    @EnvironmentObject var downloads: DownloadStore
     @State private var alertText: String?
 
     private let statuses: [(Int, String)] = [(0, "Не в списке"), (1, "Смотрю"), (2, "В планах"), (3, "Просмотрено"), (4, "Отложено"), (5, "Брошено")]
@@ -122,8 +125,12 @@ private struct ReleaseBody: View {
                     }
                 }
 
+                Button(showVideos ? "Скрыть видео" : "Трейлеры и видео") { showVideos.toggle() }
+                    .buttonStyle(AniButtonStyle(primary: false)).padding(.horizontal, 16).padding(.top, 8)
+                if showVideos { VideosSection(releaseId: r.id) }
+
                 Button(showComments ? "Скрыть комментарии" : "Комментарии (\(r.commentCount))") { showComments.toggle() }
-                    .buttonStyle(.bordered).padding(16)
+                    .buttonStyle(AniButtonStyle(primary: false)).padding(16)
                 if showComments { CommentsSection(releaseId: r.id) }
 
                 if !r.relatedReleases.isEmpty { SectionTitle("Связанное"); ReleaseStrip(items: r.relatedReleases) }
@@ -131,6 +138,7 @@ private struct ReleaseBody: View {
             }
             .padding(.bottom, 24)
         }
+        .aniScreen()
         .task { await model.start(remember: app.settings.rememberSource) }
         .alert("Ошибка", isPresented: Binding(get: { alertText != nil }, set: { if !$0 { alertText = nil } })) {
             Button("OK", role: .cancel) {}
@@ -141,7 +149,9 @@ private struct ReleaseBody: View {
             }
             Button("Скопировать ссылку") { Players.launch(url: c.media.picked ?? c.media.variants.first?.url ?? "", player: "CopyLink") }
             Button("Отмена", role: .cancel) {}
-        } message: { c in Text(c.media.provider) }
+        } message: { c in
+            if let m = c.markers, !m.isEmpty { Text("\(c.media.provider)\nAniSkip: \(m.describe())") } else { Text(c.media.provider) }
+        }
     }
 
     // ───── Секции ─────
@@ -228,6 +238,7 @@ private struct ReleaseBody: View {
                         if ep.isFiller { Text("филлер").font(.caption2).foregroundStyle(.secondary) }
                         if busyPos == ep.position { ProgressView() }
                         else if ep.isWatched { Text("✓").foregroundStyle(.tint) }
+                        if let src = model.source { EpisodeDownloadButton(release: r, source: src, episode: ep) }
                     }
                     .padding(.horizontal, 16).padding(.vertical, 12)
                     .contentShape(Rectangle())
@@ -236,7 +247,18 @@ private struct ReleaseBody: View {
                     Divider().padding(.leading, 16)
                 }
             }
-            Text("Нажмите — запустить, удерживайте — выбрать качество")
+            if app.authorized, let src = model.source {
+                Button("Все серии просмотрены") {
+                    Task {
+                        do {
+                            try await Api.markAllWatched(r.id, src.id)
+                            for i in model.episodes.indices { model.episodes[i].isWatched = true }
+                        } catch { alertText = humanMessage(error) }
+                    }
+                }
+                .font(.footnote).padding(.horizontal, 16).padding(.top, 6)
+            }
+            Text("Нажмите — запустить, удерживайте — выбрать качество, ⬇ — скачать")
                 .font(.caption2).foregroundStyle(.secondary).padding(.horizontal, 16).padding(.top, 6)
         }
     }
@@ -278,10 +300,18 @@ private struct ReleaseBody: View {
         busyPos = ep.position
         defer { busyPos = -1 }
         do {
+            // Метки AniSkip (из кэша ядра — работает и офлайн).
+            let markers: SkipMarkers? = app.settings.aniskip ? await Api.aniskip(r.id, ep.position) : nil
+            // Скачанная серия открывается без сети — через системное меню «Поделиться» (VLC, Outplayer, nPlayer…).
+            if !choose, let local = await Api.downloadedPath(r.id, s.id, ep.position) {
+                Players.openFile(path: local)
+                markWatchedIfNeeded(ep)
+                return
+            }
             let target = try await Api.episodeTarget(r.id, s.id, ep.position)
             let media = try await Api.resolve(target.url.isEmpty ? ep.url : target.url)
             if choose || media.picked == nil {
-                chooser = Chooser(media: media, ep: ep)
+                chooser = Chooser(media: media, ep: ep, markers: markers)
             } else if let url = media.picked {
                 start(media, url, ep)
             }
@@ -292,6 +322,10 @@ private struct ReleaseBody: View {
 
     private func start(_ media: ResolvedMedia, _ url: String, _ ep: Episode) {
         Players.launch(url: url, player: app.settings.player)
+        markWatchedIfNeeded(ep)
+    }
+
+    private func markWatchedIfNeeded(_ ep: Episode) {
         guard let s = model.source, app.settings.markWatched, app.authorized else { return }
         Task {
             if (try? await Api.markWatched(r.id, s.id, ep.position)) != nil,
@@ -323,7 +357,13 @@ private struct CommentsSection: View {
             }
             ForEach(items.filter { !$0.isDeleted }) { c in
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(c.profile?.login ?? "").font(.footnote.weight(.semibold)).foregroundStyle(.tint)
+                    if let pid = c.profile?.id {
+                        NavigationLink(value: Route.user(pid)) {
+                            Text(c.profile?.login ?? "").font(.footnote.weight(.semibold)).foregroundStyle(.tint)
+                        }
+                    } else {
+                        Text(c.profile?.login ?? "").font(.footnote.weight(.semibold)).foregroundStyle(.tint)
+                    }
                     Text(c.isSpoiler ? "[спойлер] \(c.message)" : c.message).font(.subheadline)
                 }
             }

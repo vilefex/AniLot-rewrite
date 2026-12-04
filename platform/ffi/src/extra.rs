@@ -1,0 +1,306 @@
+//! Остальные функции desktop-приложения, доступные мобильным клиентам:
+//! загрузки, Shikimori, AniSkip, друзья и каналы, проверка обновлений, размер кэша.
+//!
+//! Модуль дочерний по отношению к `lib.rs`, поэтому видит приватные поля `Engine`.
+
+use super::*;
+use crate::jobs::{self, DlRequest};
+use anilot_core::{aniskip, download, shikimori, update};
+
+impl Engine {
+    fn shiki(&self) -> shikimori::Shikimori {
+        let s = self.st();
+        shikimori::Shikimori::new(
+            self.http.clone(),
+            self.storage.clone(),
+            &s.settings.shikimori_client_id,
+            &s.settings.shikimori_client_secret,
+        )
+    }
+
+    fn dir_size(dir: &std::path::Path) -> u64 {
+        let mut total = 0;
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                if let Ok(m) = e.metadata() {
+                    total += if m.is_dir() { Self::dir_size(&e.path()) } else { m.len() };
+                }
+            }
+        }
+        total
+    }
+}
+
+#[uniffi::export]
+impl Engine {
+    // ───────── Загрузки ─────────
+
+    /// Ставит серию в очередь. `0` — серия уже скачана или уже в очереди.
+    pub fn download_enqueue(
+        &self,
+        release_id: i64,
+        release_title: String,
+        image: String,
+        source_id: i64,
+        position: i32,
+        episode_name: String,
+        episode_url: String,
+    ) -> u64 {
+        let quality = self.st().settings.preferred_quality.clone();
+        let req = DlRequest {
+            release_id,
+            release_title,
+            image,
+            source_id,
+            position,
+            episode_name,
+            episode_url,
+            quality,
+            mal_id: aniskip::cached_mal_id(&self.storage, release_id),
+        };
+        self.downloads.enqueue(req, self.client())
+    }
+
+    /// Состояние очереди: `[{id, release_title, position, episode_name, phase, progress, error}]`.
+    pub fn download_jobs(&self) -> FfiResult<String> {
+        js(&self.downloads.snapshot())
+    }
+
+    pub fn download_cancel(&self, id: u64) {
+        self.downloads.cancel(id);
+    }
+
+    pub fn download_retry(&self, id: u64) -> u64 {
+        self.downloads.retry(id)
+    }
+
+    pub fn download_clear_finished(&self) {
+        self.downloads.clear_finished();
+    }
+
+    /// Скачанные серии, сгруппированные по названию: `[{title, items: [...]}]`.
+    pub fn downloads(&self) -> FfiResult<String> {
+        js(&jobs::grouped_json(&self.storage))
+    }
+
+    /// Путь к скачанной серии (если она есть на устройстве).
+    pub fn downloaded_path(&self, release_id: i64, source_id: i64, position: i32) -> Option<String> {
+        download::find(&self.storage, release_id, source_id, position).map(|d| d.path)
+    }
+
+    pub fn download_remove(&self, path: String) {
+        if let Some(item) = download::list(&self.storage).into_iter().find(|d| d.path == path) {
+            download::remove(&self.storage, &item);
+            self.storage.flush();
+        }
+    }
+
+    pub fn downloads_size(&self) -> u64 {
+        download::total_size(&self.storage)
+    }
+
+    pub fn image_cache_size(&self) -> u64 {
+        Self::dir_size(&self.data_dir.join("images"))
+    }
+
+    // ───────── AniSkip ─────────
+
+    /// Метки опенинга / эндинга / рекапа серии: `{mal_id, opening: [a, b], ending: [a, b], recap: [a, b]}`.
+    /// `null`, если AniSkip выключен, MAL ID не найден или меток нет.
+    pub fn aniskip(&self, release_id: i64, episode: i32) -> FfiResult<String> {
+        if !self.st().settings.aniskip {
+            return js(&Value::Null);
+        }
+        let release = self.client().release(release_id).map_err(err)?;
+        let Some(mal) = aniskip::lookup_mal_id(&self.http, &self.storage, &release) else {
+            return js(&Value::Null);
+        };
+        match aniskip::fetch_markers(&self.http, &self.storage, mal, episode) {
+            Some(m) => js(&json!({"mal_id": mal, "opening": m.opening, "ending": m.ending, "recap": m.recap})),
+            None => js(&Value::Null),
+        }
+    }
+
+    // ───────── Shikimori ─────────
+
+    pub fn shiki_state(&self) -> FfiResult<String> {
+        let shiki = self.shiki();
+        let s = self.st();
+        js(&json!({
+            "authorized": shiki.is_authorized(),
+            "nickname": shiki.nickname(),
+            "client_id": s.settings.shikimori_client_id,
+            "client_secret": s.settings.shikimori_client_secret,
+            "redirect_uri": shiki.redirect_uri,
+            "last_import_nickname": s.settings.last_import_nickname,
+            "sync_progress": s.settings.sync_progress,
+        }))
+    }
+
+    pub fn shiki_authorize_url(&self) -> FfiResult<String> {
+        let shiki = self.shiki();
+        if shiki.client_id.is_empty() || shiki.client_secret.is_empty() {
+            return Err(err("Укажите Client ID и Client Secret приложения Shikimori"));
+        }
+        Ok(shiki.authorize_url())
+    }
+
+    /// Принимает код авторизации или всю ссылку `anilot://shikimori?code=…`. Возвращает ник.
+    pub fn shiki_exchange_code(&self, input: String) -> FfiResult<String> {
+        let code = shikimori::extract_code(&input);
+        if code.is_empty() {
+            return Err(err("Код авторизации не найден"));
+        }
+        self.shiki().exchange_code(&code).map_err(err)
+    }
+
+    pub fn shiki_sign_out(&self) {
+        self.shiki().sign_out();
+        self.storage.flush();
+    }
+
+    /// Импорт публичного списка Shikimori → Anixart (нужен вход в Anixart).
+    pub fn shiki_import(&self, nickname: String) -> FfiResult<()> {
+        let nickname = nickname.trim().to_string();
+        if nickname.is_empty() {
+            return Err(err("Введите ник на Shikimori"));
+        }
+        let client = self.client();
+        if !client.is_authorized() {
+            return Err(err("Сначала войдите в аккаунт Anixart"));
+        }
+        let sync_progress = {
+            let mut st = self.st();
+            st.settings.last_import_nickname = nickname.clone();
+            st.settings.save(&self.storage);
+            st.settings.sync_progress
+        };
+        self.sync.start(self.shiki(), client, Some(nickname), sync_progress).map_err(err)
+    }
+
+    /// Экспорт списков Anixart → Shikimori (нужна авторизация в обоих сервисах).
+    pub fn shiki_export(&self) -> FfiResult<()> {
+        let client = self.client();
+        if !client.is_authorized() {
+            return Err(err("Сначала войдите в аккаунт Anixart"));
+        }
+        let shiki = self.shiki();
+        if !shiki.is_authorized() {
+            return Err(err("Сначала войдите через Shikimori"));
+        }
+        let sync_progress = self.st().settings.sync_progress;
+        self.sync.start(shiki, client, None, sync_progress).map_err(err)
+    }
+
+    pub fn shiki_status(&self) -> FfiResult<String> {
+        js(&self.sync.status())
+    }
+
+    pub fn shiki_cancel(&self) {
+        self.sync.cancel();
+    }
+
+    // ───────── Профили, друзья ─────────
+
+    pub fn profile_list(&self, profile_id: i64, status: i32, page_no: i32) -> FfiResult<String> {
+        page(self.client().profile_list(profile_id, ListStatus::from_id(status), page_no).map_err(err)?)
+    }
+
+    pub fn profile_votes(&self, profile_id: i64, page_no: i32) -> FfiResult<String> {
+        page(self.client().profile_votes(profile_id, page_no).map_err(err)?)
+    }
+
+    pub fn friends(&self, profile_id: i64, page_no: i32) -> FfiResult<String> {
+        page(self.client().friends(profile_id, page_no).map_err(err)?)
+    }
+
+    /// Отправляет (`send = true`) или отзывает заявку. Возвращает новый статус дружбы (`-1` — никаких).
+    pub fn friend_request(&self, profile_id: i64, send: bool) -> FfiResult<i32> {
+        let c = self.client();
+        let status = if send { c.friend_request_send(profile_id) } else { c.friend_request_remove(profile_id) };
+        Ok(status.map_err(err)?.unwrap_or(-1))
+    }
+
+    // ───────── Лента и каналы ─────────
+
+    pub fn article_vote(&self, id: i64, vote: i32) -> FfiResult<()> {
+        self.client().article_vote(id, vote).map_err(err)
+    }
+
+    pub fn article_comments(&self, id: i64, page_no: i32) -> FfiResult<String> {
+        page(self.client().article_comments(id, page_no).map_err(err)?)
+    }
+
+    pub fn channel(&self, id: i64) -> FfiResult<String> {
+        js(&self.client().channel(id).map_err(err)?)
+    }
+
+    pub fn channel_articles(&self, id: i64, page_no: i32) -> FfiResult<String> {
+        let p = self.client().channel_articles(id, page_no).map_err(err)?;
+        let has_next = p.has_next();
+        let items: Vec<Value> = p.items.iter().map(article_json).collect::<FfiResult<_>>()?;
+        js(&json!({"items": items, "page": p.page, "total_pages": p.total_pages, "total_count": p.total_count, "has_next": has_next}))
+    }
+
+    pub fn channel_subscribe(&self, id: i64, on: bool) -> FfiResult<()> {
+        let c = self.client();
+        if on { c.channel_subscribe(id) } else { c.channel_unsubscribe(id) }.map_err(err)
+    }
+
+    pub fn channels_subscribed(&self, page_no: i32) -> FfiResult<String> {
+        page(self.client().channels_subscribed(page_no).map_err(err)?)
+    }
+
+    pub fn channels_recommended(&self, page_no: i32) -> FfiResult<String> {
+        page(self.client().channels_recommended(page_no).map_err(err)?)
+    }
+
+    // ───────── Главная, релиз ─────────
+
+    pub fn discover_watching(&self, page_no: i32) -> FfiResult<String> {
+        page(self.client().discover_watching(page_no).map_err(err)?)
+    }
+
+    pub fn discover_discussing(&self) -> FfiResult<String> {
+        page(self.client().discover_discussing().map_err(err)?)
+    }
+
+    pub fn release_videos(&self, id: i64) -> FfiResult<String> {
+        js(&self.client().release_videos(id).map_err(err)?)
+    }
+
+    pub fn mark_all_watched(&self, release_id: i64, source_id: i64) -> FfiResult<()> {
+        self.client().mark_all_watched(release_id, source_id).map_err(err)
+    }
+
+    pub fn unmark_watched(&self, release_id: i64, source_id: i64, position: i32) -> FfiResult<()> {
+        self.client().unmark_watched(release_id, source_id, position).map_err(err)
+    }
+
+    // ───────── Обновления ─────────
+
+    /// `{configured, current, is_newer, tag, name, notes, page_url, asset_url, asset_name}`.
+    pub fn check_update(&self) -> FfiResult<String> {
+        let current = anilot_core::APP_VERSION;
+        let Some(repo) = update::update_repo() else {
+            return js(&json!({"configured": false, "current": current}));
+        };
+        let info = update::check(&self.http, repo, current).map_err(err)?;
+        {
+            let mut st = self.st();
+            st.settings.last_update_check = anilot_core::storage::now_secs();
+            st.settings.save(&self.storage);
+        }
+        js(&json!({
+            "configured": true,
+            "current": current,
+            "is_newer": info.is_newer,
+            "tag": info.tag,
+            "name": info.name,
+            "notes": info.notes,
+            "page_url": info.page_url,
+            "asset_url": info.asset_url,
+            "asset_name": info.asset_name,
+        }))
+    }
+}

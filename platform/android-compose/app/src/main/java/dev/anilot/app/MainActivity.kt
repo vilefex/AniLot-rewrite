@@ -1,5 +1,6 @@
 package dev.anilot.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.RssFeed
@@ -17,6 +19,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,7 +42,19 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Api.init(applicationContext)
+        handleLink(intent)
         setContent { App() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLink(intent)
+    }
+
+    /** Возврат из OAuth Shikimori: `anilot://shikimori?code=…`. */
+    private fun handleLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "anilot" && data.host == "shikimori") DeepLinks.shikiCode = data.toString()
     }
 }
 
@@ -48,8 +65,9 @@ private val tabs = listOf(
     NavTab("feed", "Лента", Icons.Outlined.RssFeed),
     NavTab("search", "Поиск", Icons.Outlined.Search),
     NavTab("bookmarks", "Закладки", Icons.Outlined.Bookmarks),
+    NavTab("downloads", "Загрузки", Icons.Outlined.Download),
     NavTab("profile", "Профиль", Icons.Outlined.Person),
-    NavTab("settings", "Ещё", Icons.Outlined.Settings),
+    NavTab("settings", "Настройки", Icons.Outlined.Settings),
 )
 
 @Composable
@@ -75,41 +93,81 @@ private fun Root() {
         restoreState = true
     }
     val openRelease: (Long) -> Unit = { nav.navigate("release/$it") }
+    val openProfile: (Long) -> Unit = { nav.navigate("user/$it") }
+    val openChannel: (Long) -> Unit = { nav.navigate("channel/$it") }
+    val back: () -> Unit = { nav.popBackStack() }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            if (tabs.any { it.route == route }) {
-                NavigationBar {
-                    tabs.forEach { t ->
-                        NavigationBarItem(
-                            selected = route == t.route,
-                            onClick = { toTab(t.route) },
-                            icon = { Icon(t.icon, t.label) },
-                            label = { Text(t.label, maxLines = 1) },
-                            alwaysShowLabel = false,
-                        )
+    // Очередь загрузок живёт в Rust-ядре; здесь только опрос её состояния.
+    PollDownloads()
+    // Ссылка anilot://shikimori?code=… открывает настройки Shikimori, где код обменивается на токен.
+    LaunchedEffect(DeepLinks.shikiCode) {
+        if (DeepLinks.shikiCode != null) nav.navigate("settings/shikimori") { launchSingleTop = true }
+    }
+
+    CompositionLocalProvider(LocalOpenProfile provides openProfile, LocalOpenChannel provides openChannel) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                if (tabs.any { it.route == route }) {
+                    NavigationBar(containerColor = pal.surface) {
+                        tabs.forEach { t ->
+                            NavigationBarItem(
+                                selected = route == t.route,
+                                onClick = { toTab(t.route) },
+                                icon = { Icon(t.icon, t.label) },
+                                label = { Text(t.label, maxLines = 1, fontSize = 10.sp) },
+                                alwaysShowLabel = false,
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = pal.onAccent,
+                                    selectedTextColor = pal.accent,
+                                    indicatorColor = pal.accent,
+                                    unselectedIconColor = pal.muted,
+                                    unselectedTextColor = pal.muted,
+                                ),
+                            )
+                        }
                     }
                 }
-            }
-        },
-    ) { pad ->
-        NavHost(nav, startDestination = "home", modifier = Modifier.padding(pad)) {
-            composable("home") { HomeScreen(openRelease) { nav.navigate("schedule") } }
-            composable("feed") { FeedScreen { nav.navigate("article/$it") } }
-            composable("search") { SearchScreen(openRelease) }
-            composable("bookmarks") { BookmarksScreen(openRelease) { toTab("profile") } }
-            composable("profile") { ProfileScreen(null, null) }
-            composable("settings") { SettingsScreen() }
-            composable("schedule") { ScheduleScreen({ nav.popBackStack() }, openRelease) }
-            composable("release/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
-                ReleaseScreen(it.arguments?.getLong("id") ?: 0L, { nav.popBackStack() }, openRelease)
-            }
-            composable("article/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
-                ArticleScreen(it.arguments?.getLong("id") ?: 0L) { nav.popBackStack() }
-            }
-            composable("user/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
-                ProfileScreen(it.arguments?.getLong("id") ?: 0L) { nav.popBackStack() }
+            },
+        ) { pad ->
+            NavHost(nav, startDestination = "home", modifier = Modifier.padding(pad)) {
+                composable("home") {
+                    HomeScreen(openRelease, { nav.navigate("schedule") }, { nav.navigate("catalog/$it") }, { nav.navigate("auth") })
+                }
+                composable("feed") { FeedScreen { nav.navigate("article/$it") } }
+                composable("search") { SearchScreen(openRelease) }
+                composable("bookmarks") { BookmarksScreen(openRelease) { toTab("profile") } }
+                composable("downloads") { DownloadsScreen(openRelease) }
+                composable("profile") {
+                    ProfileScreen(null, null, { nav.navigate("settings/account") }, { nav.navigate("friends/$it") }, openRelease)
+                }
+                composable("settings") { SettingsHub({ nav.navigate(it) }, { nav.navigate("auth") }) }
+                composable("settings/{page}", listOf(navArgument("page") { type = NavType.StringType })) {
+                    SettingsPage(it.arguments?.getString("page").orEmpty(), back) { nav.navigate("auth") }
+                }
+                composable("auth") { LoginScreen(onDone = back) }
+                composable("schedule") { ScheduleScreen(back, openRelease) }
+                composable("catalog/{kind}", listOf(navArgument("kind") { type = NavType.StringType })) {
+                    CatalogScreen(it.arguments?.getString("kind").orEmpty(), back, openRelease)
+                }
+                composable("release/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    ReleaseScreen(it.arguments?.getLong("id") ?: 0L, back, openRelease)
+                }
+                composable("article/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    ArticleScreen(it.arguments?.getLong("id") ?: 0L, back)
+                }
+                composable("channel/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    ChannelScreen(it.arguments?.getLong("id") ?: 0L, back) { aid -> nav.navigate("article/$aid") }
+                }
+                composable("friends/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    FriendsScreen(it.arguments?.getLong("id") ?: 0L, back)
+                }
+                composable("user/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    ProfileScreen(
+                        it.arguments?.getLong("id") ?: 0L, back,
+                        { nav.navigate("settings/account") }, { fid -> nav.navigate("friends/$fid") }, openRelease,
+                    )
+                }
             }
         }
     }

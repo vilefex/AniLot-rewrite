@@ -81,7 +81,7 @@ struct Author: Codable {
     var avatar: String?
 }
 
-struct Profile: Codable {
+struct Profile: Codable, Identifiable {
     var id: Int64
     var login: String
     var avatar: String
@@ -95,6 +95,24 @@ struct Profile: Codable {
     var commentCount: Int
     var watchedEpisodeCount: Int
     var watchedTime: Int64
+    // Поля ниже добавлены для экрана профиля как на desktop; опциональны, чтобы разбор был «мягким».
+    var isMe: Bool?
+    var isOnline: Bool?
+    var registerDate: Int64?
+    var lastActivityTime: Int64?
+    var collectionCount: Int?
+    var favoriteCount: Int?
+    /// nil — никаких отношений, 0 — заявку отправил я, 1 — прислал этот человек, 2 — друзья.
+    var friendStatus: Int?
+    var vkPage: String?
+    var tgPage: String?
+    var instPage: String?
+    var ttPage: String?
+    var discordPage: String?
+    var isBlocked: Bool?
+    var isMeBlocked: Bool?
+    var isBanned: Bool?
+    var history: [Release]?
 }
 
 struct Comment: Codable, Identifiable {
@@ -127,6 +145,9 @@ struct Article: Codable, Identifiable {
     var channel: ChannelInfo?
     var commentCount: Int
     var voteCount: Int
+    /// Мой голос: 1 — «за», 2 — «против», 0 — нет.
+    var vote: Int?
+    var creationDate: Int64?
     var preview: String
     var firstImage: String?
     var blocks: [Block]
@@ -157,9 +178,19 @@ struct AppSettings: Codable {
     var accent: Int64 = 0xFF8A1F
     var player: String = "System"
     var preferredQuality: String = "1080"
+    var playbackSpeed: Double = 1.0
+    var autoNext: Bool = true
+    var aniskip: Bool = true
+    var autoSkip: Bool = true
+    var savePosition: Bool = true
     var markWatched: Bool = true
+    var syncProgress: Bool = true
     var rememberSource: Bool = true
     var rememberPassword: Bool = true
+    var maxCacheBytes: Int64 = 512 * 1024 * 1024
     var alternativeConnection: Bool = false
     var imageProxyEnabled: Bool = true
+    var imageProxy: String = ""
+    var lastImportNickname: String = ""
+    var lastUpdateCheck: Double = 0
 }

@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="anilot_bg">#101014</color>
-    <color name="ic_launcher_background">#17171C</color>
+    <!-- Фон окна до первого кадра Compose: совпадает с тёмной темой desktop-версии (Palette::bg). -->
+    <color name="anilot_bg">#0B0B0D</color>
+    <!-- Фон адаптивной иконки (цвет фона самой картинки assets/icon.png). -->
+    <color name="ic_launcher_background">#010101</color>
 </resources>

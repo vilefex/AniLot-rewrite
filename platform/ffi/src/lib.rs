@@ -6,6 +6,9 @@
 
 uniffi::setup_scaffolding!();
 
+mod extra;
+mod jobs;
+
 use anilot_core::anixart::*;
 use anilot_core::http::Http;
 use anilot_core::images::{self, ImageOptions};
@@ -96,6 +99,8 @@ pub struct Engine {
     storage: Storage,
     data_dir: PathBuf,
     state: Mutex<State>,
+    downloads: Arc<jobs::Downloads>,
+    sync: Arc<jobs::SyncJob>,
 }
 
 impl Engine {
@@ -150,8 +155,11 @@ impl Engine {
         let settings = Settings::load(&storage);
         let token: Option<String> = storage.get(TOKEN_KEY);
         let profile_id: i64 = storage.get(PROFILE_KEY).unwrap_or(0);
+        let http = Http::new();
         let engine = Arc::new(Self {
-            http: Http::new(),
+            downloads: jobs::Downloads::new(http.clone(), storage.clone(), dir.clone()),
+            sync: jobs::SyncJob::new(),
+            http,
             http_img: Http::for_images(),
             storage,
             data_dir: dir,

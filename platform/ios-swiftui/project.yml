@@ -1,6 +1,6 @@
 name: AniLot
 options:
-  bundleIdPrefix: dev.anilot
+  bundleIdPrefix: org.aateam
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
@@ -9,6 +9,8 @@ settings:
     SWIFT_VERSION: "5.9"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
+    # Иконка приложения (та же, что была в platform/ios): Sources/Assets.xcassets/AppIcon.appiconset
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 targets:
   AniLot:
     type: application
@@ -22,7 +24,12 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: AniLot
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        # Возврат из OAuth Shikimori: anilot://shikimori?code=…
+        CFBundleURLTypes:
+          - CFBundleURLName: org.aateam.AniLot
+            CFBundleURLSchemes: [anilot]
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
@@ -37,7 +44,7 @@ targets:
           NSAllowsArbitraryLoads: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.anilot.app
+        PRODUCT_BUNDLE_IDENTIFIER: org.aateam.AniLot
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/Generated/ffi
         OTHER_LDFLAGS: [-lanilot_ffi, -lresolv]
         LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: $(SRCROOT)/Libs/iphoneos
