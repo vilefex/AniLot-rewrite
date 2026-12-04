@@ -11,15 +11,13 @@ enum Api {
         return Engine(dataDir: dir.path)
     }()
 
-    static let decoder: JSONDecoder = {
-        let d = JSONDecoder()
-        d.keyDecodingStrategy = .convertFromSnakeCase
-        return d
-    }()
-
     static func call<T: Decodable>(_ f: @escaping (Engine) throws -> String) async throws -> T {
         try await Task.detached(priority: .userInitiated) { () throws -> T in
             let json = try f(engine)
+            // Home starts several API requests at once. JSONDecoder is mutable and
+            // isn't shared between worker threads; give each request its own instance.
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
             return try decoder.decode(T.self, from: Data(json.utf8))
         }.value
     }
