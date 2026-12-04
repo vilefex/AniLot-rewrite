@@ -1,7 +1,7 @@
 //! Проверка настоящей libmpv (без окна и звука: `vo=null`, `ao=null`).
 //! Запускается в CI после сборки libmpv:
 //!   ANILOT_LIBMPV_DIR=build/mpv/linux/lib ANILOT_LIBMPV_TEST=1 cargo test -p anilot-player --test libmpv_smoke -- --ignored
-//! Воспроизводится сгенерированный FFmpeg-источник (`av://lavfi:testsrc`), внешних файлов не нужно.
+//! Проверяет перемотку на настоящем seekable MP4-файле, созданном в CI через FFmpeg.
 
 use anilot_player::*;
 use std::time::{Duration, Instant};
@@ -34,10 +34,12 @@ fn real_libmpv_plays_seeks_and_shuts_down() {
     let c = PlayerController::with_libmpv(PlayerSettings::default(), None, init)
         .expect("libmpv загружается и инициализируется");
     let rx = c.subscribe();
-    let session = PlayerSession::new(
-        "av://lavfi:testsrc=size=320x240:rate=25:duration=20",
-        "smoke",
-    );
+    let media_path = std::env::var_os("ANILOT_LIBMPV_TEST_FILE")
+        .map(std::path::PathBuf::from)
+        .expect("ANILOT_LIBMPV_TEST_FILE указывает на seekable MP4-файл");
+    assert!(media_path.is_file(), "тестовый MP4-файл существует");
+
+    let session = PlayerSession::local(media_path.to_string_lossy().into_owned(), "smoke");
     c.open(session).unwrap();
     wait_for("Playing", 20, || {
         c.snapshot().state == PlaybackState::Playing
