@@ -18,7 +18,7 @@ use crate::smooth::max_scroll;
 use crate::theme::{self, pal};
 use anilot_core::anixart::Release;
 use gpui::{
-    div, point, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    canvas, div, point, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
     NavigationDirection, Rgba, ScrollHandle, ScrollWheelEvent, Window,
 };
 
@@ -30,6 +30,8 @@ const COMPACT_BELOW: f32 = 1040.0;
 const ROW_MIN_W: f32 = 400.0;
 /// Минимальная ширина постера в ряду.
 const POSTER_MIN_W: f32 = 156.0;
+/// Нижний отступ области контента (`pb_8`).
+const CONTENT_BOTTOM_PAD: f32 = 32.0;
 
 pub fn sidebar_width(viewport_w: f32) -> f32 {
     if viewport_w < COMPACT_BELOW {
@@ -80,6 +82,20 @@ impl AniLotApp {
         if !host::is_mobile() {
             self.content_w = content_width(vw, self.stack.last(), self.tab);
         }
+    }
+
+    /// Предел прокрутки вниз. GPUI считает его по размеру содержимого, куда попадает и то, что вылезает
+    /// за последний элемент, — страница прокручивалась «в пустоту». Здесь предел — реальный низ контента
+    /// (его измеряет невидимый элемент в конце страницы) плюс нижний отступ.
+    pub(crate) fn scroll_limit(&self, handle: &ScrollHandle) -> f32 {
+        let gpui_max = max_scroll(handle);
+        let key = self.scroll_key();
+        let (ref k, rel) = *self.content_bottom.borrow();
+        if *k != key || !rel.is_finite() || rel <= 0.0 {
+            return gpui_max;
+        }
+        let view_h = f32::from(handle.bounds().size.height);
+        (rel + CONTENT_BOTTOM_PAD - view_h).max(0.0).min(gpui_max)
     }
 
     pub(crate) fn current_scroll(&mut self) -> ScrollHandle {
@@ -223,9 +239,9 @@ impl AniLotApp {
     // ───────────────────────── Полоса прокрутки ─────────────────────────
 
     /// Геометрия ползунка из прошлого кадра: (высота окна, максимум прокрутки, высота ползунка).
-    fn bar_metrics(handle: &ScrollHandle) -> Option<(f32, f32, f32)> {
+    fn bar_metrics(&self, handle: &ScrollHandle) -> Option<(f32, f32, f32)> {
         let view_h = f32::from(handle.bounds().size.height);
-        let max = max_scroll(handle);
+        let max = self.scroll_limit(handle);
         if view_h <= 1.0 || max <= 1.0 {
             return None;
         }
@@ -236,7 +252,7 @@ impl AniLotApp {
     /// Ползунок поверх контента (виден только если есть что прокручивать).
     fn scrollbar(&self, handle: &ScrollHandle, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal(cx);
-        let (view_h, max, thumb_h) = Self::bar_metrics(handle)?;
+        let (view_h, max, thumb_h) = self.bar_metrics(handle)?;
         let offset = (-f32::from(handle.offset().y)).clamp(0.0, max);
         let top = offset / max * (view_h - thumb_h);
         let alpha = if self.bar_drag.is_some() { 0.7 } else { 0.38 };
@@ -278,7 +294,7 @@ impl AniLotApp {
     fn drag_scrollbar(&mut self, y: f32, cx: &mut Context<Self>) {
         let Some((start_y, start_offset)) = self.bar_drag else { return };
         let handle = self.current_scroll();
-        let Some((view_h, max, thumb_h)) = Self::bar_metrics(&handle) else { return };
+        let Some((view_h, max, thumb_h)) = self.bar_metrics(&handle) else { return };
         let track = (view_h - thumb_h).max(1.0);
         let offset = (start_offset + (y - start_y) * max / track).clamp(0.0, max);
         let cur = handle.offset();
@@ -302,6 +318,24 @@ impl AniLotApp {
         if self.smooth.step(&key, &scroll) {
             window.request_animation_frame();
         }
+        // Не даём уехать ниже последнего контента (тачпад, ползунок, смена размера окна).
+        let limit = self.scroll_limit(&scroll);
+        let cur = scroll.offset();
+        if f32::from(cur.y) < -limit - 0.5 {
+            scroll.set_offset(point(cur.x, px(-limit)));
+        }
+
+        // Невидимая «метка» в самом конце страницы: по ней узнаём, где реально заканчивается контент.
+        let (cell, probe_scroll, probe_key) = (self.content_bottom.clone(), scroll.clone(), key.clone());
+        let probe = canvas(
+            move |b, _, _| {
+                let rel = f32::from(b.bottom() - probe_scroll.bounds().top() - probe_scroll.offset().y);
+                *cell.borrow_mut() = (probe_key, rel);
+            },
+            |_, _, _, _| {},
+        )
+        .w_full()
+        .h(px(0.));
 
         let content = theme::lock_axis(div().id("content").size_full().overflow_y_scroll().track_scroll(&scroll))
             .overflow_x_hidden()
@@ -309,14 +343,15 @@ impl AniLotApp {
                 // Колесо мыши → плавное движение к цели (тачпад и касания GPUI уже сглаживает сам).
                 let key = this.scroll_key();
                 let handle = this.scrolls.entry(key.clone()).or_default().clone();
-                if this.smooth.on_wheel(&key, &handle, ev, window.line_height()) {
+                let limit = this.scroll_limit(&handle);
+                if this.smooth.on_wheel(&key, &handle, ev, window.line_height(), limit) {
                     cx.notify();
                 }
             }))
             .px(px(gap))
             .pt_6()
             .pb_8()
-            .child(div().w_full().min_w_0().max_w(px(max)).mx_auto().flex().flex_col().gap_4().child(body));
+            .child(div().w_full().min_w_0().max_w(px(max)).mx_auto().flex().flex_col().child(body).child(probe));
 
         let mut main = div()
             .relative()
