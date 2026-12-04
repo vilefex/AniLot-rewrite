@@ -37,7 +37,7 @@ jobs:
           # Ubuntu 24.04 supplies Meson 1.3.2 and Wayland 1.22; mpv requires Meson >= 1.3 and Wayland >= 1.21.
           sudo apt-get install -y ninja-build nasm pkg-config meson libfreetype-dev libfribidi-dev libharfbuzz-dev \
             libva-dev libvdpau-dev libfontconfig-dev libx11-dev libxext-dev libxrandr-dev libwayland-dev wayland-protocols libxkbcommon-dev \
-            libvulkan-dev libgl-dev libegl-dev libdrm-dev libasound2-dev glslang-dev python3-jinja2 \
+            libvulkan-dev libgl-dev libegl-dev libdrm-dev libasound2-dev libshaderc-dev python3-jinja2 \
             libgnutls28-dev
           meson --version
       - name: Кэш libmpv
@@ -79,7 +79,7 @@ jobs:
           sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
             libx11-xcb-dev libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev pkg-config clang cmake \
             ninja-build nasm meson libfreetype-dev libfribidi-dev libharfbuzz-dev libva-dev libvdpau-dev libx11-dev \
-            libxext-dev libxrandr-dev wayland-protocols libgl-dev libegl-dev libdrm-dev glslang-dev \
+            libxext-dev libxrandr-dev wayland-protocols libgl-dev libegl-dev libdrm-dev libshaderc-dev \
             python3-jinja2 patchelf libgnutls28-dev
           # Ubuntu 24.04 apt Meson 1.3.2 satisfies the mpv >= 1.3.0 requirement.
           meson --version
