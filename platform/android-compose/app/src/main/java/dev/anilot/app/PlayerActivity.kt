@@ -86,15 +86,16 @@ object PlayerLaunch {
  */
 internal class WatchedTracker {
     private val sent = HashSet<Triple<Long, Long, Long>>()
-    private val handlers = HashMap<Long, (Long) -> Unit>()
+    private val handlers = HashMap<Pair<Long, Long>, (Long) -> Unit>()
 
-    fun register(releaseId: Long, handler: ((Long) -> Unit)?) {
-        if (handler != null) handlers[releaseId] = handler else handlers.remove(releaseId)
+    fun register(releaseId: Long, sourceId: Long, handler: ((Long) -> Unit)?) {
+        val key = releaseId to sourceId
+        if (handler != null) handlers[key] = handler else handlers.remove(key)
     }
 
-    /** `true` — отметка отправлена сейчас; `false` — уже была отправлена или у релиза нет обработчика. */
+    /** `true` — отметка отправлена сейчас; `false` — уже была отправлена или нет точного обработчика релиза/источника. */
     fun dispatch(releaseId: Long, sourceId: Long, position: Long): Boolean {
-        val handler = handlers[releaseId] ?: return false
+        val handler = handlers[releaseId to sourceId] ?: return false
         if (!sent.add(Triple(releaseId, sourceId, position))) return false
         handler(position)
         return true
@@ -105,9 +106,9 @@ internal class WatchedTracker {
 internal class AutoNextGuard {
     private var last = 0L
 
-    fun accept(sessionId: Long): Boolean {
-        if (sessionId == 0L) return true // ядро не сообщило поколение — полагаемся на проверку серии
-        if (sessionId == last) return false
+    fun accept(sessionId: Long, activeSessionId: Long): Boolean {
+        // Не принимаем неизвестные/устаревшие события: ID обязан совпасть с последним snapshot ядра.
+        if (sessionId == 0L || activeSessionId == 0L || sessionId != activeSessionId || sessionId == last) return false
         last = sessionId
         return true
     }
@@ -193,7 +194,7 @@ class PlayerActivity : ComponentActivity() {
         // Открыли другую серию, пока этот экран жив (например, из окна PiP): тот же mpv, новая сессия.
         setIntent(intent)
         PlayerLaunch.take()?.let {
-            watched.register(it.request.releaseId, it.onWatched)
+            watched.register(it.request.releaseId, it.request.sourceId, it.onWatched)
             // Состояние PiP берётся у системы: после открытия серии из PiP-окна экран может уже быть полноэкранным.
             pipActive.value = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
             handle?.setPipActive(pipActive.value)
@@ -272,9 +273,19 @@ private fun PlayerScreen(h: PlayerHandle, ls: PlayerLaunch.Session, activity: Pl
 
     fun poke() { controls = true; lastTouch = System.nanoTime() }
 
+    var awaitingSessionStart by remember { mutableStateOf(false) }
+    var sessionBeforeOpen by remember { mutableStateOf(0L) }
+
     suspend fun open(req: PlayerLaunchRequest) {
         current = req
-        withContext(Dispatchers.IO) { runCatching { h.open(req.toFfi(0.0)) }.onFailure { message = it.message } }
+        // Старые Ended могут прийти после запроса open, но до обработки команды ядром.
+        // Блокируем автопереход до snapshot с новым поколением.
+        sessionBeforeOpen = snap.sessionId
+        awaitingSessionStart = true
+        withContext(Dispatchers.IO) { runCatching { h.open(req.toFfi(0.0)) }.onFailure {
+            awaitingSessionStart = false
+            message = it.message
+        } }
     }
 
     /** Переход ±1 относительно серии, которая играет сейчас (`current`), а не открытой первой. */
@@ -300,20 +311,29 @@ private fun PlayerScreen(h: PlayerHandle, ls: PlayerLaunch.Session, activity: Pl
         while (isActive) {
             val batch = withContext(Dispatchers.IO) { runCatching { PlayerJson.events(h.pollEvents()) }.getOrDefault(emptyList()) }
             for (e in batch) when (e) {
-                is PlayerEventUi.Snapshot -> snap = e.s
+                is PlayerEventUi.Snapshot -> {
+                    snap = e.s
+                    if (awaitingSessionStart && e.s.sessionId != 0L && e.s.sessionId != sessionBeforeOpen) {
+                        awaitingSessionStart = false
+                    }
+                }
                 is PlayerEventUi.Error -> if (!e.willRetry) message = e.message
                 is PlayerEventUi.Watched -> {
                     // Серия и релиз берутся из события: после перехода «текущая на экране» уже другая.
                     val ep = e.episodePosition
-                    if (ep != null) activity.watched.dispatch(e.releaseId ?: current.releaseId, e.sourceId ?: current.sourceId, ep)
+                    if (ep != null && e.releaseId != null && e.sourceId != null) {
+                        activity.watched.dispatch(e.releaseId, e.sourceId, ep)
+                    }
                 }
                 is PlayerEventUi.ShaderError -> message = e.message
                 // Конец устаревшей серии (событие пришло после перехода) не должен вызывать лишний переход.
                 is PlayerEventUi.Ended -> if (
+                    !awaitingSessionStart &&
                     e.nextEpisode &&
-                    (e.episodePosition == null || e.episodePosition == current.position) &&
-                    (e.releaseId == null || e.releaseId == current.releaseId) &&
-                    activity.autoNext.accept(e.sessionId)
+                    e.episodePosition == current.position &&
+                    e.releaseId == current.releaseId &&
+                    e.sourceId == current.sourceId &&
+                    activity.autoNext.accept(e.sessionId, snap.sessionId)
                 ) stepEpisode(1)
             }
             if (controls && snap.playing && System.nanoTime() - lastTouch > 3_500_000_000L && panel.isEmpty()) controls = false
