@@ -156,6 +156,7 @@ fn work(b: &Backend, req: &DownloadRequest, sh: &Shared) -> Phase {
         position: req.episode.position,
         episode_name: &name,
         mal_id: req.mal_id,
+        quality: &req.quality,
     };
     let progress = |f: f64| sh.progress.store(f.to_bits(), Ordering::Relaxed);
     match download::download(&b.http, &b.storage, &media, &variant, &r, &progress, &sh.cancel) {

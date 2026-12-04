@@ -16,6 +16,8 @@ pub enum Icon {
     Bookmarks,
     Downloads,
     Settings,
+    Feed,
+    Profile,
 }
 
 impl Icon {
@@ -27,6 +29,8 @@ impl Icon {
             Icon::Bookmarks => "icons/bookmarks.svg",
             Icon::Downloads => "icons/downloads.svg",
             Icon::Settings => "icons/settings.svg",
+            Icon::Feed => "icons/feed.svg",
+            Icon::Profile => "icons/profile.svg",
         }
     }
 
@@ -38,10 +42,13 @@ impl Icon {
             Icon::Bookmarks => include_bytes!("../assets/icons/bookmarks.svg"),
             Icon::Downloads => include_bytes!("../assets/icons/downloads.svg"),
             Icon::Settings => include_bytes!("../assets/icons/settings.svg"),
+            Icon::Feed => include_bytes!("../assets/icons/feed.svg"),
+            Icon::Profile => include_bytes!("../assets/icons/profile.svg"),
         }
     }
 
-    const ALL: [Icon; 6] = [Icon::Home, Icon::Schedule, Icon::Search, Icon::Bookmarks, Icon::Downloads, Icon::Settings];
+    const ALL: [Icon; 8] =
+        [Icon::Home, Icon::Schedule, Icon::Search, Icon::Bookmarks, Icon::Downloads, Icon::Settings, Icon::Feed, Icon::Profile];
 }
 
 /// Нарисованный значок заданного размера и цвета.

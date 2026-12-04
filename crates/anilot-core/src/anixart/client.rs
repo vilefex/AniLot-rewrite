@@ -560,6 +560,95 @@ impl AnixartClient {
         Self::page(&v)
     }
 
+    pub fn profile_votes(&self, profile_id: i64, page: i32) -> Result<Page<Release>> {
+        let v = self.get_value(&format!("/profile/vote/release/voted/{profile_id}/{page}"), &[("sort", "1".into())])?;
+        Self::page(&v)
+    }
+
+    // ───────────────────────── Друзья ─────────────────────────
+
+    pub fn friends(&self, profile_id: i64, page: i32) -> Result<Page<Profile>> {
+        let v = self.get_value(&format!("/profile/friend/all/{profile_id}/{page}"), &[])?;
+        Self::page(&v)
+    }
+
+    /// Отправляет заявку в друзья (или принимает входящую). Возвращает новое состояние дружбы.
+    pub fn friend_request_send(&self, profile_id: i64) -> Result<Option<i32>> {
+        let v = self.get_value(&format!("/profile/friend/request/send/{profile_id}"), &[])?;
+        Ok(v.get("friend_status").and_then(Value::as_i64).map(|s| s as i32))
+    }
+
+    /// Отменяет заявку / убирает из друзей.
+    pub fn friend_request_remove(&self, profile_id: i64) -> Result<Option<i32>> {
+        let v = self.get_value(&format!("/profile/friend/request/remove/{profile_id}"), &[])?;
+        Ok(v.get("friend_status").and_then(Value::as_i64).map(|s| s as i32))
+    }
+
+    // ───────────────────────── Лента ─────────────────────────
+
+    /// Лента подписок (для гостя сервер отдаёт общую). `channel_id` — только статьи одного канала.
+    pub fn feed(&self, page: i32, channel_id: Option<i64>) -> Result<Page<Article>> {
+        let mut query: Vec<(&str, String)> = Vec::new();
+        if let Some(id) = channel_id {
+            query.push(("channel_id", id.to_string()));
+        }
+        let v = self.get_value(&format!("/feed/all/{page}"), &query)?;
+        Self::page(&v)
+    }
+
+    /// Свежие статьи всех каналов.
+    pub fn feed_latest(&self, page: i32) -> Result<Page<Article>> {
+        let v = self.get_value(&format!("/feed/latest/all/{page}"), &[])?;
+        Self::page(&v)
+    }
+
+    pub fn article(&self, id: i64) -> Result<Article> {
+        let v = self.get_value(&format!("/article/{id}"), &[])?;
+        Self::field(&v, "article")
+    }
+
+    /// Голос за статью: `1` — «за», `2` — «против».
+    pub fn article_vote(&self, id: i64, vote: i32) -> Result<()> {
+        self.get_value(&format!("/article/vote/{id}/{vote}"), &[])?;
+        Ok(())
+    }
+
+    pub fn article_comments(&self, id: i64, page: i32) -> Result<Page<Comment>> {
+        let v = self.get_value(&format!("/article/comment/all/{id}/{page}"), &[("sort", "3".into())])?;
+        Self::page(&v)
+    }
+
+    pub fn channel(&self, id: i64) -> Result<Channel> {
+        let v = self.get_value(&format!("/channel/{id}"), &[])?;
+        Self::field(&v, "channel")
+    }
+
+    pub fn channel_articles(&self, id: i64, page: i32) -> Result<Page<Article>> {
+        let v = self.post_value(&format!("/channel/{id}/article/all/{page}"), &json!({}))?;
+        Self::page(&v)
+    }
+
+    pub fn channel_subscribe(&self, id: i64) -> Result<()> {
+        self.post_value(&format!("/channel/subscribe/{id}"), &json!({}))?;
+        Ok(())
+    }
+
+    pub fn channel_unsubscribe(&self, id: i64) -> Result<()> {
+        self.post_value(&format!("/channel/unsubscribe/{id}"), &json!({}))?;
+        Ok(())
+    }
+
+    /// Каналы, на которые подписан пользователь.
+    pub fn channels_subscribed(&self, page: i32) -> Result<Page<Channel>> {
+        let v = self.get_value(&format!("/channel/subscription/all/{page}"), &[])?;
+        Self::page(&v)
+    }
+
+    pub fn channels_recommended(&self, page: i32) -> Result<Page<Channel>> {
+        let v = self.get_value(&format!("/channel/recommendations/{page}"), &[])?;
+        Self::page(&v)
+    }
+
     // ───────────────────────── Серии ─────────────────────────
 
     pub fn episode_types(&self, release_id: i64) -> Result<Vec<Dubber>> {

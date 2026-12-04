@@ -50,6 +50,26 @@ fn find_binary(candidates: &[&str]) -> Option<String> {
     None
 }
 
+/// Локальный файл (скачанная серия), а не сетевая ссылка.
+pub fn is_local_path(url: &str) -> bool {
+    !url.contains("://")
+}
+
+/// `file:///…` для открытия средствами ОС. Голый путь (`/home/…/001 Серия.mp4`, `C:\…`) система
+/// как ссылку не понимает — из-за этого «Смотреть» в загрузках ничего не открывало.
+pub fn file_url(path: &str) -> String {
+    url::Url::from_file_path(path).map(|u| u.to_string()).unwrap_or_else(|_| format!("file://{path}"))
+}
+
+/// Что передать системе: сетевые ссылки как есть, локальные файлы — в виде `file://`.
+fn system_target(url: &str) -> String {
+    if is_local_path(url) {
+        file_url(url)
+    } else {
+        url.to_string()
+    }
+}
+
 fn header(media: &ResolvedMedia, name: &str) -> Option<String> {
     media.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
 }
@@ -104,7 +124,7 @@ pub fn launch(player: DefaultPlayer, req: &PlayRequest, data_dir: &Path) -> Resu
     match player {
         DefaultPlayer::CopyLink => Ok(Launched::CopyLink(req.url.clone())),
         DefaultPlayer::System | DefaultPlayer::Outplayer | DefaultPlayer::NPlayer => {
-            Ok(Launched::OpenUrl(req.url.clone()))
+            Ok(Launched::OpenUrl(system_target(&req.url)))
         }
         DefaultPlayer::Mpv => {
             let bin = find_binary(&[
@@ -222,6 +242,7 @@ pub fn launch(player: DefaultPlayer, req: &PlayRequest, _data_dir: &Path) -> Res
 pub fn launch(player: DefaultPlayer, req: &PlayRequest, _data_dir: &Path) -> Result<Launched, String> {
     match player {
         DefaultPlayer::CopyLink => Ok(Launched::CopyLink(req.url.clone())),
+        other if is_local_path(&req.url) => Ok(Launched::OpenUrl(system_target(&req.url))),
         other => Ok(Launched::OpenUrl(external_url(other, &req.url).unwrap_or_else(|| req.url.clone()))),
     }
 }
@@ -258,6 +279,17 @@ mod tests {
     fn mobile_urls() {
         assert_eq!(external_url(DefaultPlayer::Outplayer, "https://x/y.m3u8").unwrap(), "outplayer://https://x/y.m3u8");
         assert!(external_url(DefaultPlayer::CopyLink, "u").is_none());
+    }
+
+    #[test]
+    fn local_files_become_file_urls() {
+        assert!(is_local_path("/home/u/anilot/downloads/Re_Zero/001 Серия.mp4"));
+        assert!(is_local_path("C:\\Users\\u\\001.ts"));
+        assert!(!is_local_path("https://cdn.example/v.m3u8"));
+        #[cfg(unix)]
+        assert_eq!(file_url("/tmp/a b.mp4"), "file:///tmp/a%20b.mp4");
+        assert_eq!(system_target("https://x/y.mp4"), "https://x/y.mp4");
+        assert!(system_target(if cfg!(windows) { "C:\\x\\y.mp4" } else { "/x/y.mp4" }).starts_with("file://"));
     }
 
     #[test]

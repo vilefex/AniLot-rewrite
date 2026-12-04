@@ -162,14 +162,14 @@ Release matching uses MAL IDs and compares titles, release years, and episode co
 Episodes can be added to the download queue from the episode list or the playback screen.
 
 - Background jobs do not block the interface.
-- Up to two downloads run at the same time; the remaining jobs wait in the queue.
+- Up to two episodes download at the same time; the remaining jobs wait in the queue. HLS segments inside one episode are fetched in parallel (4 workers).
 - The status and progress percentage are displayed.
 - Active downloads can be cancelled.
 - Failed downloads can be retried.
 - Completed files are grouped by anime title.
 - A downloaded episode can be opened in an external player.
 
-Direct video files and unencrypted HLS streams are supported. HLS downloads are saved in MPEG-TS format (<code>.ts</code>). Downloading encrypted HLS streams is not implemented.
+Direct video files and HLS streams (including AES-128 encrypted ones) are supported. Downloads use a dedicated HTTP client without a global request timeout, resume interrupted transfers with HTTP `Range` and retry failed segments. HLS is decrypted on the fly and saved as a single `.ts` file (`.mp4` for fMP4 streams), so it opens in any player. Downloaded episodes open in the selected player (on Android through a `FileProvider`, so mpv-android, VLC and system players can read them).
 
 ### Images and networking
 
@@ -189,13 +189,14 @@ The API client can switch between available Anixart mirrors. A working address i
 
 ### Interface and settings
 
-The application has six main tabs:
+The application has seven tabs in the bottom bar (the schedule is reachable from Home):
 
 - Home;
-- Schedule;
+- Feed (Anixart articles: subscriptions and latest, article pages with comments, channels);
 - Search;
 - Bookmarks;
 - Downloads;
+- Profile (your own profile; any user's profile opens from comments, articles and friend lists: stats, friends, lists, ratings, friend requests);
 - Settings.
 
 Available options include dark and light themes, a customizable accent color, external player selection, preferred video quality, playback speed, AniSkip settings, source and playback-position memory, network settings, cache management, and Shikimori configuration.
@@ -467,7 +468,7 @@ Desktop build artifacts contain the executable, README, and license. The current
 - **No built-in video player.** An external application is required for playback.
 - **No Picture-in-Picture.** This feature from the original iOS client is not implemented in the current GPUI version.
 - **AniSkip and playback position depend on the player.** Full auto-skip and playback-position reporting are implemented for mpv on desktop; other players have different capabilities.
-- **Encrypted HLS cannot be downloaded.** Direct video files and unencrypted HLS streams are supported.
+- **Only AES-128 HLS encryption can be downloaded.** SAMPLE-AES and DRM streams are rejected with a clear error.
 - **The Anixart API is unofficial.** Request paths and formats are based on public API research and may stop working if the service changes.
 - **Video sources can be unstable.** Providers may change their pages, signature parameters, URLs, headers, or stream availability.
 - **Android builds target ARM64 only.** Other ABIs are not included in the current configuration.

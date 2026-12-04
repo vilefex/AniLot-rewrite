@@ -29,6 +29,11 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="http" android:mimeType="video/*" />
         </intent>
+        <!-- Скачанные серии отдаются через FileProvider (content://). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" android:mimeType="video/*" />
+        </intent>
         <package android:name="is.xyz.mpv" />
         <package android:name="org.videolan.vlc" />
     </queries>
@@ -62,5 +67,16 @@
                 <data android:scheme="anilot" android:host="shikimori" />
             </intent-filter>
         </activity>
+
+        <!-- Скачанные серии для внешних плееров (mpv-android, VLC, системный выбор). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>
