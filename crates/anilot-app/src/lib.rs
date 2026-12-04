@@ -11,6 +11,8 @@ mod icons;
 mod playback;
 mod release;
 mod settings_ui;
+mod smooth;
+mod social;
 mod text_field;
 mod theme;
 mod views;

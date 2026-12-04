@@ -4,6 +4,8 @@ use crate::backend::{image_key, Backend, LOGIN_KEY, PROFILE_KEY, TOKEN_KEY};
 use crate::downloads::DownloadJob;
 use crate::host;
 use crate::icons::{self, Icon};
+use crate::smooth::SmoothScroll;
+use crate::social::Social;
 use crate::text_field::{dismiss_keyboard, TextField, TextFieldEvent};
 use crate::theme::{self, pal, Palette};
 use anilot_core::anixart::*;
@@ -31,22 +33,29 @@ const IMAGE_POLL: Duration = Duration::from_millis(if cfg!(any(target_os = "andr
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Home,
+    /// Лента Anixart (статьи каналов).
+    Feed,
+    /// Расписание: открывается с главной (плитка «Расписание»), в нижней панели его нет.
     Schedule,
     Search,
     Lists,
+    /// Свой профиль.
+    Profile,
     Downloads,
     Settings,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [Tab::Home, Tab::Schedule, Tab::Search, Tab::Lists, Tab::Downloads, Tab::Settings];
+    pub const ALL: [Tab; 7] = [Tab::Home, Tab::Feed, Tab::Search, Tab::Lists, Tab::Profile, Tab::Downloads, Tab::Settings];
 
     pub fn label(self) -> &'static str {
         match self {
             Tab::Home => "Главная",
+            Tab::Feed => "Лента",
             Tab::Schedule => "Расписание",
             Tab::Search => "Поиск",
             Tab::Lists => "Закладки",
+            Tab::Profile => "Профиль",
             Tab::Downloads => "Загрузки",
             Tab::Settings => "Настройки",
         }
@@ -55,9 +64,11 @@ impl Tab {
     pub fn icon(self) -> Icon {
         match self {
             Tab::Home => Icon::Home,
+            Tab::Feed => Icon::Feed,
             Tab::Schedule => Icon::Schedule,
             Tab::Search => Icon::Search,
             Tab::Lists => Icon::Bookmarks,
+            Tab::Profile => Icon::Profile,
             Tab::Downloads => Icon::Downloads,
             Tab::Settings => Icon::Settings,
         }
@@ -72,6 +83,11 @@ pub enum Screen {
     Comments(i64),
     Videos(i64),
     Gallery { urls: Vec<String>, index: usize },
+    /// Статья ленты, канал, профиль пользователя и его друзья (см. `social.rs`).
+    Article(i64),
+    Channel(i64),
+    Profile(i64),
+    Friends(i64),
     Auth,
     /// Подборки каталога: онгоинги, анонсы, вышедшее, популярное…
     Catalog,
@@ -164,6 +180,10 @@ pub struct AniLotApp {
     pub image_poller: bool,
     /// Положение прокрутки у каждой вкладки / экрана (раньше все делили одно на всех).
     pub scrolls: HashMap<String, ScrollHandle>,
+    /// Плавная прокрутка колесом мыши (см. `smooth.rs`).
+    pub smooth: SmoothScroll,
+    /// Лента, статьи, каналы и профили.
+    pub social: Social,
 
     pub login: String,
     pub profile_id: i64,
@@ -270,6 +290,8 @@ impl AniLotApp {
             failed_images: HashMap::new(),
             image_poller: false,
             scrolls: HashMap::new(),
+            smooth: SmoothScroll::default(),
+            social: Social::default(),
             login,
             profile_id,
             home_watching: Load::Idle,
@@ -568,6 +590,7 @@ impl AniLotApp {
         self.tab = tab;
         match tab {
             Tab::Downloads => self.refresh_downloads(),
+            Tab::Feed | Tab::Profile => self.enter_social_tab(tab, cx),
             Tab::Schedule if matches!(self.schedule, Load::Idle | Load::Failed(_)) => self.load_schedule(cx),
             Tab::Lists if matches!(self.list, Load::Idle) && self.is_authorized() => {
                 let s = self.list_source;
@@ -821,6 +844,7 @@ impl AniLotApp {
         self.profile = Load::Idle;
         self.list = Load::Idle;
         self.home_recs = Load::Idle;
+        self.reset_social_for_user();
     }
 
     /// Выход из аккаунта. Запомненные пароли остаются — войти снова можно одним нажатием.
@@ -958,16 +982,18 @@ fn tab_label(tab: Tab, mobile: bool) -> &'static str {
     }
     match tab {
         Tab::Home => "Главная",
+        Tab::Feed => "Лента",
         Tab::Schedule => "Эфир",
         Tab::Search => "Поиск",
         Tab::Lists => "Закладки",
+        Tab::Profile => "Профиль",
         Tab::Downloads => "Загрузки",
         Tab::Settings => "Ещё",
     }
 }
 
 impl gpui::Render for AniLotApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use std::sync::atomic::{AtomicU8, Ordering};
         static ICONS: AtomicU8 = AtomicU8::new(2);
 
@@ -999,6 +1025,10 @@ impl gpui::Render for AniLotApp {
             let key = self.scroll_key();
             self.scrolls.entry(key).or_default().clone()
         };
+        // Плавная прокрутка: один шаг анимации на кадр, пока положение догоняет цель.
+        if self.smooth.step(&self.scroll_key(), &scroll) {
+            window.request_animation_frame();
+        }
         let content = theme::lock_axis(
             div()
                 .id("content")
@@ -1011,8 +1041,13 @@ impl gpui::Render for AniLotApp {
         // Всё, что не поместилось по ширине, обрезается, а не «вылезает» за экран.
         .overflow_x_hidden()
         // Прокрутка списка прячет клавиатуру (как «потянуть вниз» в iOS-приложениях).
-        .on_scroll_wheel(cx.listener(|_, ev: &ScrollWheelEvent, window, cx| {
-            let _ = ev;
+        .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, window, cx| {
+            // Колесо мыши: превращаем «щелчок» в плавное движение (тачпад и касания не трогаем).
+            let key = this.scroll_key();
+            let handle = this.scrolls.entry(key.clone()).or_default().clone();
+            if this.smooth.on_wheel(&key, &handle, ev, window.line_height()) {
+                cx.notify();
+            }
             if host::is_mobile() && (host::input_active() || host::keyboard_height() > 1.0) {
                 dismiss_keyboard(window, cx);
                 cx.notify();

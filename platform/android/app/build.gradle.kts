@@ -29,3 +29,8 @@ android {
     // .so кладёт cargo-ndk: scripts/build-android.sh → app/src/main/jniLibs
     sourceSets["main"].jniLibs.srcDirs("src/main/jniLibs")
 }
+
+dependencies {
+    // FileProvider: открытие скачанных серий во внешних плеерах через content://
+    implementation("androidx.core:core:1.13.1")
+}

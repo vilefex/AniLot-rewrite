@@ -20,6 +20,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.autofill.AutofillManager;
+import androidx.core.content.FileProvider;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Toast;
@@ -292,9 +293,24 @@ public class MainActivity extends GpuiInputActivity {
         }
         List<String> subs = spec.getQueryParameters("sub");
         Uri media = Uri.parse(link);
-        if (media.getScheme() == null) {
-            // Локальный файл (загрузка) без схемы.
-            media = Uri.fromFile(new java.io.File(link));
+        if (media.getScheme() == null || "file".equals(media.getScheme())) {
+            // Локальный файл (скачанная серия). Раньше здесь был Uri.fromFile(), а такой адрес с Android 7
+            // нельзя передавать другому приложению (FileUriExposedException) — серии не открывались.
+            // Отдаём файл через FileProvider (content://) с правом чтения для плеера.
+            java.io.File file = new java.io.File("file".equals(media.getScheme()) ? media.getPath() : link);
+            if (!file.isFile()) {
+                toast("Файл серии не найден", true);
+                return;
+            }
+            try {
+                media = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
+            } catch (IllegalArgumentException e) {
+                toast("Не удалось открыть файл: " + e.getMessage(), true);
+                return;
+            }
+            // Права для явно названных плееров (для выбора через chooser права выдаёт сам Intent).
+            grantUriPermission(MPV_PACKAGE, media, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            grantUriPermission(VLC_PACKAGE, media, Intent.FLAG_GRANT_READ_URI_PERMISSION);
         }
 
         switch (target) {
@@ -315,7 +331,7 @@ public class MainActivity extends GpuiInputActivity {
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setDataAndType(media, "video/any");
         intent.setPackage(MPV_PACKAGE);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
         if (title != null) intent.putExtra("title", title);
         if (startSec > 5) intent.putExtra("position", startSec * 1000); // миллисекунды
         if (subs != null && !subs.isEmpty()) {
@@ -336,7 +352,7 @@ public class MainActivity extends GpuiInputActivity {
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setDataAndType(media, "video/*");
         intent.setPackage(VLC_PACKAGE);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
         if (title != null) intent.putExtra("title", title);
         if (startSec > 5) intent.putExtra("position", (long) startSec * 1000L);
         if (subs != null && !subs.isEmpty()) intent.putExtra("subtitles_location", subs.get(0));
@@ -362,6 +378,11 @@ public class MainActivity extends GpuiInputActivity {
         for (String type : types) {
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(media, type);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if ("content".equals(media.getScheme())) {
+                // Без ClipData права на content:// не доходят до выбранного в chooser приложения.
+                intent.setClipData(ClipData.newRawUri("video", media));
+            }
             if (title != null) intent.putExtra("title", title);
             if (startSec > 5) intent.putExtra("position", startSec * 1000);
             List<ResolveInfo> handlers = pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY);
@@ -374,7 +395,7 @@ public class MainActivity extends GpuiInputActivity {
             }
             if (!usable) continue;
             Intent chooser = Intent.createChooser(intent, "Открыть в плеере");
-            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             try {
                 startActivity(chooser);
                 return;

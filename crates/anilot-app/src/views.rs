@@ -17,6 +17,10 @@ impl AniLotApp {
             Screen::Comments(id) => self.render_comments(id, cx),
             Screen::Videos(id) => self.render_videos(id, cx),
             Screen::Gallery { urls, index } => self.render_gallery(urls, index, cx),
+            Screen::Article(id) => self.render_article(id, cx),
+            Screen::Channel(id) => self.render_channel(id, cx),
+            Screen::Profile(id) => self.render_profile(id, cx),
+            Screen::Friends(id) => self.render_friends(id, cx),
             Screen::Auth => self.render_auth(cx),
             Screen::Catalog => self.render_catalog(cx),
             Screen::SettingsAccount => self.render_settings_account(cx),
@@ -34,6 +38,8 @@ impl AniLotApp {
     pub fn render_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         match self.tab {
             Tab::Home => self.render_home(cx),
+            Tab::Feed => self.render_feed(cx),
+            Tab::Profile => self.render_profile_tab(cx),
             Tab::Schedule => self.render_schedule(cx),
             Tab::Search => self.render_search(cx),
             Tab::Lists => self.render_lists(cx),
@@ -520,13 +526,18 @@ impl AniLotApp {
             for (ei, item) in items.into_iter().enumerate() {
                 let play_item = item.clone();
                 let del_item = item.clone();
+                let folder_item = item.clone();
                 block = block.child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().flex_1().child(format!("{} · {}", item.episode_name, format_size(item.size))))
+                        .child(div().flex_1().min_w_0().child(format!("{} · {}", item.episode_name, format_size(item.size))))
                         .child(theme::chip(("dl-play", gi * 1000 + ei), "▶ Смотреть", true, &p).on_click(cx.listener(move |this, _, _, cx| this.play_downloaded(play_item.clone(), cx))))
+                        .children((!crate::host::is_mobile()).then(|| {
+                            let dir = std::path::Path::new(&folder_item.path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                            theme::chip(("dl-dir", gi * 1000 + ei), "Папка", false, &p).on_click(cx.listener(move |_, _, _, cx| crate::host::open_url(cx, &crate::playback::file_url(&dir))))
+                        }))
                         .child(theme::chip(("dl-del", gi * 1000 + ei), "Удалить", false, &p).on_click(cx.listener(move |this, _, _, cx| this.remove_downloaded(&del_item, cx)))),
                 );
             }

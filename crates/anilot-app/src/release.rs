@@ -11,6 +11,17 @@ use anilot_core::sources::{self, ResolvedMedia};
 use anilot_core::{aniskip, download};
 use gpui::{div, prelude::*, px, AnyElement, Context};
 
+/// Что делать с результатом внешнего плеера.
+#[derive(Clone, Copy)]
+enum Track {
+    /// Ничего не сохранять.
+    None,
+    /// Серия открыта с экрана плеера: позиция, «просмотрено», автопереход.
+    Player,
+    /// Скачанная серия (релиз, источник, номер) — сохранить позицию и отметку.
+    Local(i64, i64, i32),
+}
+
 impl AniLotApp {
     // ───────────────────────── Релиз ─────────────────────────
 
@@ -495,11 +506,11 @@ impl AniLotApp {
 
     pub fn launch_current(&mut self, cx: &mut Context<Self>) {
         let Some((media, url, title, start, speed, subs, markers)) = self.current_request_parts() else { return };
-        self.launch(self.settings.player, media, url, title, start, speed, subs, markers, true, cx);
+        self.launch(self.settings.player, media, url, title, start, speed, subs, markers, Track::Player, cx);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn launch(&mut self, player: DefaultPlayer, media: ResolvedMedia, url: String, title: String, start: f64, speed: f32, subs: Vec<String>, markers: Option<aniskip::SkipMarkers>, track: bool, cx: &mut Context<Self>) {
+    fn launch(&mut self, player: DefaultPlayer, media: ResolvedMedia, url: String, title: String, start: f64, speed: f32, subs: Vec<String>, markers: Option<aniskip::SkipMarkers>, track: Track, cx: &mut Context<Self>) {
         let req = PlayRequest { media: &media, url: url.clone(), title, start, speed, subtitle_urls: subs, markers, auto_skip: self.settings.auto_skip };
         match playback::launch(player, &req, &self.backend.data_dir) {
             Ok(Launched::Process { mut child, state_file }) => {
@@ -515,8 +526,10 @@ impl AniLotApp {
                 cx.spawn(async move |this, cx| {
                     let state = task.await;
                     this.update(cx, |this, cx| {
-                        if track {
-                            this.after_playback(state, cx);
+                        match track {
+                            Track::Player => this.after_playback(state, cx),
+                            Track::Local(rid, sid, position) => this.after_local_playback(rid, sid, position, state, cx),
+                            Track::None => {}
                         }
                     })
                     .ok();
@@ -578,13 +591,41 @@ impl AniLotApp {
     }
 
     pub fn play_downloaded(&mut self, item: download::DownloadedEpisode, cx: &mut Context<Self>) {
+        if !std::path::Path::new(&item.path).is_file() {
+            // Файл удалили или перенесли — список в памяти устарел.
+            self.refresh_downloads();
+            self.toast("Файл серии не найден — возможно, его удалили. Список обновлён", cx);
+            cx.notify();
+            return;
+        }
         let mut media = ResolvedMedia { provider: "Загрузка".into(), ..Default::default() };
         media.variants.push(sources::StreamVariant { label: "file".into(), url: item.path.clone() });
         let markers = item.mal_id.and_then(|m| aniskip::cached_markers_only(&self.backend.storage, m, item.position));
         let start = settings::saved_position(&self.backend.storage, item.release_id, item.source_id, item.position as i64);
         let player = if self.settings.player == DefaultPlayer::CopyLink { DefaultPlayer::System } else { self.settings.player };
         let title = format!("{} — {}", item.release_title, item.episode_name);
-        self.launch(player, media, item.path.clone(), title, start, self.settings.playback_speed, vec![], markers, false, cx);
+        let track = Track::Local(item.release_id, item.source_id, item.position);
+        self.launch(player, media, item.path.clone(), title, start, self.settings.playback_speed, vec![], markers, track, cx);
+        if self.player.is_none() {
+            self.toast("Открываем серию в плеере…", cx);
+        }
+    }
+
+    /// Скачанная серия, запущенная из вкладки «Загрузки»: экрана плеера нет, поэтому позицию
+    /// и отметку «просмотрено» сохраняем напрямую.
+    fn after_local_playback(&mut self, rid: i64, sid: i64, position: i32, state: Option<(f64, f64)>, cx: &mut Context<Self>) {
+        let Some((pos, dur)) = state else { return };
+        let finished = dur > 0.0 && pos / dur >= 0.88;
+        if self.settings.save_position {
+            settings::save_position(&self.backend.storage, rid, sid, position as i64, if finished { 0.0 } else { pos });
+        }
+        if finished && self.settings.mark_watched && self.is_authorized() {
+            self.bg(cx, move |b| {
+                let c = b.client();
+                let _ = c.mark_watched(rid, sid, position);
+                let _ = c.history_add(rid, sid, position);
+            }, |_, _, _| {});
+        }
     }
 
     /// «Скачать серию»: ставит загрузку в очередь и сразу возвращается. Идёт она в фоне,
@@ -734,7 +775,7 @@ impl AniLotApp {
             }
             others = others.child(theme::chip(("other", i), other.label(), false, &p).on_click(cx.listener(move |this, _, _, cx| {
                 if let Some((media, url, title, start, speed, subs, markers)) = this.current_request_parts() {
-                    this.launch(other, media, url, title, start, speed, subs, markers, other == DefaultPlayer::Mpv || other == DefaultPlayer::Vlc, cx);
+                    this.launch(other, media, url, title, start, speed, subs, markers, if other == DefaultPlayer::Mpv || other == DefaultPlayer::Vlc { Track::Player } else { Track::None }, cx);
                 }
             })));
         }
@@ -778,14 +819,9 @@ impl AniLotApp {
                 if page.items.is_empty() {
                     col = col.child(theme::muted("Комментариев пока нет", &p));
                 }
-                for c in &page.items {
-                    let who = c.profile.as_ref().map(|p| p.login.clone()).unwrap_or_else(|| "—".into());
-                    let mut meta = vec![who];
-                    if c.reply_count > 0 {
-                        meta.push(format!("ответов: {}", c.reply_count));
-                    }
-                    meta.push(format!("рейтинг {}", c.vote));
-                    col = col.child(theme::card(&p).flex().flex_col().gap_1().child(theme::muted(meta.join(" · "), &p)).child(div().text_sm().child(if c.is_deleted { "[удалён]".to_string() } else { c.message.clone() })));
+                let items = page.items.clone();
+                for (i, c) in items.iter().enumerate() {
+                    col = col.child(self.comment_card(i, c, cx));
                 }
             }
             Load::Failed(e) => col = col.child(self.error_box(e, cx)),

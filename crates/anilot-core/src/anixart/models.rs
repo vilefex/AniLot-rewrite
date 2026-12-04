@@ -320,6 +320,72 @@ pub struct Profile {
     pub history: Vec<Release>,
     #[serde(deserialize_with = "lenient_vec")]
     pub votes: Vec<Release>,
+    /// Отношения с текущим пользователем: `None` — никаких, `0` — заявку отправил я,
+    /// `1` — заявку прислал этот человек, `2` — друзья.
+    #[serde(deserialize_with = "opt_i32")]
+    pub friend_status: Option<i32>,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub favorite_count: i32,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub video_count: i32,
+    #[serde(deserialize_with = "lenient_string")]
+    pub vk_page: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub tg_page: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub inst_page: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub tt_page: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub discord_page: String,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_blocked: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_me_blocked: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_banned: bool,
+    /// Несколько друзей для превью на странице профиля.
+    #[serde(deserialize_with = "lenient_vec")]
+    pub friends_preview: Vec<Profile>,
+}
+
+/// Состояние дружбы (см. [`Profile::friend_status`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Friendship {
+    None,
+    /// Заявку отправил я — ждём ответа.
+    RequestSent,
+    /// Этот человек прислал заявку мне.
+    RequestReceived,
+    Friends,
+}
+
+impl Profile {
+    pub fn friendship(&self) -> Friendship {
+        match self.friend_status {
+            Some(0) => Friendship::RequestSent,
+            Some(1) => Friendship::RequestReceived,
+            Some(2) => Friendship::Friends,
+            _ => Friendship::None,
+        }
+    }
+
+    /// Ссылки на соцсети профиля (название, адрес).
+    pub fn socials(&self) -> Vec<(&'static str, String)> {
+        [("VK", &self.vk_page), ("Telegram", &self.tg_page), ("Instagram", &self.inst_page), ("TikTok", &self.tt_page), ("Discord", &self.discord_page)]
+            .into_iter()
+            .filter(|(_, v)| !v.trim().is_empty())
+            .map(|(k, v)| (k, v.trim().to_string()))
+            .collect()
+    }
+}
+
+fn opt_i32<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i32>, D::Error> {
+    Ok(match de_value(d)? {
+        Value::Number(n) => n.as_i64().map(|v| v as i32),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    })
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -569,6 +635,207 @@ pub struct Session {
     pub avatar: String,
 }
 
+/// Канал ленты Anixart (сообщество или личный блог).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Channel {
+    #[serde(deserialize_with = "lenient_i64")]
+    pub id: i64,
+    #[serde(deserialize_with = "lenient_string")]
+    pub title: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub description: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub avatar: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub cover: String,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub subscriber_count: i32,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub article_count: i32,
+    #[serde(deserialize_with = "lenient_i64")]
+    pub blog_profile_id: i64,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_subscribed: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_verified: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_blog: bool,
+}
+
+/// Блок содержимого статьи (формат Editor.js, который использует Anixart).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ArticleBlock {
+    Paragraph(String),
+    Header { text: String, level: u8 },
+    Quote { text: String, caption: String },
+    List { ordered: bool, items: Vec<String> },
+    /// Картинки статьи (адреса).
+    Media(Vec<String>),
+    Embed { url: String, title: String },
+    Delimiter,
+}
+
+/// Статья ленты.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Article {
+    #[serde(deserialize_with = "lenient_i64")]
+    pub id: i64,
+    pub author: Option<Profile>,
+    pub channel: Option<Channel>,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub comment_count: i32,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub repost_count: i32,
+    #[serde(deserialize_with = "lenient_i64")]
+    pub creation_date: i64,
+    /// Мой голос: `0` — нет, `1` — «за», `2` — «против».
+    #[serde(deserialize_with = "lenient_i32")]
+    pub vote: i32,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub vote_count: i32,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_pinned: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_deleted: bool,
+    #[serde(rename = "payload", deserialize_with = "blocks_from_payload", skip_serializing)]
+    pub blocks: Vec<ArticleBlock>,
+}
+
+impl Article {
+    /// Короткий текст для карточки ленты: первые абзацы и заголовок.
+    pub fn preview(&self, max_chars: usize) -> String {
+        let mut out = String::new();
+        for b in &self.blocks {
+            let piece = match b {
+                ArticleBlock::Paragraph(t) | ArticleBlock::Quote { text: t, .. } => t.clone(),
+                ArticleBlock::Header { text, .. } => text.clone(),
+                ArticleBlock::List { items, .. } => items.join("; "),
+                _ => continue,
+            };
+            if piece.trim().is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(piece.trim());
+            if out.chars().count() >= max_chars {
+                break;
+            }
+        }
+        if out.chars().count() > max_chars {
+            let cut: String = out.chars().take(max_chars).collect();
+            return format!("{}…", cut.trim_end());
+        }
+        out
+    }
+
+    /// Первая картинка статьи (для превью в ленте).
+    pub fn first_image(&self) -> Option<&str> {
+        self.blocks.iter().find_map(|b| match b {
+            ArticleBlock::Media(urls) => urls.first().map(String::as_str),
+            _ => None,
+        })
+    }
+
+    pub fn images(&self) -> Vec<String> {
+        self.blocks
+            .iter()
+            .filter_map(|b| if let ArticleBlock::Media(u) = b { Some(u.clone()) } else { None })
+            .flatten()
+            .collect()
+    }
+}
+
+/// Убирает HTML-теги из текста блока (Anixart хранит там `<b>`, `<a>`, `<br>`).
+pub fn strip_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut tag = String::new();
+    let mut in_tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => {
+                in_tag = true;
+                tag.clear();
+            }
+            '>' if in_tag => {
+                in_tag = false;
+                if tag.trim_start_matches('/').to_ascii_lowercase().starts_with("br") {
+                    out.push('\n');
+                }
+            }
+            _ if in_tag => tag.push(c),
+            _ => out.push(c),
+        }
+    }
+    out.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+        .trim()
+        .to_string()
+}
+
+fn blocks_from_payload<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ArticleBlock>, D::Error> {
+    let value = de_value(d)?;
+    let Some(blocks) = value.get("blocks").and_then(Value::as_array) else { return Ok(Vec::new()) };
+    let text = |v: &Value, k: &str| strip_html(v.get(k).and_then(Value::as_str).unwrap_or_default());
+    let mut out = Vec::new();
+    for block in blocks {
+        let data = block.get("data").cloned().unwrap_or(Value::Null);
+        match block.get("type").and_then(Value::as_str).unwrap_or_default() {
+            "paragraph" => out.push(ArticleBlock::Paragraph(text(&data, "text"))),
+            "header" => out.push(ArticleBlock::Header {
+                text: text(&data, "text"),
+                level: data.get("level").and_then(Value::as_u64).unwrap_or(2).clamp(1, 6) as u8,
+            }),
+            "quote" => out.push(ArticleBlock::Quote { text: text(&data, "text"), caption: text(&data, "caption") }),
+            "delimiter" => out.push(ArticleBlock::Delimiter),
+            "list" => {
+                let items = data
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).map(strip_html).collect())
+                    .unwrap_or_default();
+                let ordered = data.get("style").and_then(Value::as_str) == Some("ordered");
+                out.push(ArticleBlock::List { ordered, items });
+            }
+            "media" => {
+                let urls: Vec<String> = data
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|m| m.get("url").and_then(Value::as_str).or_else(|| m.as_str()))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !urls.is_empty() {
+                    out.push(ArticleBlock::Media(urls));
+                }
+            }
+            "embed" => {
+                let url = data
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .or_else(|| data.get("embed").and_then(Value::as_str))
+                    .unwrap_or_default()
+                    .to_string();
+                if !url.is_empty() {
+                    out.push(ArticleBlock::Embed { url, title: text(&data, "title") });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,5 +864,40 @@ mod tests {
             assert_eq!(ListStatus::from_id(s.id()), s);
         }
         assert_eq!(ListStatus::from_shikimori("rewatching"), ListStatus::Watching);
+    }
+
+    #[test]
+    fn article_payload_is_parsed_into_blocks() {
+        let a: Article = serde_json::from_value(serde_json::json!({
+            "id": 5, "comment_count": "3", "vote_count": 10, "creation_date": 1700000000,
+            "author": {"id": 9, "login": "neko"},
+            "channel": {"id": 2, "title": "Новости", "is_subscribed": 1},
+            "payload": {"blocks": [
+                {"type": "header", "data": {"text": "Заголовок", "level": 3}},
+                {"type": "paragraph", "data": {"text": "Привет, <b>мир</b>&nbsp;&amp;<br>ещё"}},
+                {"type": "media", "data": {"items": [{"url": "https://x/a.jpg"}, {"url": "https://x/b.jpg"}]}},
+                {"type": "list", "data": {"style": "ordered", "items": ["раз", "<i>два</i>"]}},
+                {"type": "weird", "data": {}}
+            ]}
+        }))
+        .unwrap();
+        assert_eq!(a.id, 5);
+        assert_eq!(a.comment_count, 3);
+        assert_eq!(a.blocks.len(), 4);
+        assert_eq!(a.blocks[1], ArticleBlock::Paragraph("Привет, мир &\nещё".into()));
+        assert_eq!(a.first_image(), Some("https://x/a.jpg"));
+        assert_eq!(a.images().len(), 2);
+        assert!(a.preview(200).starts_with("Заголовок"));
+        assert!(a.channel.unwrap().is_subscribed);
+    }
+
+    #[test]
+    fn profile_friendship_states() {
+        let p = |v: serde_json::Value| serde_json::from_value::<Profile>(v).unwrap().friendship();
+        assert_eq!(p(serde_json::json!({"id": 1})), Friendship::None);
+        assert_eq!(p(serde_json::json!({"friend_status": null})), Friendship::None);
+        assert_eq!(p(serde_json::json!({"friend_status": 0})), Friendship::RequestSent);
+        assert_eq!(p(serde_json::json!({"friend_status": 1})), Friendship::RequestReceived);
+        assert_eq!(p(serde_json::json!({"friend_status": "2"})), Friendship::Friends);
     }
 }

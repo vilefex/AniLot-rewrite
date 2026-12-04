@@ -33,6 +33,14 @@ impl Response {
     }
 }
 
+/// Ответ на запрос с докачкой: см. [`Http::open_range`].
+pub struct RangeStream {
+    pub status: u16,
+    pub content_length: Option<u64>,
+    pub content_range: Option<String>,
+    pub reader: Box<dyn Read + Send + 'static>,
+}
+
 pub type Headers<'a> = &'a [(&'a str, &'a str)];
 
 impl Default for Http {
@@ -59,6 +67,25 @@ impl Http {
             .user_agent(BROWSER_USER_AGENT)
             .max_idle_connections(64)
             .max_idle_connections_per_host(16)
+            .build();
+        Self { agent: config.into() }
+    }
+
+    /// Агент для **загрузки больших файлов**.
+    ///
+    /// У обычного агента (`new`) стоит общий таймаут запроса 30 с, и в `ureq` 3 он покрывает и чтение
+    /// тела ответа: любая серия, которая качалась дольше полуминуты, обрывалась на середине. Здесь общего
+    /// таймаута нет — ограничены только установка соединения, ожидание заголовков и **пауза между
+    /// порциями данных** (`timeout_per_read`): живое, но медленное соединение не рвётся, а зависшее
+    /// обнаруживается за полминуты и докачивается с места обрыва.
+    pub fn for_downloads() -> Self {
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(None)
+            .timeout_connect(Some(Duration::from_secs(12)))
+            .timeout_recv_response(Some(Duration::from_secs(30)))
+            .timeout_per_read(Some(Duration::from_secs(30)))
+            .user_agent(BROWSER_USER_AGENT)
             .build();
         Self { agent: config.into() }
     }
@@ -153,6 +180,24 @@ impl Http {
             req = req.header(*k, *v);
         }
         Self::read_all(req.send(body)?)
+    }
+
+    /// Потоковое чтение с поддержкой докачки (`Range`). Сжатие отключено (`identity`), чтобы
+    /// `Content-Length` и `Content-Range` соответствовали реальным байтам файла.
+    pub fn open_range(&self, url: &str, headers: Headers, from: u64) -> Result<RangeStream> {
+        let mut req = self.agent.get(url).header("Accept-Encoding", "identity");
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        if from > 0 {
+            req = req.header("Range", format!("bytes={from}-"));
+        }
+        let resp = req.call()?;
+        let status = resp.status().as_u16();
+        let content_length = resp.body().content_length();
+        let content_range =
+            resp.headers().get("content-range").and_then(|v| v.to_str().ok()).map(str::to_string);
+        Ok(RangeStream { status, content_length, content_range, reader: Box::new(resp.into_body().into_reader()) })
     }
 
     /// Потоковое чтение (для больших файлов). Возвращает статус, длину и читатель.
