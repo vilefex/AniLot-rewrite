@@ -61,17 +61,17 @@ class PlayerLogicTest {
         val a = mutableListOf<Long>()
         val b = mutableListOf<Long>()
         val t = WatchedTracker()
-        t.register(1L) { a += it }
+        t.register(1L, 10L) { a += it }
         assertTrue(t.dispatch(1L, 10L, 3L))
         assertTrue(!t.dispatch(1L, 10L, 3L)) // повтор
         // onNewIntent: открыт другой релиз, затем приходит запоздавшее событие старого — оно уходит в обработчик СТАРОГО релиза.
-        t.register(2L) { b += it }
+        t.register(2L, 20L) { b += it }
         assertTrue(t.dispatch(1L, 10L, 4L))
         assertTrue(t.dispatch(2L, 20L, 4L))
         assertEquals(listOf(3L, 4L), a)
         assertEquals(listOf(4L), b)
         // Тот же эпизод, открытый повторно (новая сессия), второй раз не отмечается.
-        t.register(1L) { a += it }
+        t.register(1L, 10L) { a += it }
         assertTrue(!t.dispatch(1L, 10L, 3L))
         // Нет обработчика — отметка не теряется и не считается отправленной.
         assertTrue(!t.dispatch(99L, 1L, 1L))
@@ -79,10 +79,12 @@ class PlayerLogicTest {
 
     @Test fun autoNextHappensOncePerPlaybackSession() {
         val g = AutoNextGuard()
-        assertTrue(g.accept(5L))
-        assertTrue(!g.accept(5L))
-        assertTrue(g.accept(6L))
-        assertTrue(g.accept(0L))
-        assertTrue(g.accept(0L))
+        assertTrue(!g.accept(0L, 0L))
+        assertTrue(!g.accept(5L, 0L))
+        assertTrue(!g.accept(4L, 5L)) // событие предыдущего поколения
+        assertTrue(g.accept(5L, 5L))
+        assertTrue(!g.accept(5L, 5L))
+        assertTrue(g.accept(6L, 6L))
+        assertTrue(!g.accept(0L, 6L))
     }
 }
