@@ -53,18 +53,23 @@ impl AniLotApp {
     /// Серая «заготовка» ленты постеров, пока данные грузятся.
     fn skeleton_strip(&self, cx: &App) -> AnyElement {
         let p = pal(cx);
+        // Те же размеры, что у готовой ленты, — блок не «прыгает», когда приходят данные.
+        let (cols, pw, ph) = self.poster_dims();
         let mut row = div().flex().gap_3().pb_2().overflow_hidden();
-        for _ in 0..6 {
+        if !crate::host::is_mobile() {
+            row = row.gap_4();
+        }
+        for _ in 0..cols.min(if crate::host::is_mobile() { 6 } else { 12 }) {
             row = row.child(
                 div()
-                    .w(px(124.))
+                    .w(px(pw))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().w(px(124.)).h(px(176.)).rounded_lg().bg(p.surface2))
-                    .child(div().w(px(96.)).h(px(12.)).rounded_md().bg(p.surface2))
-                    .child(div().w(px(60.)).h(px(10.)).rounded_md().bg(p.surface)),
+                    .child(div().w(px(pw)).h(px(ph)).rounded_lg().bg(p.surface2))
+                    .child(div().w(px(pw * 0.78)).h(px(12.)).rounded_md().bg(p.surface2))
+                    .child(div().w(px(pw * 0.48)).h(px(10.)).rounded_md().bg(p.surface)),
             );
         }
         row.into_any_element()
@@ -192,9 +197,23 @@ impl AniLotApp {
 
     /// Баннеры «Обзор»: широкие карточки с подписью.
     fn home_banners(&mut self, items: &[Interesting], cx: &mut Context<Self>) -> AnyElement {
-        let (bw, bh) = if crate::host::is_mobile() { (300.0, 168.0) } else { (380.0, 200.0) };
-        let mut row = theme::lock_axis(div().id("banners").flex().gap_3().overflow_x_scroll().pb_2());
-        for (i, it) in items.iter().enumerate() {
+        let mobile = crate::host::is_mobile();
+        // ПК: баннеры делят ширину поровну и не требуют горизонтальной прокрутки.
+        let (bw, bh, limit) = if mobile {
+            (300.0, 168.0, usize::MAX)
+        } else {
+            let gap = 16.0;
+            let w = self.content_w.max(320.0);
+            let cols = (((w + gap) / (380.0 + gap)).floor() as usize).clamp(1, 5);
+            let bw = ((w - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+            (bw, (bw * 0.53).round(), cols)
+        };
+        let mut row = if mobile {
+            theme::lock_axis(div().id("banners").flex().gap_3().overflow_x_scroll().pb_2())
+        } else {
+            div().id("banners").flex().gap_4().pb_2()
+        };
+        for (i, it) in items.iter().take(limit).enumerate() {
             let Some(rid) = it.release_id() else { continue };
             let picture = self.poster(&it.image, bw, bh, cx);
             let mut caption = div()
@@ -337,8 +356,8 @@ impl AniLotApp {
                 if items.is_empty() {
                     col = col.child(theme::muted("Здесь пока пусто", &p));
                 }
-                for (i, r) in items.iter().enumerate() {
-                    col = col.child(self.release_row("catalog", i, r, cx));
+                if !items.is_empty() {
+                    col = col.child(self.release_grid("catalog", &items, cx));
                 }
                 if has_next {
                     col = col.child(theme::button("more-catalog", "Показать ещё", &p, false).on_click(cx.listener(|this, _, _, cx| {
@@ -379,8 +398,8 @@ impl AniLotApp {
                 }
                 col = col.child(chips);
                 let items = schedule.days.get(day).map(|d| d.1.clone()).unwrap_or_default();
-                for (i, r) in items.iter().enumerate() {
-                    col = col.child(self.release_row("sched", i, r, cx));
+                if !items.is_empty() {
+                    col = col.child(self.release_grid("sched", &items, cx));
                 }
             }
             Load::Failed(e) => col = col.child(self.error_box(e, cx)),
@@ -439,8 +458,8 @@ impl AniLotApp {
                 } else if total > 0 {
                     col = col.child(theme::muted(format!("Найдено: {total}"), &p));
                 }
-                for (i, r) in items.iter().enumerate() {
-                    col = col.child(self.release_row("found", i, r, cx));
+                if !items.is_empty() {
+                    col = col.child(self.release_grid("found", &items, cx));
                 }
                 if has_next {
                     col = col.child(theme::button("more-search", "Показать ещё", &p, false).on_click(cx.listener(|this, _, _, cx| this.run_search(false, cx))));
@@ -474,8 +493,8 @@ impl AniLotApp {
                 if items.is_empty() {
                     col = col.child(theme::muted("Список пуст", &p));
                 }
-                for (i, r) in items.iter().enumerate() {
-                    col = col.child(self.release_row("list", i, r, cx));
+                if !items.is_empty() {
+                    col = col.child(self.release_grid("list", &items, cx));
                 }
                 if has_next {
                     col = col.child(theme::button("more-list", "Показать ещё", &p, false).on_click(cx.listener(|this, _, _, cx| {
@@ -593,7 +612,9 @@ impl AniLotApp {
             .flex()
             .flex_col()
             .gap_3()
+            .w_full()
             .max_w(px(480.))
+            .mx_auto()
             .child(self.back_header("Вход в Anixart", cx));
 
         // Запомненные аккаунты: достаточно нажать на нужный.

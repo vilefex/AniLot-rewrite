@@ -182,6 +182,11 @@ pub struct AniLotApp {
     pub scrolls: HashMap<String, ScrollHandle>,
     /// Плавная прокрутка колесом мыши (см. `smooth.rs`).
     pub smooth: SmoothScroll,
+    /// Ширина окна и ширина колонки контента (для адаптивных сеток на ПК, см. `desktop.rs`).
+    pub view_w: f32,
+    pub content_w: f32,
+    /// Перетаскивание ползунка полосы прокрутки: (y курсора в начале, смещение в начале).
+    pub bar_drag: Option<(f32, f32)>,
     /// Лента, статьи, каналы и профили.
     pub social: Social,
 
@@ -291,6 +296,9 @@ impl AniLotApp {
             image_poller: false,
             scrolls: HashMap::new(),
             smooth: SmoothScroll::default(),
+            view_w: 1000.0,
+            content_w: 920.0,
+            bar_drag: None,
             social: Social::default(),
             login,
             profile_id,
@@ -376,7 +384,7 @@ impl AniLotApp {
     }
 
     /// Ключ положения прокрутки: вкладка или экран на своей глубине стека.
-    fn scroll_key(&self) -> String {
+    pub(crate) fn scroll_key(&self) -> String {
         match self.stack.last() {
             Some(screen) => format!("screen:{}:{:?}", self.stack.len(), screen),
             None => format!("tab:{:?}", self.tab),
@@ -412,12 +420,22 @@ impl AniLotApp {
     /// Обложка из кэша; если файла ещё нет — ставит загрузку в очередь и показывает заглушку.
     /// Небольшие картинки (постеры) хранятся в виде уменьшенных копий — так лента грузится и рисуется быстрее.
     pub fn poster(&mut self, url: &str, w: f32, h: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.poster_shaped(url, w, h, false, cx)
+    }
+
+    /// То же, но `round = true` — круг (аватары). `overflow_hidden` в GPUI обрезает только по
+    /// прямоугольнику и скругления родителя не учитывает, поэтому картинка скругляется сама:
+    /// раньше аватар на экране профиля был квадратным внутри круглой рамки.
+    pub fn poster_shaped(&mut self, url: &str, w: f32, h: f32, round: bool, cx: &mut Context<Self>) -> AnyElement {
         let bg = pal(cx).surface2;
-        let frame = move || div().w(px(w)).h(px(h)).flex_shrink_0().rounded_lg().overflow_hidden().bg(bg);
+        let frame = move || {
+            let f = div().w(px(w)).h(px(h)).flex_shrink_0().overflow_hidden().bg(bg);
+            if round { f.rounded_full() } else { f.rounded_lg() }
+        };
         let picture = move |path: std::path::PathBuf| {
-            frame()
-                .child(img(path).w(px(w)).h(px(h)).object_fit(ObjectFit::Cover))
-                .into_any_element()
+            let image = img(path).w(px(w)).h(px(h)).object_fit(ObjectFit::Cover);
+            let image = if round { image.rounded_full() } else { image.rounded_lg() };
+            frame().child(image).into_any_element()
         };
         if url.is_empty() {
             return frame().into_any_element();
@@ -857,6 +875,10 @@ impl AniLotApp {
 
     /// Горизонтальная лента постеров (главная): оценка поверх обложки, под названием — серии или год.
     pub fn strip(&mut self, id: &'static str, items: &[Release], cx: &mut Context<Self>) -> AnyElement {
+        // На ПК горизонтальную ленту мышью не прокрутить — показываем ряд постеров во всю ширину.
+        if !host::is_mobile() {
+            return self.poster_grid(id, items, 1, cx);
+        }
         let p = pal(cx);
         let (pw, ph) = (124.0, 176.0);
         let mut row = theme::lock_axis(div().id(id).flex().gap_3().overflow_x_scroll().pb_2());
@@ -892,7 +914,8 @@ impl AniLotApp {
     pub fn release_row(&mut self, id: &'static str, idx: usize, r: &Release, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let rid = r.id;
-        let poster = self.poster(&r.image, 72.0, 102.0, cx);
+        let (rw, rh) = if host::is_mobile() { (72.0, 102.0) } else { (84.0, 120.0) };
+        let poster = self.poster(&r.image, rw, rh, cx);
         let mut meta = Vec::new();
         if !r.year.is_empty() {
             meta.push(r.year.clone());
@@ -922,6 +945,7 @@ impl AniLotApp {
             .flex()
             .gap_3()
             .p_2()
+            .min_w_0()
             .rounded_xl()
             .bg(p.surface)
             .cursor_pointer()
@@ -1014,13 +1038,21 @@ impl gpui::Render for AniLotApp {
         let keyboard_open = keyboard > 1.0;
         let bottom_pad = if keyboard_open { keyboard } else { inset.bottom };
 
+        // Размеры окна нужны до построения экрана: от них зависят сетки (на ПК).
+        self.update_layout(window);
+
         let screen = self.stack.last().cloned();
         let body = match &screen {
             Some(s) => self.render_screen(s.clone(), cx),
             None => self.render_tab(cx),
         };
 
-        let gutter = if mobile { 12. } else { 16. };
+        // ПК: боковая панель + контент во всю ширину окна (см. `desktop.rs`).
+        if !mobile {
+            return self.render_desktop_shell(window, body, cx);
+        }
+
+        let gutter = 12.;
         let scroll = {
             let key = self.scroll_key();
             self.scrolls.entry(key).or_default().clone()
@@ -1174,6 +1206,6 @@ impl gpui::Render for AniLotApp {
                     .child(div().px_4().py_2().rounded_full().bg(p.accent).text_color(p.on_accent).text_sm().child(t.clone())),
             );
         }
-        root
+        root.into_any_element()
     }
 }

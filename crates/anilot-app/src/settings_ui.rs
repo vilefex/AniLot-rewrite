@@ -477,23 +477,36 @@ impl AniLotApp {
             self.toast("Укажите Client ID и Client Secret приложения Shikimori", cx);
             return;
         }
-        let s = self.shikimori(cx, &id, &secret);
-        crate::host::open_url(cx, &s.authorize_url());
-        if cfg!(any(target_os = "android", target_os = "ios")) {
-            self.toast("После входа вставьте код авторизации ниже", cx);
-            return;
-        }
-        self.toast("Завершите вход в браузере…", cx);
+        // shikimori.one и shiki.one заблокированы РКН: сначала находим рабочее зеркало (в фоне,
+        // проверка может занять несколько секунд), и только потом открываем страницу авторизации.
+        self.toast("Проверяем доступность Shikimori…", cx);
+        let (probe_id, probe_secret) = (id.clone(), secret.clone());
         self.bg(
             cx,
             move |b| {
-                let s = Shikimori::new(b.http.clone(), b.storage.clone(), &id, &secret);
-                let code = shikimori::wait_for_loopback_code(shikimori::LOOPBACK_PORT, Duration::from_secs(180)).map_err(|e| e.to_string())?;
-                s.exchange_code(&code).map_err(|e| e.to_string())
+                let s = Shikimori::new(b.http.clone(), b.storage.clone(), &probe_id, &probe_secret);
+                let _ = shikimori::working_base();
+                s.authorize_url()
             },
-            |this, r, cx| match r {
-                Ok(nick) => this.toast(format!("Shikimori подключён: {nick}"), cx),
-                Err(e) => this.toast(e, cx),
+            move |this, url, cx| {
+                crate::host::open_url(cx, &url);
+                if cfg!(any(target_os = "android", target_os = "ios")) {
+                    this.toast("После входа вставьте код авторизации ниже", cx);
+                    return;
+                }
+                this.toast("Завершите вход в браузере…", cx);
+                this.bg(
+                    cx,
+                    move |b| {
+                        let s = Shikimori::new(b.http.clone(), b.storage.clone(), &id, &secret);
+                        let code = shikimori::wait_for_loopback_code(shikimori::LOOPBACK_PORT, Duration::from_secs(180)).map_err(|e| e.to_string())?;
+                        s.exchange_code(&code).map_err(|e| e.to_string())
+                    },
+                    |this, r, cx| match r {
+                        Ok(nick) => this.toast(format!("Shikimori подключён: {nick}"), cx),
+                        Err(e) => this.toast(e, cx),
+                    },
+                );
             },
         );
     }
@@ -599,7 +612,11 @@ impl AniLotApp {
 
         col = col.child(theme::section("Приложение Shikimori (для экспорта)", &p));
         col = col
-            .child(theme::muted(format!("Создайте приложение на shikimori.one/oauth/applications и укажите Redirect URI: {}", shikimori::default_redirect()), &p))
+            .child(theme::muted(format!(
+                "Создайте приложение на {}/oauth/applications и укажите Redirect URI: {}. Домены shikimori.one и shiki.one заблокированы в РФ — приложение работает на любом зеркале, адрес выбирается автоматически.",
+                shikimori::SHIKI_BASE.trim_start_matches("https://"),
+                shikimori::default_redirect()
+            ), &p))
             .child(self.shiki.client_id.clone())
             .child(self.shiki.client_secret.clone())
             .child(

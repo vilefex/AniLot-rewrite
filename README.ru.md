@@ -336,7 +336,7 @@ IPA **не подписан**. Для обычной установки на у�
 
 Для экспорта списка из Anixart в Shikimori нужно зарегистрировать OAuth-приложение:
 
-1. Откройте [страницу OAuth-приложений Shikimori](https://shikimori.one/oauth/applications).
+1. Откройте [страницу OAuth-приложений Shikimori](https://shikimori.io/oauth/applications). Домены `shikimori.one` и `shiki.one` заблокированы в РФ: приложение проверяет зеркала (первым `shikimori.io`) и использует первое, которое отвечает JSON-ом.
 2. Создайте приложение.
 3. Укажите Redirect URI в зависимости от платформы:
    - Windows / Linux / macOS: <code>http://127.0.0.1:53682/callback</code>;
@@ -359,6 +359,7 @@ IPA **не подписан**. Для обычной установки на у�
 | <code>ANILOT_UPDATE_REPO</code> | Репозиторий GitHub в формате <code>owner/name</code>, из которого приложение проверяет новые релизы |
 | <code>ANILOT_IMAGE_PROXY</code> | Пользовательский шаблон прокси изображений; в URL назначения используется плейсхолдер <code>{url}</code> |
 | <code>ANILOT_DATA_DIR</code> | Переопределение каталога данных приложения |
+| <code>ANILOT_SHIKIMORI_BASE</code> | Свой адрес зеркала Shikimori (например, `https://shikimori.io`), проверяется раньше встроенного списка |
 
 Пример сборки с включённой проверкой обновлений:
 
