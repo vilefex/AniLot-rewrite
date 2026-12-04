@@ -131,7 +131,8 @@ impl Core {
         }
     }
 
-    pub fn begin_session(&mut self, s: &PlayerSession, settings: &PlayerSettings) {
+    pub fn begin_session(&mut self, s: &PlayerSession, settings: &PlayerSettings, new_generation: bool) {
+        let previous_session_id = self.snap.session_id;
         self.flags = Flags::default();
         self.session = Some(s.clone());
         self.markers = s.markers.clone();
@@ -172,8 +173,13 @@ impl Core {
             shader_profile: self.snap.shader_profile.clone(),
             ..Default::default()
         };
-        self.session_seq += 1;
-        self.snap.session_id = self.session_seq;
+        if new_generation {
+            self.session_seq += 1;
+            self.snap.session_id = self.session_seq;
+        } else {
+            // Retry — та же пользовательская сессия воспроизведения, а не новое открытие.
+            self.snap.session_id = previous_session_id;
+        }
         self.recompute();
         self.dirty = true;
     }
