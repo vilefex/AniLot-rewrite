@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
 private val listStatuses = listOf(0 to "Не в списке", 1 to "Смотрю", 2 to "В планах", 3 to "Просмотрено", 4 to "Отложено", 5 to "Брошено")
@@ -88,6 +89,8 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
     var epError by remember { mutableStateOf<String?>(null) }
     var busyPos by remember { mutableIntStateOf(-1) }
     var chooser by remember { mutableStateOf<Pair<ResolvedMedia, Episode>?>(null) }
+    var chooserMarkers by remember { mutableStateOf<SkipMarkers?>(null) }
+    var showVideos by remember { mutableStateOf(false) }
 
     var reload by remember { mutableIntStateOf(0) }
 
@@ -126,8 +129,11 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
         finally { epLoading = false }
     }
 
-    fun startPlayer(media: ResolvedMedia, url: String, ep: Episode) {
-        Players.launch(ctx, media, url, "${r.title} — ${ep.displayName}", Prefs.settings.player)
+    fun startPlayer(media: ResolvedMedia, url: String, ep: Episode, markers: SkipMarkers?) {
+        // AniSkip: опенинг в самом начале серии — сразу перематываем на его конец (как автопропуск на desktop).
+        val start = markers?.takeIf { Prefs.settings.autoSkip }?.opening
+            ?.takeIf { it.size == 2 && it[0] < 10.0 }?.get(1) ?: 0.0
+        Players.launch(ctx, media, url, "${r.title} — ${ep.displayName}", Prefs.settings.player, start)
         val s = source ?: return
         if (Prefs.settings.markWatched && Auth.authorized) {
             scope.launch {
@@ -143,10 +149,20 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
         scope.launch {
             busyPos = ep.position
             try {
+                // Метки AniSkip (из кэша ядра — работает и офлайн); долгий запрос не задерживает запуск.
+                val markers = if (Prefs.settings.aniskip) {
+                    withTimeoutOrNull(6000) { runCatching { Api.aniskip(r.id, ep.position) }.getOrNull() }
+                } else null
+                chooserMarkers = markers
+                val local = Api.downloadedPath(r.id, s.id, ep.position)
+                if (local != null && !choose) {
+                    startPlayer(ResolvedMedia(), local, ep, markers)
+                    return@launch
+                }
                 val target = Api.episodeTarget(r.id, s.id, ep.position)
                 val media = Api.resolve(target.url.ifBlank { ep.url })
                 val picked = media.picked
-                if (choose || picked == null) chooser = media to ep else startPlayer(media, picked, ep)
+                if (choose || picked == null) chooser = media to ep else startPlayer(media, picked, ep, markers)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { toast(ctx, e.message) }
             finally { busyPos = -1 }
@@ -164,8 +180,11 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
             title = { Text("Качество · ${media.provider}") },
             text = {
                 Column {
+                    chooserMarkers?.takeIf { !it.isEmpty }?.let {
+                        Text("AniSkip: ${it.describe()}", fontSize = 12.sp, color = pal.muted, modifier = Modifier.padding(bottom = 8.dp))
+                    }
                     media.variants.forEach { v ->
-                        TextButton(onClick = { chooser = null; startPlayer(media, v.url, ep) }) {
+                        TextButton(onClick = { chooser = null; startPlayer(media, v.url, ep, chooserMarkers) }) {
                             Text(if (v.label == "auto") "Авто" else "${v.label}p")
                         }
                     }
@@ -288,10 +307,25 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
                     busyPos == ep.position -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     ep.isWatched -> Text("✓", color = MaterialTheme.colorScheme.primary)
                 }
+                source?.let { s ->
+                    EpisodeDownloadButton(r, s, ep)
+                }
+            }
+        }
+        if (episodes.isNotEmpty() && Auth.authorized) item {
+            Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = {
+                    val sid = source?.id ?: return@TextButton
+                    scope.launch {
+                        runCatching { Api.markAllWatched(r.id, sid) }
+                            .onSuccess { episodes = episodes.map { it.copy(isWatched = true) } }
+                            .onFailure { toast(ctx, it.message) }
+                    }
+                }) { Text("Все просмотрены") }
             }
         }
         if (episodes.isNotEmpty()) item {
-            Text("Нажмите — запустить, удерживайте — выбрать качество", Modifier.padding(horizontal = 16.dp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Нажмите — запустить, удерживайте — выбрать качество, ⬇ — скачать", Modifier.padding(horizontal = 16.dp), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         if (r.screenshotImages.isNotEmpty()) {
@@ -302,6 +336,13 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
                 }
             }
         }
+
+        item {
+            OutlinedButton(onClick = { showVideos = !showVideos }, modifier = Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp)) {
+                Text(if (showVideos) "Скрыть видео" else "Трейлеры и видео")
+            }
+        }
+        if (showVideos) item { VideosSection(r.id) }
 
         item {
             OutlinedButton(onClick = { showComments = !showComments }, modifier = Modifier.padding(16.dp)) {
@@ -324,6 +365,7 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
 @Composable
 private fun CommentsSection(releaseId: Long) {
     val ctx = LocalContext.current
+    val openProfile = LocalOpenProfile.current
     val scope = rememberCoroutineScope()
     var page by remember { mutableIntStateOf(0) }
     var hasNext by remember { mutableStateOf(true) }
@@ -365,7 +407,7 @@ private fun CommentsSection(releaseId: Long) {
         }
         items.filter { !it.isDeleted }.forEach { c ->
             Column {
-                Text(c.profile?.login.orEmpty(), fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                Text(c.profile?.login.orEmpty(), Modifier.clickable { c.profile?.id?.let(openProfile) }, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
                 Text(if (c.isSpoiler) "[спойлер] ${c.message}" else c.message, fontSize = 14.sp)
             }
         }

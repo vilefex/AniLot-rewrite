@@ -98,12 +98,19 @@ func humanMessage(_ e: Error) -> String {
 final class AppState: ObservableObject {
     @Published var session = SessionInfo()
     @Published var settings = AppSettings()
+    /// Код OAuth из `anilot://shikimori?code=…` — забирает экран Shikimori.
+    @Published var pendingShikiCode: String?
+    /// Вкладка, которую нужно открыть (ссылка Shikimori открывает «Ещё»).
+    @Published var selectedTab = 0
 
     var authorized: Bool { session.authorized }
     var accent: Color {
         let v = Int(settings.accent)
         return Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
     }
+
+    /// Палитра desktop-версии для текущей темы и акцента.
+    var pal: Palette { Palette.make(light: settings.theme == "Light", accent: accent) }
 
     func bootstrap() async {
         if let s = try? await Api.settings() { settings = s }

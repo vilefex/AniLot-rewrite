@@ -10,7 +10,8 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "dev.anilot.app"
+        // Тот же applicationId, что был у AniLot до перехода на Compose (обновление ставится поверх).
+        applicationId = "org.aateam.anilot"
         minSdk = 26
         targetSdk = 34
         versionCode = 1

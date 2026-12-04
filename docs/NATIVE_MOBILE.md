@@ -26,10 +26,44 @@ GPUI используется **только на desktop**. Мобильная 
 * Android: mpv-android (`is.xyz.mpv`, заголовки, субтитры, заголовок окна), VLC, системный выбор, копирование ссылки.
 * iOS: VLC (`vlc-x-callback`), Outplayer, nPlayer, системный плеер, копирование ссылки.
 
-## Что пока не перенесено
+## Идентификаторы и иконка
 
-Очередь загрузок, синхронизация Shikimori, AniSkip, друзья и каналы. Логика для них уже есть в `anilot-core`.
-Для этих экранов нужны дополнительные методы в мосте.
+Возвращены прежние значения (до перехода на Compose / SwiftUI), поэтому обновление ставится поверх старой версии:
+
+| Платформа | Идентификатор         | Иконка                                                              |
+| --------- | --------------------- | ------------------------------------------------------------------- |
+| Android   | `org.aateam.anilot` (`applicationId`; пакет Kotlin-кода остался `dev.anilot.app`) | адаптивная иконка + PNG `mipmap-*` из `platform/android` |
+| iOS       | `org.aateam.AniLot`   | `Assets.xcassets/AppIcon.appiconset` (1024 px) из `platform/ios`      |
+
+Схема `anilot://shikimori` (возврат из OAuth) зарегистрирована в `AndroidManifest.xml` и `project.yml`.
+
+## Что перенесено с desktop
+
+Всё, что есть в `crates/anilot-app`, доступно и на телефонах. Недостающая логика вынесена в мост
+(`platform/ffi/src/extra.rs`, `platform/ffi/src/jobs.rs`), интерфейс повторяет desktop по экранам и палитре (`theme.rs`).
+
+| Функция desktop                                            | Мост (`Engine`)                                                                  | Android                    | iOS                         |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------- | -------------------------- | --------------------------- |
+| Палитра, светлая/тёмная тема, любой акцент                 | `settings` / `set_setting`                                                        | `Ui.kt` (`Palette`)        | `Theme.swift` (`Palette`)   |
+| Главная: «Обзор», рекомендации, онгоинги, сегодня в эфире, обсуждаемое, «сейчас смотрят», кнопки «Все» | `interesting`, `discover_*`, `schedule`, `catalog` | `Screens.kt`               | `SocialViews.swift`         |
+| Очередь загрузок (2 параллельно, прогресс, отмена, повтор), список скачанного, удаление, воспроизведение офлайн | `download_*`, `downloads`, `downloaded_path`, `download_remove` | `Downloads.kt` | `DownloadsView.swift`       |
+| AniSkip                                                    | `aniskip`                                                                         | `ReleaseScreen.kt`, `Players.kt` | `ReleaseView.swift`   |
+| Shikimori: OAuth, импорт и экспорт с прогрессом и отчётом   | `shiki_*`                                                                         | `SettingsScreens.kt`       | `SettingsViews.swift`       |
+| Друзья, заявки, профиль любого пользователя, оценки, списки | `friends`, `friend_request`, `profile_list`, `profile_votes`                      | `Social.kt`                | `SocialViews.swift`         |
+| Каналы: подписки, рекомендации, страница канала, голоса и комментарии статей | `channel*`, `article_vote`, `article_comments`                | `Social.kt`                | `SocialViews.swift`         |
+| Трейлеры и видео релиза, «все серии просмотрены»           | `release_videos`, `mark_all_watched`                                              | `Downloads.kt`, `ReleaseScreen.kt` | `DownloadsView.swift` |
+| Настройки: аккаунт, внешний вид, плеер, воспроизведение, сеть, данные, обновления, о приложении | `settings`, `check_update`, `image_cache_size` | `SettingsScreens.kt` | `SettingsViews.swift` |
+
+### Различия, которые остаются из-за платформ
+
+* Внешние плееры не сообщают приложению позицию и конец серии. Поэтому AniSkip на телефоне — это метки в окне выбора качества
+  и (Android: mpv-android, VLC) старт сразу после опенинга; полноценный автопропуск и позиция остаются фичей mpv на desktop.
+  Отметка «просмотрено» ставится при запуске серии.
+* iOS: в нижней панели помещается пять вкладок, поэтому «Профиль», «Загрузки» и «Настройки» собраны во вкладке «Ещё».
+  На Android семь вкладок, как на desktop.
+* iOS: скачанная серия открывается через системное меню «Поделиться» (VLC, Outplayer, nPlayer, «Сохранить в Файлы»),
+  Android отдаёт файл через `FileProvider`.
+* Проверка обновлений включается переменной `ANILOT_UPDATE_REPO` при сборке моста, как и на desktop.
 
 ## Сборка
 

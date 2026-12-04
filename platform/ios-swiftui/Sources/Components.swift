@@ -42,7 +42,7 @@ struct Poster: View {
     @State private var image: UIImage?
 
     var body: some View {
-        Color(.secondarySystemBackground)
+        Color.gray.opacity(0.18)
             .overlay {
                 if let image { Image(uiImage: image).resizable().scaledToFill() }
             }
@@ -58,7 +58,7 @@ struct Badge: View {
             .font(.system(size: 11))
             .foregroundStyle(.white)
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
+            .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 6))
             .padding(6)
     }
 }
@@ -104,7 +104,7 @@ struct SectionTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text).font(.headline).padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
+        Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(.tint).padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

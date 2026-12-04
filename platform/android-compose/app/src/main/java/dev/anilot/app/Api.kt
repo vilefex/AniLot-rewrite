@@ -32,6 +32,7 @@ object Api {
     suspend fun signInSaved(login: String): SessionInfo = get { it.signInSaved(login) }
     suspend fun savedAccounts(): List<String> = get { it.savedAccounts() }
     suspend fun signOut() = run { it.signOut() }
+    suspend fun forgetAccount(login: String) = run { it.forgetAccount(login) }
 
     // Каталог
     suspend fun catalog(kind: String, page: Int = 0): Page<Release> = get { it.catalog(kind, page) }
@@ -58,6 +59,8 @@ object Api {
     suspend fun episodeTarget(releaseId: Long, sourceId: Long, position: Int): Episode =
         get { it.episodeTarget(releaseId, sourceId, position) }
     suspend fun resolve(url: String): ResolvedMedia = get { it.resolve(url) }
+    suspend fun markAllWatched(releaseId: Long, sourceId: Long) = run { it.markAllWatched(releaseId, sourceId) }
+    suspend fun unmarkWatched(releaseId: Long, sourceId: Long, position: Int) = run { it.unmarkWatched(releaseId, sourceId, position) }
     suspend fun markWatched(releaseId: Long, sourceId: Long, position: Int) = run { it.markWatched(releaseId, sourceId, position) }
     suspend fun rememberedSource(releaseId: Long): RememberedSource? = get { it.rememberedSource(releaseId) }
     suspend fun rememberSource(releaseId: Long, d: Dubber, s: Source) =
@@ -72,6 +75,60 @@ object Api {
     // Лента
     suspend fun feed(page: Int, latest: Boolean): Page<Article> = get { it.feed(page, latest) }
     suspend fun article(id: Long): Article = get { it.article(id) }
+
+    suspend fun articleVote(id: Long, vote: Int) = run { it.articleVote(id, vote) }
+    suspend fun articleComments(id: Long, page: Int): Page<Comment> = get { it.articleComments(id, page) }
+    suspend fun channel(id: Long): Channel = get { it.channel(id) }
+    suspend fun channelArticles(id: Long, page: Int): Page<Article> = get { it.channelArticles(id, page) }
+    suspend fun channelSubscribe(id: Long, on: Boolean) = run { it.channelSubscribe(id, on) }
+    suspend fun channelsSubscribed(page: Int): Page<Channel> = get { it.channelsSubscribed(page) }
+    suspend fun channelsRecommended(page: Int): Page<Channel> = get { it.channelsRecommended(page) }
+
+    // Главная
+    suspend fun interesting(): List<Interesting> = get { it.interesting() }
+    suspend fun watching(page: Int = 0): Page<Release> = get { it.discoverWatching(page) }
+    suspend fun discussing(): Page<Release> = get { it.discoverDiscussing() }
+    suspend fun releaseVideos(id: Long): List<VideoBlock> = get { it.releaseVideos(id) }
+
+    // Профили и друзья
+    suspend fun profileList(profileId: Long, status: Int, page: Int): Page<Release> = get { it.profileList(profileId, status, page) }
+    suspend fun profileVotes(profileId: Long, page: Int): Page<Release> = get { it.profileVotes(profileId, page) }
+    suspend fun friends(profileId: Long, page: Int): Page<Profile> = get { it.friends(profileId, page) }
+    /** Новый статус дружбы (null — никаких отношений). */
+    suspend fun friendRequest(profileId: Long, send: Boolean): Int? =
+        withContext(Dispatchers.IO) { engine.friendRequest(profileId, send).takeIf { it >= 0 } }
+
+    // Загрузки
+    suspend fun downloadEnqueue(r: Release, source: Source, ep: Episode): Boolean = withContext(Dispatchers.IO) {
+        engine.downloadEnqueue(r.id, r.title, r.image, source.id, ep.position, ep.displayName, ep.url) != 0UL
+    }
+    suspend fun downloadJobs(): List<DownloadJob> = get { it.downloadJobs() }
+    suspend fun downloadCancel(id: Long) = run { it.downloadCancel(id.toULong()) }
+    suspend fun downloadRetry(id: Long) = run { it.downloadRetry(id.toULong()) }
+    suspend fun downloadClearFinished() = run { it.downloadClearFinished() }
+    suspend fun downloads(): List<DownloadGroup> = get { it.downloads() }
+    suspend fun downloadedPath(releaseId: Long, sourceId: Long, position: Int): String? =
+        withContext(Dispatchers.IO) { engine.downloadedPath(releaseId, sourceId, position) }
+    suspend fun downloadRemove(path: String) = run { it.downloadRemove(path) }
+    suspend fun downloadsSize(): Long = withContext(Dispatchers.IO) { engine.downloadsSize().toLong() }
+    suspend fun imageCacheSize(): Long = withContext(Dispatchers.IO) { engine.imageCacheSize().toLong() }
+
+    // AniSkip (null — выключен, MAL ID не найден или меток нет)
+    suspend fun aniskip(releaseId: Long, episode: Int): SkipMarkers? =
+        withContext(Dispatchers.IO) { AppJson.decodeFromString<SkipMarkers?>(engine.aniskip(releaseId, episode)) }
+
+    // Shikimori
+    suspend fun shikiState(): ShikiState = get { it.shikiState() }
+    suspend fun shikiAuthorizeUrl(): String = withContext(Dispatchers.IO) { engine.shikiAuthorizeUrl() }
+    suspend fun shikiExchangeCode(input: String): String = withContext(Dispatchers.IO) { engine.shikiExchangeCode(input) }
+    suspend fun shikiSignOut() = run { it.shikiSignOut() }
+    suspend fun shikiImport(nickname: String) = run { it.shikiImport(nickname) }
+    suspend fun shikiExport() = run { it.shikiExport() }
+    suspend fun shikiStatus(): SyncStatus = get { it.shikiStatus() }
+    suspend fun shikiCancel() = run { it.shikiCancel() }
+
+    // Обновления
+    suspend fun checkUpdate(): UpdateInfo = get { it.checkUpdate() }
 
     // Настройки и кэш
     suspend fun settings(): AppSettings = get { it.settings() }

@@ -1,0 +1,492 @@
+import SwiftUI
+
+/// Хаб настроек: те же группы и пункты, что в «Настройках» desktop-версии.
+struct SettingsView: View {
+    @EnvironmentObject var app: AppState
+    @Environment(\.pal) private var pal
+    @State private var version = ""
+    @State private var accounts = 0
+    @State private var shiki = ShikiState()
+
+    var body: some View {
+        let s = app.settings
+        let quality = s.preferredQuality == "auto" ? "авто" : "\(s.preferredQuality)p"
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.authorized ? (app.session.login.isEmpty ? "Аккаунт Anixart" : app.session.login) : "Вы не вошли").font(.body.weight(.bold))
+                        Text(app.authorized ? "Аккаунт Anixart" : "Нужен для закладок, истории и синхронизации").font(.caption).foregroundStyle(pal.muted)
+                    }
+                    Spacer()
+                    if app.authorized {
+                        Button("Выйти") { Task { try? await Api.signOut(); app.session = SessionInfo() } }.buttonStyle(AniButtonStyle(primary: false))
+                    } else {
+                        NavigationLink("Войти") { LoginView().aniScreen() }.buttonStyle(AniButtonStyle())
+                    }
+                }
+                .padding(14).aniCard()
+
+                GroupTitle("Основное")
+                NavRow(icon: "person", title: "Аккаунт", subtitle: accounts == 0 ? "Вход и запомненные пароли" : "Запомнено аккаунтов: \(accounts)") { AccountSettings() }
+                NavRow(icon: "paintpalette", title: "Внешний вид", subtitle: "\(s.theme == "Light" ? "Светлая" : "Тёмная") тема, свой цвет акцента") { AppearanceSettings() }
+
+                GroupTitle("Просмотр")
+                NavRow(icon: "film", title: "Плеер", subtitle: "\(playerLabel(s.player)) · качество \(quality)") { PlayerSettings() }
+                NavRow(icon: "forward", title: "Воспроизведение", subtitle: "Источник, AniSkip, следующая серия") { BehaviorSettings() }
+
+                GroupTitle("Сервисы")
+                NavRow(icon: "cloud", title: "Shikimori", subtitle: shiki.nickname.map { "Подключён: \($0)" } ?? "Синхронизация списков") { ShikimoriSettings() }
+                NavRow(icon: "network", title: "Сеть и картинки", subtitle: "Резервный адрес API, прокси для обложек") { NetworkSettings() }
+
+                GroupTitle("Приложение")
+                NavRow(icon: "internaldrive", title: "Данные и кэш", subtitle: "Обложки, загрузки, история поиска") { DataSettings() }
+                NavRow(icon: "arrow.down.app", title: "Обновления", subtitle: "Установлена версия \(version)") { UpdateSettings() }
+                NavRow(icon: "info.circle", title: "О приложении", subtitle: "AniLot \(version)") { AboutSettings() }
+            }
+            .padding(16)
+        }
+        .aniScreen()
+        .navigationTitle("Настройки")
+        .task {
+            version = await Api.version()
+            accounts = (try? await Api.savedAccounts().count) ?? 0
+            shiki = (try? await Api.shikiState()) ?? ShikiState()
+        }
+    }
+}
+
+let playerOptions: [(String, String)] = [
+    ("System", "Системный выбор"), ("Vlc", "VLC"), ("Outplayer", "Outplayer"), ("NPlayer", "nPlayer"), ("CopyLink", "Скопировать ссылку"),
+]
+
+func playerLabel(_ id: String) -> String { playerOptions.first { $0.0 == id }?.1 ?? id }
+
+/// Каркас страницы настроек: фон, заголовок, отступы.
+private struct SettingsPage<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+        }
+        .aniScreen()
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct ToggleRow: View {
+    @EnvironmentObject var app: AppState
+    let title: String
+    let value: Bool
+    let key: String
+
+    var body: some View {
+        Toggle(title, isOn: Binding(get: { value }, set: { v in Task { await app.set(key, v ? "true" : "false") } }))
+            .tint(app.pal.accent)
+    }
+}
+
+private func jsonString(_ v: String) -> String {
+    (try? String(data: JSONEncoder().encode(v), encoding: .utf8)) ?? "\"\""
+}
+
+// ───────── Аккаунт ─────────
+
+private struct AccountSettings: View {
+    @EnvironmentObject var app: AppState
+    @Environment(\.pal) private var pal
+    @State private var saved: [String] = []
+
+    var body: some View {
+        SettingsPage(title: "Аккаунт") {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if app.authorized {
+                        Text(app.session.login).font(.body.weight(.bold))
+                        Text("Вы вошли в Anixart").font(.footnote).foregroundStyle(pal.success)
+                    } else {
+                        Text("Вы не вошли").font(.body.weight(.bold))
+                        Text("Закладки, история и оценки доступны после входа").font(.caption).foregroundStyle(pal.muted)
+                    }
+                }
+                Spacer()
+                if app.authorized {
+                    Button("Выйти") { Task { try? await Api.signOut(); app.session = SessionInfo() } }.buttonStyle(AniButtonStyle(primary: false))
+                } else {
+                    NavigationLink("Войти") { LoginView().aniScreen() }.buttonStyle(AniButtonStyle())
+                }
+            }
+            .padding(14).aniCard()
+
+            GroupTitle("Запомненный вход")
+            ToggleRow(title: "Запоминать пароль на этом устройстве", value: app.settings.rememberPassword, key: "remember_password")
+            NoteText("После выхода можно войти снова одним нажатием: выберите аккаунт на экране входа. Пароль хранится на устройстве в обфусцированном виде — это не шифрование.")
+
+            if !saved.isEmpty {
+                GroupTitle("Сохранённые аккаунты")
+                ForEach(saved, id: \.self) { name in
+                    HStack(spacing: 8) {
+                        Text(name)
+                        Spacer()
+                        Chip(title: "Войти", selected: true) { Task { if let s = try? await Api.signInSaved(name) { app.session = s } } }
+                        Chip(title: "Забыть") { Task { try? await Api.forgetAccount(name); saved = (try? await Api.savedAccounts()) ?? [] } }
+                    }
+                }
+            }
+        }
+        .task { saved = (try? await Api.savedAccounts()) ?? [] }
+    }
+}
+
+// ───────── Внешний вид ─────────
+
+private struct AppearanceSettings: View {
+    @EnvironmentObject var app: AppState
+    @State private var hex = ""
+    private let accents: [UInt32] = [0xFF8A1F, 0xE53935, 0xEC407A, 0x8E24AA, 0x3F51B5, 0x039BE5, 0x00ACC1, 0x43A047, 0xFFC107]
+
+    var body: some View {
+        SettingsPage(title: "Внешний вид") {
+            GroupTitle("Тема")
+            HStack(spacing: 8) {
+                Chip(title: "Тёмная", selected: app.settings.theme != "Light") { Task { await app.set("theme", "\"Dark\"") } }
+                Chip(title: "Светлая", selected: app.settings.theme == "Light") { Task { await app.set("theme", "\"Light\"") } }
+            }
+            GroupTitle("Цвет акцента")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(accents, id: \.self) { c in
+                        Circle().fill(Color(hex: c)).frame(width: 36, height: 36)
+                            .overlay(Circle().stroke(app.pal.text, lineWidth: Int64(c) == app.settings.accent ? 3 : 0))
+                            .onTapGesture { Task { await app.set("accent", String(c)); hex = String(format: "%06X", c) } }
+                    }
+                }.padding(.vertical, 4)
+            }
+            TextField("Свой цвет (HEX, RRGGBB)", text: $hex)
+                .textFieldStyle(.roundedBorder).textInputAutocapitalization(.characters).autocorrectionDisabled()
+                .onChange(of: hex) { v in
+                    let clean = String(v.filter { $0.isHexDigit }.prefix(6)).uppercased()
+                    if clean != v { hex = clean }
+                    if clean.count == 6, let n = UInt32(clean, radix: 16) { Task { await app.set("accent", String(n)) } }
+                }
+            NoteText("Оранжевый #FF8A1F — основной цвет AniLot.")
+        }
+        .onAppear { hex = String(format: "%06X", app.settings.accent) }
+    }
+}
+
+// ───────── Плеер, воспроизведение ─────────
+
+private struct PlayerSettings: View {
+    @EnvironmentObject var app: AppState
+    private let qualities = ["1080", "720", "480", "360", "auto"]
+    private let speeds: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
+
+    var body: some View {
+        SettingsPage(title: "Плеер") {
+            GroupTitle("Внешний плеер")
+            ForEach(playerOptions, id: \.0) { id, label in
+                Button {
+                    Task { await app.set("player", jsonString(id)) }
+                } label: {
+                    HStack {
+                        Image(systemName: app.settings.player == id ? "largecircle.fill.circle" : "circle").foregroundStyle(app.pal.accent)
+                        Text(label).foregroundStyle(app.pal.text)
+                        Spacer()
+                    }.padding(.vertical, 6)
+                }.buttonStyle(.plain)
+            }
+            NoteText("В приложении нет встроенного декодера: серия открывается в VLC, Outplayer, nPlayer или системном плеере.")
+
+            GroupTitle("Предпочитаемое качество")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(qualities, id: \.self) { q in
+                        Chip(title: q == "auto" ? "Авто" : "\(q)p", selected: app.settings.preferredQuality == q) {
+                            Task { await app.set("preferred_quality", jsonString(q)) }
+                        }
+                    }
+                }
+            }
+            GroupTitle("Скорость воспроизведения")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(speeds, id: \.self) { v in
+                        Chip(title: "\(v)×", selected: app.settings.playbackSpeed == v) { Task { await app.set("playback_speed", String(v)) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct BehaviorSettings: View {
+    @EnvironmentObject var app: AppState
+
+    var body: some View {
+        let s = app.settings
+        SettingsPage(title: "Воспроизведение") {
+            GroupTitle("Серии")
+            ToggleRow(title: "Запоминать озвучку и источник", value: s.rememberSource, key: "remember_source")
+            ToggleRow(title: "Искать метки опенингов и эндингов (AniSkip)", value: s.aniskip, key: "aniskip")
+            if s.aniskip { ToggleRow(title: "Показывать пропуск опенинга", value: s.autoSkip, key: "auto_skip") }
+            GroupTitle("Прогресс просмотра")
+            ToggleRow(title: "Автоматически запускать следующую серию", value: s.autoNext, key: "auto_next")
+            ToggleRow(title: "Запоминать позицию просмотра", value: s.savePosition, key: "save_position")
+            ToggleRow(title: "Отмечать серию просмотренной при запуске", value: s.markWatched, key: "mark_watched")
+            NoteText("Метки AniSkip показываются при выборе качества. Автопропуск и позиция просмотра работают только в mpv на desktop: внешние iOS-плееры не сообщают приложению, что происходит в плеере. Отметка о просмотре ставится при запуске серии.")
+        }
+    }
+}
+
+// ───────── Сеть, данные ─────────
+
+private struct NetworkSettings: View {
+    @EnvironmentObject var app: AppState
+    @State private var proxy = ""
+
+    var body: some View {
+        SettingsPage(title: "Сеть и картинки") {
+            GroupTitle("Подключение к Anixart")
+            ToggleRow(title: "Альтернативное подключение", value: app.settings.alternativeConnection, key: "alternative_connection")
+            NoteText("Использует резервный адрес API. Включите, если приложение не может загрузить ленту или войти.")
+            GroupTitle("Обложки")
+            ToggleRow(title: "Прокси, если CDN обложек недоступен", value: app.settings.imageProxyEnabled, key: "image_proxy_enabled")
+            TextField("Свой прокси (https://proxy/?url={url})", text: $proxy)
+                .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .onChange(of: proxy) { v in Task { await app.set("image_proxy", jsonString(v.trimmingCharacters(in: .whitespaces))) } }
+            NoteText("Обложки загружаются параллельно и сохраняются на устройстве в уменьшенном виде.")
+        }
+        .onAppear { proxy = app.settings.imageProxy }
+    }
+}
+
+private struct DataSettings: View {
+    @EnvironmentObject var app: AppState
+    @Environment(\.pal) private var pal
+    @State private var cache: Int64 = 0
+    @State private var downloads: Int64 = 0
+    @State private var message: String?
+
+    var body: some View {
+        SettingsPage(title: "Данные и кэш") {
+            VStack(spacing: 8) {
+                stat("Кэш обложек", formatSize(cache))
+                stat("Скачанные серии", formatSize(downloads))
+                stat("Лимит кэша обложек", formatSize(app.settings.maxCacheBytes))
+            }
+            .padding(14).aniCard()
+
+            GroupTitle("Очистка")
+            Button("Очистить кэш обложек") {
+                Task {
+                    let n = await Api.clearImageCache()
+                    message = "Освобождено \(formatSize(Int64(n)))"
+                    await reload()
+                }
+            }.buttonStyle(AniButtonStyle(primary: false))
+            Button("Очистить историю поиска") {
+                Task { try? await Api.clearSearchHistory(); message = "История поиска очищена" }
+            }.buttonStyle(AniButtonStyle(primary: false))
+            NoteText("Скачанные серии удаляются на вкладке «Загрузки».")
+            if let message { Text(message).font(.footnote).foregroundStyle(pal.success) }
+        }
+        .task { await reload() }
+    }
+
+    private func stat(_ label: String, _ value: String) -> some View {
+        HStack { Text(label).foregroundStyle(pal.muted); Spacer(); Text(value).fontWeight(.semibold) }
+    }
+
+    private func reload() async {
+        cache = await Api.imageCacheSize()
+        downloads = await Api.downloadsSize()
+    }
+}
+
+// ───────── Обновления, о приложении ─────────
+
+private struct UpdateSettings: View {
+    @Environment(\.pal) private var pal
+    @State private var info: UpdateInfo?
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        SettingsPage(title: "Обновления") {
+            Text("Установлена версия \(info?.current ?? "")").foregroundStyle(pal.muted)
+            if let error {
+                Text(error).foregroundStyle(pal.danger)
+            } else if let i = info {
+                if !i.configured {
+                    Text("Проверка обновлений не настроена в этой сборке (ANILOT_UPDATE_REPO).").font(.footnote).foregroundStyle(pal.muted)
+                } else if i.isNewer == true {
+                    Text("Доступна новая версия: \(i.name ?? i.tag ?? "")").font(.body.weight(.bold))
+                    if let notes = i.notes, !notes.isEmpty { Text(notes).font(.footnote).foregroundStyle(pal.muted).lineLimit(12) }
+                    if let p = i.pageUrl { Button("Страница релиза") { Players.openURL(p) }.buttonStyle(AniButtonStyle(primary: false)) }
+                    if let a = i.assetUrl { Button("Скачать \(i.assetName ?? "")") { Players.openURL(a) }.buttonStyle(AniButtonStyle()) }
+                } else {
+                    Text("Установлена последняя версия").foregroundStyle(pal.success)
+                }
+            }
+            Button(busy ? "Проверяем…" : "Проверить обновления") { Task { await check() } }
+                .buttonStyle(AniButtonStyle(primary: false)).disabled(busy)
+            NoteText("Приложение только сообщает о новой версии и даёт ссылку — установка выполняется вручную.")
+        }
+        .task { await check() }
+    }
+
+    private func check() async {
+        busy = true; error = nil
+        do { info = try await Api.checkUpdate() } catch { self.error = humanMessage(error) }
+        busy = false
+    }
+}
+
+private struct AboutSettings: View {
+    @Environment(\.pal) private var pal
+    @State private var version = ""
+
+    var body: some View {
+        SettingsPage(title: "О приложении") {
+            Text("AniLot").font(.largeTitle.bold()).foregroundStyle(pal.accent)
+            Text("Версия \(version)").foregroundStyle(pal.muted)
+            Text("Неофициальный клиент Anixart. Не связан с командами Anixart и Shikimori.").font(.subheadline)
+            Text("Ядро на Rust (anilot-core) общее для desktop, Android и iOS. Видео открывается во внешних плеерах.").font(.footnote).foregroundStyle(pal.muted)
+            Button("Исходный код") { Players.openURL("https://github.com/vilefex/AniLot-rewrite") }.buttonStyle(AniButtonStyle(primary: false))
+            Button("Сообщить о проблеме") { Players.openURL("https://github.com/vilefex/AniLot-rewrite/issues") }.buttonStyle(AniButtonStyle(primary: false))
+            NoteText("Иконки интерфейса — Lucide (ISC). Лицензия проекта — MIT.")
+        }
+        .task { version = await Api.version() }
+    }
+}
+
+// ───────── Shikimori ─────────
+
+private struct ShikimoriSettings: View {
+    @EnvironmentObject var app: AppState
+    @Environment(\.pal) private var pal
+    @State private var state = ShikiState()
+    @State private var status = SyncStatus()
+    @State private var clientId = ""
+    @State private var clientSecret = ""
+    @State private var code = ""
+    @State private var nickname = ""
+    @State private var busy = false
+    @State private var message: String?
+
+    var body: some View {
+        SettingsPage(title: "Shikimori") {
+            GroupTitle("Приложение Shikimori (OAuth)")
+            NoteText("Создайте приложение на shikimori.one/oauth/applications и укажите Redirect URI: \(state.redirectUri.isEmpty ? "anilot://shikimori" : state.redirectUri)")
+            Button("Открыть страницу приложений") { Players.openURL("https://shikimori.one/oauth/applications") }
+                .buttonStyle(AniButtonStyle(primary: false))
+            TextField("Client ID", text: $clientId).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
+            SecureField("Client Secret", text: $clientSecret).textFieldStyle(.roundedBorder)
+            HStack(spacing: 8) {
+                Button("Сохранить") { Task { await saveCredentials(); message = "Сохранено" } }.buttonStyle(AniButtonStyle(primary: false))
+                if state.authorized {
+                    Button("Отключить") { Task { await Api.shikiSignOut(); await reload() } }.buttonStyle(AniButtonStyle(primary: false))
+                } else {
+                    Button("Войти через Shikimori") {
+                        Task {
+                            await saveCredentials()
+                            do { Players.openURL(try await Api.shikiAuthorizeUrl()) } catch { message = humanMessage(error) }
+                        }
+                    }.buttonStyle(AniButtonStyle()).disabled(busy)
+                }
+            }
+            if state.authorized {
+                Text("Подключён: \(state.nickname ?? "")").foregroundStyle(pal.success).fontWeight(.semibold)
+            } else {
+                TextField("Код авторизации или ссылка", text: $code).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
+                NoteText("Если возврат в приложение не сработал, вставьте код (или всю ссылку anilot://shikimori?code=…) сюда.")
+                Button("Подтвердить код") { exchange(code) }.buttonStyle(AniButtonStyle(primary: false)).disabled(code.isEmpty || busy)
+            }
+
+            GroupTitle("Синхронизация")
+            Toggle("Переносить прогресс просмотра", isOn: Binding(
+                get: { state.syncProgress },
+                set: { v in state.syncProgress = v; Task { await app.set("sync_progress", v ? "true" : "false") } }
+            )).tint(pal.accent)
+            TextField("Ник на Shikimori (публичный список)", text: $nickname)
+                .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
+            HStack(spacing: 8) {
+                Button("Импорт → Anixart") { startSync { try await Api.shikiImport(nickname) } }
+                    .buttonStyle(AniButtonStyle()).disabled(status.running || nickname.isEmpty)
+                Button("Экспорт → Shikimori") { startSync { try await Api.shikiExport() } }
+                    .buttonStyle(AniButtonStyle(primary: false)).disabled(status.running || !state.authorized)
+            }
+            NoteText("Импорт публичного списка не требует входа в Shikimori, но нужен вход в Anixart. Экспорт требует авторизации в обоих сервисах.")
+
+            if status.running || status.report != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    if status.running {
+                        Text("\(status.step) · \(Int(status.progress * 100))%").fontWeight(.semibold)
+                        ProgressView(value: status.progress)
+                        Button("Остановить") { Task { await Api.shikiCancel() } }
+                    } else {
+                        Text(status.report ?? "").font(.footnote).foregroundStyle(status.failed ? pal.danger : pal.text)
+                    }
+                }
+                .padding(14).frame(maxWidth: .infinity, alignment: .leading).aniCard()
+            }
+            if let message { Text(message).font(.footnote).foregroundStyle(pal.muted) }
+        }
+        .task {
+            await reload()
+            clientId = state.clientId; clientSecret = state.clientSecret; nickname = state.lastImportNickname
+            status = (try? await Api.shikiStatus()) ?? SyncStatus()
+        }
+        // Возврат из браузера: anilot://shikimori?code=…
+        .onChange(of: app.pendingShikiCode) { link in
+            if let link { exchange(link); app.pendingShikiCode = nil }
+        }
+        .task(id: status.running) {
+            while status.running {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if let s = try? await Api.shikiStatus() { status = s }
+            }
+        }
+        .onAppear {
+            if let link = app.pendingShikiCode { exchange(link); app.pendingShikiCode = nil }
+        }
+    }
+
+    private func reload() async { state = (try? await Api.shikiState()) ?? state }
+
+    private func saveCredentials() async {
+        await app.set("shikimori_client_id", jsonString(clientId.trimmingCharacters(in: .whitespaces)))
+        await app.set("shikimori_client_secret", jsonString(clientSecret.trimmingCharacters(in: .whitespaces)))
+        await reload()
+    }
+
+    private func exchange(_ input: String) {
+        busy = true
+        Task {
+            do {
+                let nick = try await Api.shikiExchangeCode(input)
+                message = "Подключён Shikimori: \(nick)"
+                code = ""
+                await reload()
+            } catch { message = humanMessage(error) }
+            busy = false
+        }
+    }
+
+    private func startSync(_ block: @escaping () async throws -> Void) {
+        Task {
+            do {
+                try await block()
+                var s = (try? await Api.shikiStatus()) ?? SyncStatus()
+                s.running = true
+                status = s
+            } catch { message = humanMessage(error) }
+        }
+    }
+}

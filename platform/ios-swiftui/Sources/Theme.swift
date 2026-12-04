@@ -1,0 +1,202 @@
+import SwiftUI
+
+/// Палитра desktop-версии (`crates/anilot-app/src/theme.rs`) — 1:1, включая светлую тему и любой акцент.
+struct Palette {
+    let bg: Color
+    let surface: Color
+    let surface2: Color
+    let border: Color
+    let text: Color
+    let muted: Color
+    let accent: Color
+    let onAccent: Color
+    let danger: Color
+    let success: Color
+
+    static func make(light: Bool, accent: Color) -> Palette {
+        if light {
+            return Palette(
+                bg: Color(hex: 0xF4F4F7), surface: Color(hex: 0xFFFFFF), surface2: Color(hex: 0xEBEBF0),
+                border: Color(hex: 0xD9D9E0), text: Color(hex: 0x16161A), muted: Color(hex: 0x6B6B78),
+                accent: accent, onAccent: Color(hex: 0x111111), danger: Color(hex: 0xD93644), success: Color(hex: 0x1E9E62)
+            )
+        }
+        return Palette(
+            bg: Color(hex: 0x0B0B0D), surface: Color(hex: 0x16161A), surface2: Color(hex: 0x22222A),
+            border: Color(hex: 0x2E2E38), text: Color(hex: 0xF2F2F5), muted: Color(hex: 0x9A9AA6),
+            accent: accent, onAccent: Color(hex: 0x111111), danger: Color(hex: 0xFF5A5F), success: Color(hex: 0x4CD38A)
+        )
+    }
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(
+            red: Double((hex >> 16) & 0xFF) / 255,
+            green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255
+        )
+    }
+}
+
+private struct PaletteKey: EnvironmentKey {
+    static let defaultValue = Palette.make(light: false, accent: Color(hex: 0xFF8A1F))
+}
+
+extension EnvironmentValues {
+    var pal: Palette {
+        get { self[PaletteKey.self] }
+        set { self[PaletteKey.self] = newValue }
+    }
+}
+
+/// Карточка desktop-стиля: surface, скругление 16, рамка цвета border.
+struct AniCard: ViewModifier {
+    @Environment(\.pal) private var pal
+    func body(content: Content) -> some View {
+        content
+            .background(pal.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(pal.border, lineWidth: 1))
+    }
+}
+
+/// Кнопка desktop-стиля (`theme::button`): основная — акцентом, вторичная — surface2.
+struct AniButtonStyle: ButtonStyle {
+    @Environment(\.pal) private var pal
+    @Environment(\.isEnabled) private var enabled
+    var primary = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .foregroundStyle(enabled ? (primary ? pal.onAccent : pal.text) : pal.muted)
+            .background(enabled ? (primary ? pal.accent : pal.surface2) : pal.surface2)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .opacity(configuration.isPressed ? 0.85 : 1)
+    }
+}
+
+/// Чип (`theme::chip`): выбранный — акцентом.
+struct Chip: View {
+    @Environment(\.pal) private var pal
+    let title: String
+    var selected = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .foregroundStyle(selected ? pal.onAccent : pal.text)
+                .background(selected ? pal.accent : pal.surface2, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Строка меню «иконка · заголовок · подзаголовок · ›» (`nav_row` на desktop).
+struct NavRow<Dest: View>: View {
+    @Environment(\.pal) private var pal
+    let icon: String
+    let title: String
+    let subtitle: String
+    @ViewBuilder let destination: () -> Dest
+
+    var body: some View {
+        NavigationLink {
+            destination()
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: icon).foregroundStyle(pal.accent).frame(width: 26)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body.weight(.semibold)).foregroundStyle(pal.text)
+                    if !subtitle.isEmpty { Text(subtitle).font(.caption).foregroundStyle(pal.muted).multilineTextAlignment(.leading) }
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(pal.muted)
+            }
+            .padding(14)
+            .modifier(AniCard())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Заголовок группы в акцентном цвете (`theme::section`).
+struct GroupTitle: View {
+    @Environment(\.pal) private var pal
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(pal.accent)
+            .padding(.top, 16).padding(.bottom, 2)
+    }
+}
+
+struct NoteText: View {
+    @Environment(\.pal) private var pal
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(.caption).foregroundStyle(pal.muted).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+extension View {
+    func aniCard() -> some View { modifier(AniCard()) }
+
+    /// Фон экрана в цвет `bg` палитры desktop-версии.
+    func aniScreen() -> some View { modifier(AniScreen()) }
+}
+
+struct AniScreen: ViewModifier {
+    @Environment(\.pal) private var pal
+    func body(content: Content) -> some View {
+        content
+            .background(pal.bg.ignoresSafeArea())
+            .toolbarBackground(pal.bg, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+    }
+}
+
+// ───────── Форматирование (как format_* на desktop) ─────────
+
+func formatSize(_ bytes: Int64) -> String {
+    let f = ByteCountFormatter()
+    f.countStyle = .file
+    return f.string(fromByteCount: bytes)
+}
+
+func agoText(_ ts: Int64) -> String {
+    guard ts > 0 else { return "" }
+    let d = max(0, Int64(Date().timeIntervalSince1970) - ts)
+    switch d {
+    case ..<90: return "только что"
+    case ..<3600: return "\(d / 60) мин назад"
+    case ..<86400: return "\(d / 3600) ч назад"
+    case ..<(86400 * 30): return "\(d / 86400) дн. назад"
+    default: return dateText(ts)
+    }
+}
+
+func dateText(_ ts: Int64) -> String {
+    let f = DateFormatter()
+    f.dateFormat = "dd.MM.yyyy"
+    return f.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+}
+
+func watchTimeText(_ seconds: Int64) -> String {
+    let hours = seconds / 3600
+    return hours >= 24 ? "\(hours / 24) д \(hours % 24) ч" : "\(hours) ч"
+}
+
+func clock(_ sec: Double) -> String {
+    let t = max(0, Int(sec))
+    return String(format: "%d:%02d", t / 60, t % 60)
+}

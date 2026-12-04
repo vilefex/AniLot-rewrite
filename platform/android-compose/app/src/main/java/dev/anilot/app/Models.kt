@@ -102,7 +102,27 @@ data class Profile(
     val watchedTime: Long = 0,
     val isMe: Boolean = false,
     val isOnline: Boolean = false,
-)
+    val registerDate: Long = 0,
+    val lastActivityTime: Long = 0,
+    val collectionCount: Int = 0,
+    val favoriteCount: Int = 0,
+    /** null — никаких отношений, 0 — заявку отправил я, 1 — прислал этот человек, 2 — друзья. */
+    val friendStatus: Int? = null,
+    val vkPage: String = "",
+    val tgPage: String = "",
+    val instPage: String = "",
+    val ttPage: String = "",
+    val discordPage: String = "",
+    val isBlocked: Boolean = false,
+    val isMeBlocked: Boolean = false,
+    val isBanned: Boolean = false,
+    val history: List<Release> = emptyList(),
+    val friendsPreview: List<Profile> = emptyList(),
+) {
+    val socials: List<Pair<String, String>>
+        get() = listOf("VK" to vkPage, "Telegram" to tgPage, "Instagram" to instPage, "TikTok" to ttPage, "Discord" to discordPage)
+            .filter { it.second.isNotBlank() }
+}
 
 @Serializable
 data class Comment(
@@ -116,7 +136,20 @@ data class Comment(
     val profile: Profile? = null,
 )
 
-@Serializable data class Channel(val id: Long = 0, val title: String = "", val avatar: String = "")
+@Serializable
+data class Channel(
+    val id: Long = 0,
+    val title: String = "",
+    val description: String = "",
+    val avatar: String = "",
+    val cover: String = "",
+    val subscriberCount: Int = 0,
+    val articleCount: Int = 0,
+    val blogProfileId: Long = 0,
+    val isSubscribed: Boolean = false,
+    val isVerified: Boolean = false,
+    val isBlog: Boolean = false,
+)
 
 @Serializable
 data class Block(
@@ -139,6 +172,8 @@ data class Article(
     val commentCount: Int = 0,
     val creationDate: Long = 0,
     val voteCount: Int = 0,
+    /** Мой голос: 1 — «за», 2 — «против», 0 — нет. */
+    val vote: Int = 0,
     val preview: String = "",
     val firstImage: String? = null,
     val blocks: List<Block> = emptyList(),
@@ -167,9 +202,151 @@ data class AppSettings(
     val accent: Long = 0xFF8A1F,
     val player: String = "Mpv",
     val preferredQuality: String = "1080",
-    val markWatched: Boolean = true,
+    val playbackSpeed: Double = 1.0,
+    val autoNext: Boolean = true,
     val rememberSource: Boolean = true,
+    val aniskip: Boolean = true,
+    val autoSkip: Boolean = true,
+    val savePosition: Boolean = true,
+    val markWatched: Boolean = true,
+    val syncProgress: Boolean = true,
     val rememberPassword: Boolean = true,
+    val maxCacheBytes: Long = 512L * 1024 * 1024,
     val alternativeConnection: Boolean = false,
     val imageProxyEnabled: Boolean = true,
+    val imageProxy: String = "",
+    val lastImportNickname: String = "",
+    val lastUpdateCheck: Double = 0.0,
+)
+
+@Serializable
+data class Interesting(
+    val id: Long = 0,
+    @SerialName("type") val kind: Int = 0,
+    val title: String = "",
+    val description: String = "",
+    val image: String = "",
+    val action: String = "",
+)
+
+@Serializable
+data class Video(
+    val id: Long = 0,
+    val title: String = "",
+    val image: String = "",
+    val url: String = "",
+    val playerUrl: String = "",
+    val category: Named? = null,
+    val hosting: Named? = null,
+)
+
+@Serializable data class VideoBlock(val category: Named? = null, val videos: List<Video> = emptyList())
+
+// ───── Загрузки ─────
+
+@Serializable
+data class DownloadJob(
+    val id: Long = 0,
+    val releaseId: Long = 0,
+    val releaseTitle: String = "",
+    val image: String = "",
+    val sourceId: Long = 0,
+    val position: Int = 0,
+    val episodeName: String = "",
+    /** queued / preparing / downloading / done / failed / cancelled */
+    val phase: String = "queued",
+    val progress: Double = 0.0,
+    val error: String = "",
+) {
+    val active: Boolean get() = phase == "queued" || phase == "preparing" || phase == "downloading"
+    val phaseText: String
+        get() = when (phase) {
+            "queued" -> "В очереди"
+            "preparing" -> "Подготовка…"
+            "downloading" -> "Загрузка ${(progress * 100).toInt()}%"
+            "done" -> "Готово"
+            "cancelled" -> "Отменено"
+            else -> "Ошибка: $error"
+        }
+}
+
+@Serializable
+data class DownloadedEpisode(
+    val releaseId: Long = 0,
+    val releaseTitle: String = "",
+    val image: String = "",
+    val sourceId: Long = 0,
+    val position: Int = 0,
+    val episodeName: String = "",
+    val path: String = "",
+    val size: Long = 0,
+    val savedAt: Double = 0.0,
+    val malId: Long? = null,
+)
+
+@Serializable data class DownloadGroup(val title: String = "", val items: List<DownloadedEpisode> = emptyList())
+
+// ───── AniSkip, Shikimori, обновления ─────
+
+@Serializable
+data class SkipMarkers(
+    val malId: Long = 0,
+    val opening: List<Double>? = null,
+    val ending: List<Double>? = null,
+    val recap: List<Double>? = null,
+) {
+    val isEmpty: Boolean get() = opening == null && ending == null && recap == null
+
+    /** Если [pos] внутри интервала — секунда, куда нужно перейти (как `SkipMarkers::skip_target` в ядре). */
+    fun skipTarget(pos: Double): Double? {
+        for (span in listOf(recap, opening, ending)) {
+            if (span != null && span.size == 2 && pos >= span[0] - 0.25 && pos < span[1] - 0.5) return span[1]
+        }
+        return null
+    }
+
+    fun describe(): String = listOfNotNull(
+        recap?.let { "рекап ${clock(it[0])}–${clock(it[1])}" },
+        opening?.let { "опенинг ${clock(it[0])}–${clock(it[1])}" },
+        ending?.let { "эндинг ${clock(it[0])}–${clock(it[1])}" },
+    ).joinToString(" · ")
+}
+
+fun clock(sec: Double): String {
+    val t = sec.toInt().coerceAtLeast(0)
+    return "%d:%02d".format(t / 60, t % 60)
+}
+
+@Serializable
+data class ShikiState(
+    val authorized: Boolean = false,
+    val nickname: String? = null,
+    val clientId: String = "",
+    val clientSecret: String = "",
+    val redirectUri: String = "",
+    val lastImportNickname: String = "",
+    val syncProgress: Boolean = true,
+)
+
+@Serializable
+data class SyncStatus(
+    val running: Boolean = false,
+    val kind: String = "",
+    val step: String = "",
+    val progress: Double = 0.0,
+    val report: String? = null,
+    val failed: Boolean = false,
+)
+
+@Serializable
+data class UpdateInfo(
+    val configured: Boolean = false,
+    val current: String = "",
+    val isNewer: Boolean = false,
+    val tag: String = "",
+    val name: String = "",
+    val notes: String = "",
+    val pageUrl: String = "",
+    val assetUrl: String? = null,
+    val assetName: String? = null,
 )
