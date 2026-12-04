@@ -155,9 +155,10 @@ impl Engine {
         let settings = Settings::load(&storage);
         let token: Option<String> = storage.get(TOKEN_KEY);
         let profile_id: i64 = storage.get(PROFILE_KEY).unwrap_or(0);
-        let http = Http::new();
+        // Mobile UI requests must fail promptly; large downloads use their own unbounded-body agent.
+        let http = Http::with_timeouts(3, 8);
         let engine = Arc::new(Self {
-            downloads: jobs::Downloads::new(http.clone(), storage.clone(), dir.clone()),
+            downloads: jobs::Downloads::new(Http::for_downloads(), storage.clone(), dir.clone()),
             sync: jobs::SyncJob::new(),
             http,
             http_img: Http::for_images(),
