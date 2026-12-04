@@ -9,9 +9,9 @@ APP="$ROOT/platform/ios-swiftui"
 
 cd "$FFI"
 # 1. Swift-биндинги: метаданные читаем из библиотеки под хост
-cargo build --release --features bindgen --lib
-cargo run --release --features bindgen --bin uniffi-bindgen -- generate \
-  --library "target/release/libanilot_ffi.dylib" \
+cargo build --profile uniffi --features bindgen --lib
+cargo run --profile uniffi --features bindgen --bin uniffi-bindgen -- generate \
+  --library "target/uniffi/libanilot_ffi.dylib" \
   --language swift --out-dir "$APP/Generated/ffi"
 mv -f "$APP/Generated/ffi/anilot_ffi.swift" "$APP/Generated/anilot_ffi.swift"
 mv -f "$APP/Generated/ffi/anilot_ffiFFI.modulemap" "$APP/Generated/ffi/module.modulemap"
