@@ -580,9 +580,9 @@ impl PlayerHandle {
             if let Some(c) = &controller {
                 // Подписчик старого контроллера отключается: `Closed` старого экземпляра не должен выглядеть как закрытие плеера.
                 slot.events = None;
-                let active_id = c.snapshot().session_id;
+                let next_session_id = c.next_session_id();
                 let queued_request_is_newer = slot.pending_session_id
-                    .map(|target| active_id < target)
+                    .map(|target| next_session_id <= target)
                     .unwrap_or(false);
                 if queued_request_is_newer {
                     // Последний open ещё стоит в очереди и не попал в Core::session.
@@ -702,9 +702,13 @@ impl PlayerHandle {
             Some(c) => {
                 // open асинхронный: до обработки команды Core::session ещё содержит старую серию.
                 // Храним последний запрос и целевое поколение, чтобы hard_reset не потерял его в этой гонке.
-                let active_id = c.snapshot().session_id;
-                let base_id = slot.pending_session_id.unwrap_or(active_id).max(active_id);
-                let target_id = base_id.saturating_add(1);
+                let next_session_id = c.next_session_id();
+                // Если предыдущий запрос уже обработан, next_session_id опережает его target.
+                // Если он ещё в очереди, следующий запрос получает ID сразу за ним.
+                let target_id = match slot.pending_session_id {
+                    Some(target) if target >= next_session_id => target.saturating_add(1),
+                    _ => next_session_id,
+                };
                 slot.pending = Some(session.clone());
                 slot.pending_session_id = Some(target_id);
                 match c.open(session) {
