@@ -105,6 +105,42 @@ impl PlayerController {
         self.inner.engine.backend.clone()
     }
 
+    /// Ждёт подтверждения, что mpv перестал использовать нативную поверхность.
+    ///
+    /// Вызывается **после** того, как платформенный адаптер отправил `vo=null` / `vid=no`. Подтверждение — свойство
+    /// `current-vo`: пусто (видеовыхода нет) или `null`. Свойство перечитывается при каждом событии
+    /// `video-reconfig`/`file-loaded`/`start-file`/`end-file` из потока событий и не реже, чем раз в 20 мс (страховка от
+    /// потерянного пробуждения — это интервал опроса условия, а не пауза вместо проверки).
+    /// `Ok(true)` — подтверждено или mpv уже закрыт (поверхность не используется); `Ok(false)` — не дождались за `timeout`:
+    /// вызывающий обязан **оставить поверхность живой** до `shutdown`.
+    pub fn wait_video_output_released(&self, timeout: std::time::Duration) -> Result<bool> {
+        let e = &self.inner.engine;
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let seen = *lock(&e.vo_signal.0);
+            match e.backend.get_property("current-vo") {
+                Ok(None) => return Ok(true),
+                Ok(Some(v)) if v.is_empty() || v == "null" => return Ok(true),
+                Ok(Some(_)) => {}
+                Err(PlayerError::Closed) => return Ok(true),
+                Err(err) => return Err(err),
+            }
+            if self.inner.closed.load(Ordering::Acquire) {
+                return Ok(true);
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return Ok(false);
+            }
+            let slice = (deadline - now).min(std::time::Duration::from_millis(20));
+            let guard = lock(&e.vo_signal.0);
+            let _ = e
+                .vo_signal
+                .1
+                .wait_timeout_while(guard, slice, |g| *g == seen);
+        }
+    }
+
     // ── Состояние ────────────────────────────────────────────────────────────
     pub fn snapshot(&self) -> PlayerSnapshot {
         self.inner.engine.snapshot()

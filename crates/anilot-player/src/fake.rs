@@ -20,6 +20,10 @@ struct State {
     loadfile_error: Option<String>,
     no_back_step: bool,
     fail_commands: Vec<String>,
+    /// Имитация «видеовыход ещё не отпустил поверхность»: `vo=null` / `vid=no` применяются только после `complete_vo_release`.
+    vo_stuck: bool,
+    fail_props: Vec<String>,
+    pending_vo: Option<Option<String>>,
 }
 
 #[derive(Default)]
@@ -99,6 +103,38 @@ impl FakeMpv {
         self.prop_event("track-list/count", PropValue::Int(tracks.len() as i64));
     }
 
+    /// `set_property(name, …)` будет возвращать ошибку (проверка отката при сбое подключения поверхности).
+    pub fn fail_property(&self, name: &str) {
+        self.st.lock().unwrap().fail_props.push(name.into());
+    }
+
+    /// Пока `true`, смена видеовыхода (`vo`, `vid`) не применяется — как медленное завершение VO в настоящем mpv.
+    pub fn hold_vo_release(&self, hold: bool) {
+        self.st.lock().unwrap().vo_stuck = hold;
+    }
+
+    /// Завершает отложенную смену видеовыхода и шлёт `video-reconfig`.
+    pub fn complete_vo_release(&self) {
+        let mut st = self.st.lock().unwrap();
+        st.vo_stuck = false;
+        if let Some(v) = st.pending_vo.take() {
+            match v {
+                Some(vo) => st.props.insert("current-vo".into(), vo),
+                None => st.props.remove("current-vo"),
+            };
+            st.events.push_back(RawEvent::VideoReconfig);
+            self.cv.notify_all();
+        }
+    }
+
+    pub fn set_prop(&self, name: &str, value: &str) {
+        self.st
+            .lock()
+            .unwrap()
+            .props
+            .insert(name.into(), value.into());
+    }
+
     /// Имитация загрузки файла: свойства + `start-file`/`file-loaded`.
     pub fn finish_loading(&self, duration: f64) {
         {
@@ -134,7 +170,30 @@ impl MpvBackend for FakeMpv {
         if st.closed {
             return Err(PlayerError::Closed);
         }
+        if st.fail_props.iter().any(|p| p == name) {
+            return Err(PlayerError::Mpv(format!("property {name} rejected")));
+        }
         st.props.insert(name.into(), value.into());
+        // Видеовыход: `vo=null` / `vid=no` → `current-vo` пуст или `null`; `vo=gpu` / `vid=auto` → активный VO.
+        let vo_change = match (name, value) {
+            ("vo", "null") => Some(Some("null".to_string())),
+            ("vo", v) => Some(Some(v.to_string())),
+            ("vid", "no") => Some(None),
+            ("vid", "auto") => Some(Some("gpu-next".to_string())),
+            _ => None,
+        };
+        if let Some(change) = vo_change {
+            if st.vo_stuck {
+                st.pending_vo = Some(change);
+            } else {
+                match change {
+                    Some(vo) => st.props.insert("current-vo".into(), vo),
+                    None => st.props.remove("current-vo"),
+                };
+                st.events.push_back(RawEvent::VideoReconfig);
+                self.cv.notify_all();
+            }
+        }
         let ev = match name {
             "pause" => Some(PropValue::Flag(value == "yes")),
             "mute" => Some(PropValue::Flag(value == "yes")),

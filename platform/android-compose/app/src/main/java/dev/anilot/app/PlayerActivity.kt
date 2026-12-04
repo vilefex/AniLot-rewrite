@@ -52,16 +52,39 @@ data class PlayerLaunchRequest(
     val releaseTitle: String, val episodeName: String,
 )
 
-/** Передача данных в `PlayerActivity` в памяти процесса: заголовки и ссылки не сериализуются в Intent. */
+/**
+ * Передача данных в `PlayerActivity` в памяти процесса: заголовки и ссылки не сериализуются в Intent.
+ *
+ * Сессия забирается Activity ровно один раз ([take]) и дальше принадлежит ей: закрытие старой Activity не может обнулить
+ * запрос новой (раньше `onDestroy` очищал глобальные поля после того, как новый запуск уже записал свои).
+ */
 object PlayerLaunch {
-    var request: PlayerLaunchRequest? = null
-    var step: (suspend (Int) -> PlayerLaunchRequest?)? = null
-    var onWatched: ((Long) -> Unit)? = null
+    /**
+     * @param step `(позиция серии, из которой переходим, ±1)`: переход считается относительно ФАКТИЧЕСКИ играющей серии,
+     *   а не серии, с которой плеер был открыт.
+     * @param onWatched получает номер серии из события «просмотрено» (не «текущую на экране»).
+     */
+    class Session(
+        val request: PlayerLaunchRequest,
+        val step: (suspend (fromPosition: Long, delta: Int) -> PlayerLaunchRequest?)?,
+        val onWatched: ((episodePosition: Long) -> Unit)?,
+    )
 
-    fun start(ctx: Context, req: PlayerLaunchRequest, step: (suspend (Int) -> PlayerLaunchRequest?)?, onWatched: ((Long) -> Unit)?) {
-        request = req; this.step = step; this.onWatched = onWatched
+    @Volatile private var pending: Session? = null
+
+    fun start(ctx: Context, req: PlayerLaunchRequest, step: (suspend (Long, Int) -> PlayerLaunchRequest?)?, onWatched: ((Long) -> Unit)?) {
+        pending = Session(req, step, onWatched)
         ctx.startActivity(Intent(ctx, PlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
+
+    @Synchronized fun take(): Session? = pending.also { pending = null }
+}
+
+/** Индекс серии после перехода на [delta] от серии с номером [fromPosition]; `null` — такой серии нет (в т. ч. [fromPosition] нет в списке). */
+internal fun stepIndex(positions: List<Int>, fromPosition: Long, delta: Int): Int? {
+    val from = positions.indexOfFirst { it.toLong() == fromPosition }
+    if (from < 0) return null
+    return (from + delta).takeIf { it in positions.indices }
 }
 
 fun PlayerLaunchRequest.toFfi(startSecs: Double): PlayerSessionRequest {
@@ -81,8 +104,23 @@ fun PlayerLaunchRequest.toFfi(startSecs: Double): PlayerSessionRequest {
 
 class PlayerActivity : ComponentActivity() {
     private var handle: PlayerHandle? = null
-    private var pipAllowed = true
     val pipActive = mutableStateOf(false)
+    /** Текущая сессия; заменяется при `onNewIntent` (второй запуск плеера, пока окно PiP ещё живо). */
+    val session = mutableStateOf<PlayerLaunch.Session?>(null)
+    @Volatile var playing = false
+
+    /** Система реально позволяет PiP: функция устройства + разрешение в настройках приложения (AppOps). */
+    private fun pipPossible(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!packageManager.hasSystemFeature("android.software.picture_in_picture")) return false
+        return runCatching {
+            val ops = getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+                ops.unsafeCheckOpNoThrow(android.app.AppOpsManager.OPSTR_PICTURE_IN_PICTURE, android.os.Process.myUid(), packageName)
+            else @Suppress("DEPRECATION") ops.checkOpNoThrow(android.app.AppOpsManager.OPSTR_PICTURE_IN_PICTURE, android.os.Process.myUid(), packageName)
+            mode == android.app.AppOpsManager.MODE_ALLOWED
+        }.getOrDefault(false)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,8 +128,9 @@ class PlayerActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        val req = PlayerLaunch.request
-        if (req == null || !PlayerNative.available) { finish(); return }
+        val first = PlayerLaunch.take()
+        if (first == null || !PlayerNative.available) { finish(); return }
+        session.value = first
         // Один PlayerHandle на экран: поворот не пересоздаёт активность (configChanges), состояние сохраняется.
         // Шейдеры Anime4K лежат в assets/shaders; ядру нужен обычный каталог.
         val shaderDir = File(filesDir, "shaders").apply { mkdirs() }
@@ -103,16 +142,30 @@ class PlayerActivity : ComponentActivity() {
         }
         val h = Api.newPlayer(shaderDir.absolutePath)
         handle = h
-        h.setPipSupported(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && packageManager.hasSystemFeature("android.software.picture_in_picture"))
+        // Состояние PiP хранится в PlayerHandle и применяется при создании контроллера (он появляется позже, при attach).
+        h.setPipSupported(pipPossible())
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFFF8A1F), background = Color.Black, surface = Color(0xFF111111))) {
-                PlayerScreen(h, req, this)
+                val s = session.value
+                if (s != null) PlayerScreen(h, s, this)
             }
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Открыли другую серию, пока этот экран жив (например, из окна PiP): тот же mpv, новая сессия.
+        PlayerLaunch.take()?.let { session.value = it }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Пользователь мог выключить PiP в системных настройках, пока приложение было свёрнуто.
+        handle?.setPipSupported(pipPossible())
+    }
+
     fun enterPip() {
-        if (!pipAllowed || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !pipPossible()) return
         runCatching {
             enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
         }
@@ -125,8 +178,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onUserLeaveHint() {
-        // Кнопка «Домой» во время воспроизведения → окно PiP.
-        if (handle != null) enterPip()
+        // Кнопка «Домой» во время воспроизведения → окно PiP (на паузе окно PiP не открываем).
+        if (handle != null && playing) enterPip()
     }
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
@@ -137,22 +190,25 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        // Свернули без PiP — ставим на паузу (позиция сохраняется ядром); в PiP воспроизведение продолжается.
-        if (!pipActive.value && !isFinishing) runCatching { handle?.pause() }
+        // Свернули без PiP — ставим на паузу (позиция сохраняется ядром). В PiP воспроизведение продолжается:
+        // проверяем и флаг из колбэка, и состояние системы (порядок onStop/onPictureInPictureModeChanged зависит от версии Android).
+        val inPip = pipActive.value || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode)
+        if (!inPip && !isFinishing) runCatching { handle?.pause() }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         val h = handle ?: return
         handle = null
-        // Остановка потоков и mpv_terminate_destroy — вне главного потока.
+        // Остановка потоков и mpv_terminate_destroy — вне главного потока. close() дожидается уже идущих attach/detach и
+        // освобождает Surface только после уничтожения mpv. Глобальные поля PlayerLaunch не трогаем: они уже могут принадлежать новому запуску.
         Thread({ runCatching { h.close() } }, "anilot-player-close").start()
-        PlayerLaunch.request = null; PlayerLaunch.step = null; PlayerLaunch.onWatched = null
     }
 }
 
 @Composable
-private fun PlayerScreen(h: PlayerHandle, first: PlayerLaunchRequest, activity: PlayerActivity) {
+private fun PlayerScreen(h: PlayerHandle, ls: PlayerLaunch.Session, activity: PlayerActivity) {
+    val first = ls.request
     val scope = rememberCoroutineScope()
     var snap by remember { mutableStateOf(PSnapshot()) }
     var current by remember { mutableStateOf(first) }
@@ -164,6 +220,12 @@ private fun PlayerScreen(h: PlayerHandle, first: PlayerLaunchRequest, activity: 
     var profiles by remember { mutableStateOf(emptyList<PShaderProfile>()) }
     val pip by activity.pipActive
     val id = remember { h.idValue().toLong() }
+    // Серии, для которых «просмотрено» уже отправлено: событие не должно уходить дважды.
+    val watchedSent = remember(ls) { mutableSetOf<Long>() }
+    var stepping by remember { mutableStateOf(false) }
+    val surfaceExecutor = remember { java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "anilot-player-surface") } }
+    DisposableEffect(Unit) { onDispose { surfaceExecutor.shutdown() } }
+    LaunchedEffect(snap.state) { activity.playing = snap.playing }
 
     fun poke() { controls = true; lastTouch = System.nanoTime() }
 
@@ -172,7 +234,19 @@ private fun PlayerScreen(h: PlayerHandle, first: PlayerLaunchRequest, activity: 
         withContext(Dispatchers.IO) { runCatching { h.open(req.toFfi(0.0)) }.onFailure { message = it.message } }
     }
 
-    LaunchedEffect(Unit) {
+    /** Переход ±1 относительно серии, которая играет сейчас (`current`), а не открытой первой. */
+    suspend fun stepEpisode(delta: Int) {
+        val step = ls.step ?: return
+        if (stepping) return
+        stepping = true
+        try {
+            val next = runCatching { step(current.position, delta) }.getOrNull()
+            if (next == null) message = "Нет такой серии" else open(next)
+        } finally { stepping = false }
+    }
+
+    LaunchedEffect(ls) {
+        message = null
         open(first)
         profiles = withContext(Dispatchers.IO) { runCatching { PlayerJson.profiles(h.shaderProfiles()) }.getOrDefault(emptyList()) }
         // События приходят из Rust-потока; здесь — опрос очереди 10 раз в секунду (не опрос libmpv).
@@ -181,11 +255,14 @@ private fun PlayerScreen(h: PlayerHandle, first: PlayerLaunchRequest, activity: 
             for (e in batch) when (e) {
                 is PlayerEventUi.Snapshot -> snap = e.s
                 is PlayerEventUi.Error -> if (!e.willRetry) message = e.message
-                is PlayerEventUi.Watched -> PlayerLaunch.onWatched?.invoke(current.position)
-                is PlayerEventUi.ShaderError -> message = e.message
-                is PlayerEventUi.Ended -> if (e.nextEpisode) PlayerLaunch.step?.let { step ->
-                    runCatching { step(1) }.getOrNull()?.let { open(it) }
+                is PlayerEventUi.Watched -> {
+                    // Номер серии берётся из события: после перехода «текущая на экране» уже другая.
+                    val ep = e.episodePosition
+                    if (ep != null && (e.releaseId == null || e.releaseId == first.releaseId) && watchedSent.add(ep)) ls.onWatched?.invoke(ep)
                 }
+                is PlayerEventUi.ShaderError -> message = e.message
+                // Конец устаревшей серии (событие пришло после перехода) не должен вызывать лишний переход.
+                is PlayerEventUi.Ended -> if (e.nextEpisode && (e.episodePosition == null || e.episodePosition == current.position)) stepEpisode(1)
             }
             if (controls && snap.playing && System.nanoTime() - lastTouch > 3_500_000_000L && panel.isEmpty()) controls = false
             delay(100)
@@ -199,14 +276,31 @@ private fun PlayerScreen(h: PlayerHandle, first: PlayerLaunchRequest, activity: 
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 SurfaceView(ctx).apply {
+                    // Эпоха поверхности: задача attach, поставленная до surfaceDestroyed, не должна подключить уже мёртвую Surface.
+                    val epoch = java.util.concurrent.atomic.AtomicLong(0)
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) {
                             val surface = holder.surface
-                            // attach создаёт mpv (dlopen + initialize) — не в главном потоке.
-                            Thread({ if (!PlayerNative.nativeAttachSurface(id, surface)) message = "Не удалось запустить libmpv" }, "anilot-player-attach").start()
+                            val mine = epoch.incrementAndGet()
+                            // attach создаёт mpv (dlopen + initialize) — не в главном потоке; все операции поверхности идут в одном
+                            // потоке по очереди (attach → resize), а Rust дополнительно сериализует их блокировкой жизненного цикла.
+                            surfaceExecutor.execute {
+                                if (epoch.get() != mine || !surface.isValid) return@execute
+                                if (!PlayerNative.nativeAttachSurface(id, surface)) message = h.surfaceError() ?: "Не удалось запустить libmpv"
+                            }
                         }
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = PlayerNative.nativeSurfaceChanged(id, width, height)
-                        override fun surfaceDestroyed(holder: SurfaceHolder) = PlayerNative.nativeDetachSurface(id)
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                            val mine = epoch.get()
+                            surfaceExecutor.execute { if (epoch.get() == mine) PlayerNative.nativeSurfaceChanged(id, width, height) }
+                        }
+                        override fun surfaceDestroyed(holder: SurfaceHolder) {
+                            epoch.incrementAndGet()
+                            // Контракт SurfaceHolder: после возврата отсюда Surface использовать нельзя. Поэтому здесь синхронно ждём
+                            // подтверждения mpv (а не таймера); при уже идущем attach Rust дождётся его и сразу отключит.
+                            // `false` (не подтверждено за 2 с) — GlobalRef остаётся у Rust до close(), использование Surface не продолжится
+                            // после уничтожения mpv; это редкий аварийный путь.
+                            PlayerNative.nativeDetachSurface(id)
+                        }
                     })
                 }
             },
@@ -243,7 +337,7 @@ private fun PlayerScreen(h: PlayerHandle, first: PlayerLaunchRequest, activity: 
         if (err != null && !pip) Text(err, color = Color(0xFFFF6B6B), modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000)).padding(12.dp))
 
         if (controls && !pip) Controls(h, snap, current, profiles, panel, { panel = if (panel == it) "" else it }, seeking, { seeking = it }, ::poke, activity, scope) { delta ->
-            PlayerLaunch.step?.let { step -> scope.launch { runCatching { step(delta) }.getOrNull()?.let { open(it) } ?: run { message = "Нет такой серии" } } }
+            scope.launch { stepEpisode(delta) }
         }
     }
 }

@@ -81,12 +81,15 @@ fn tick(e: &Engine) {
 fn handle(e: &Arc<Engine>, ev: RawEvent) {
     match ev {
         RawEvent::None | RawEvent::AudioReconfig | RawEvent::Seek | RawEvent::Shutdown => {}
-        RawEvent::StartFile => e.update(|c| {
-            c.flags.loaded = false;
-            c.flags.eof = false;
-            c.flags.errored = false;
-            c.recompute();
-        }),
+        RawEvent::StartFile => {
+            e.update(|c| {
+                c.flags.loaded = false;
+                c.flags.eof = false;
+                c.flags.errored = false;
+                c.recompute();
+            });
+            e.notify_vo_changed();
+        }
         RawEvent::FileLoaded => {
             e.update(|c| {
                 c.flags.loaded = true;
@@ -101,16 +104,23 @@ fn handle(e: &Arc<Engine>, ev: RawEvent) {
                 e.send(Cmd::AttachSubs);
             }
             e.publish(true);
+            e.notify_vo_changed();
         }
-        RawEvent::VideoReconfig => refresh_video(e),
+        RawEvent::VideoReconfig => {
+            refresh_video(e);
+            e.notify_vo_changed();
+        }
         RawEvent::PlaybackRestart => e.update(|c| {
             c.flags.seeking = false;
             c.recompute();
         }),
         RawEvent::EndFile { reason, error } => match reason {
-            EndReason::Error => e.fail(error.unwrap_or_else(|| "не удалось воспроизвести видео".into())),
+            EndReason::Error => {
+                e.fail(error.unwrap_or_else(|| "не удалось воспроизвести видео".into()));
+                e.notify_vo_changed();
+            }
             // Stop приходит и при `loadfile replace` — состояние определяют start-file / file-loaded.
-            _ => {}
+            _ => e.notify_vo_changed(),
         },
         RawEvent::Log { level, prefix, text } => on_log(e, &level, &prefix, &text),
         RawEvent::Property { name, value } => on_property(e, &name, value),
@@ -227,7 +237,13 @@ fn on_time(e: &Arc<Engine>, pos: f64) {
                 auto_target = Some((seg.kind, target));
             }
         }
-        if !c.watched_fired && c.snap.duration > 30.0 && pos / c.snap.duration >= settings_watched {
+        // Пока новая серия не загружена (`loaded == false`), события предыдущей серии (поздний `time-pos`/`duration`
+        // из очереди mpv) не должны ни отмечать новую серию просмотренной, ни запускать AniSkip.
+        if !c.watched_fired
+            && c.flags.loaded
+            && c.snap.duration > 30.0
+            && pos / c.snap.duration >= settings_watched
+        {
             c.watched_fired = true;
             watched = Some((c.snap.episode.clone(), pos, c.snap.duration));
         }

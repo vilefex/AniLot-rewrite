@@ -56,10 +56,15 @@ impl GpuBackend {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Compat {
+    /// Ожидается, что работает: бэкенд определён, и таблица совместимости не содержит ограничений.
+    /// Это **логическая таблица**, а не результат запуска на конкретном GPU.
     Supported,
     /// Работает, но на слабом GPU возможны пропуски кадров.
     Heavy(String),
     Unsupported(String),
+    /// GPU-бэкенд не определён (видеовыход ещё не создан или `gpu-api` неизвестен): совместимость не проверена.
+    /// Интерфейс не должен показывать профиль как «проверенный».
+    Unverified(String),
 }
 
 impl ShaderProfile {
@@ -69,9 +74,17 @@ impl ShaderProfile {
     /// Тяжёлые модели (VL/UL) на мобильных GPU (OpenGL ES, MoltenVK) — только как «может тормозить».
     pub fn compat(&self, backend: GpuBackend) -> Compat {
         match (self.weight, backend) {
-            (_, GpuBackend::Unknown) => Compat::Supported,
-            (ShaderWeight::Heavy, GpuBackend::OpenGlEs) => {
-                Compat::Heavy("модели VL/UL рассчитаны на мощные GPU; на телефоне выберите профиль «Fast»".into())
+            (_, GpuBackend::Unknown) => Compat::Unverified(
+                "GPU-бэкенд не определён — совместимость профиля не проверена".into(),
+            ),
+            (ShaderWeight::Heavy, GpuBackend::OpenGlEs) => Compat::Heavy(
+                "модели VL/UL рассчитаны на мощные GPU; на телефоне выберите профиль «Fast»".into(),
+            ),
+            (ShaderWeight::Heavy, GpuBackend::MoltenVk) => {
+                Compat::Heavy("модели VL/UL тяжёлые для мобильного GPU".into())
+            }
+            (ShaderWeight::Medium, GpuBackend::OpenGlEs) => {
+                Compat::Heavy("модели L на мобильном GPU могут быть медленными".into())
             }
             (ShaderWeight::Heavy, GpuBackend::MoltenVk) => Compat::Heavy("модели VL/UL тяжёлые для мобильного GPU".into()),
             (ShaderWeight::Medium, GpuBackend::OpenGlEs) => Compat::Heavy("модели L на мобильном GPU могут быть медленными".into()),
@@ -211,6 +224,122 @@ mod tests {
         assert_eq!(GpuBackend::detect("d3d11", "d3d11"), GpuBackend::D3d11);
         assert_eq!(GpuBackend::detect("vulkan", "moltenvk"), GpuBackend::MoltenVk);
         assert_eq!(GpuBackend::detect("opengl", "android"), GpuBackend::OpenGlEs);
+    }
+
+    #[test]
+    fn unknown_gpu_is_unverified_not_supported() {
+        for p in builtin_profiles() {
+            assert!(
+                matches!(p.compat(GpuBackend::Unknown), Compat::Unverified(_)),
+                "{}",
+                p.id
+            );
+        }
+        assert_eq!(GpuBackend::detect("", ""), GpuBackend::Unknown);
+        assert_eq!(
+            GpuBackend::detect("something-new", "x"),
+            GpuBackend::Unknown
+        );
+    }
+
+    /// Цепочки сверены с `GLSL_Instructions.md` релиза Anime4K v4.0.1 (раздел Mode A/B/C, Fast и HQ).
+    #[test]
+    fn anime4k_chains_match_release_v4_0_1() {
+        let want: [(&str, &[&str]); 6] = [
+            (
+                "anime4k-a-fast",
+                &[
+                    "Clamp_Highlights",
+                    "Restore_CNN_M",
+                    "Upscale_CNN_x2_M",
+                    "AutoDownscalePre_x2",
+                    "AutoDownscalePre_x4",
+                    "Upscale_CNN_x2_S",
+                ],
+            ),
+            (
+                "anime4k-b-fast",
+                &[
+                    "Clamp_Highlights",
+                    "Restore_CNN_Soft_M",
+                    "Upscale_CNN_x2_M",
+                    "AutoDownscalePre_x2",
+                    "AutoDownscalePre_x4",
+                    "Upscale_CNN_x2_S",
+                ],
+            ),
+            (
+                "anime4k-c-fast",
+                &[
+                    "Clamp_Highlights",
+                    "Upscale_Denoise_CNN_x2_M",
+                    "AutoDownscalePre_x2",
+                    "AutoDownscalePre_x4",
+                    "Upscale_CNN_x2_S",
+                ],
+            ),
+            (
+                "anime4k-a-hq",
+                &[
+                    "Clamp_Highlights",
+                    "Restore_CNN_VL",
+                    "Upscale_CNN_x2_VL",
+                    "AutoDownscalePre_x2",
+                    "AutoDownscalePre_x4",
+                    "Upscale_CNN_x2_M",
+                ],
+            ),
+            (
+                "anime4k-b-hq",
+                &[
+                    "Clamp_Highlights",
+                    "Restore_CNN_Soft_VL",
+                    "Upscale_CNN_x2_VL",
+                    "AutoDownscalePre_x2",
+                    "AutoDownscalePre_x4",
+                    "Upscale_CNN_x2_M",
+                ],
+            ),
+            (
+                "anime4k-c-hq",
+                &[
+                    "Clamp_Highlights",
+                    "Upscale_Denoise_CNN_x2_VL",
+                    "AutoDownscalePre_x2",
+                    "AutoDownscalePre_x4",
+                    "Upscale_CNN_x2_M",
+                ],
+            ),
+        ];
+        let profiles = builtin_profiles();
+        for (id, chain) in want {
+            let p = profiles
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap_or_else(|| panic!("нет профиля {id}"));
+            let expected: Vec<String> = chain.iter().map(|f| format!("Anime4K_{f}.glsl")).collect();
+            assert_eq!(p.files, expected, "{id}");
+        }
+    }
+
+    /// Список файлов, которые обязан скачать `scripts/build-mpv/fetch-anime4k.sh`, получается из профилей.
+    #[test]
+    fn all_profile_files_are_listed_for_fetch_script() {
+        let mut files: Vec<String> = builtin_profiles()
+            .into_iter()
+            .flat_map(|p| p.files)
+            .collect();
+        files.sort();
+        files.dedup();
+        let script = include_str!("../../../scripts/build-mpv/fetch-anime4k.sh");
+        for f in &files {
+            let stem = f.trim_end_matches(".glsl");
+            assert!(
+                script.contains(stem),
+                "fetch-anime4k.sh не проверяет файл {f}"
+            );
+        }
+        assert_eq!(files.len(), 12);
     }
 
     #[test]

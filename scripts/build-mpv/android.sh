@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# libmpv + FFmpeg + libass для Android arm64 через скрипты mpv-android на зафиксированном коммите.
-# Результат: platform/android-compose/app/src/main/jniLibs/arm64-v8a/*.so (libmpv.so и зависимости).
+# libmpv + FFmpeg + libass для Android через скрипты mpv-android на зафиксированном коммите.
+# ABI: ТОЛЬКО arm64-v8a (намеренно; совпадает с abiFilters в app/build.gradle.kts и с `cargo ndk -t arm64-v8a`).
+# Результат: platform/android-compose/app/src/main/jniLibs/arm64-v8a/*.so (libmpv.so и ВСЕ транзитивные зависимости).
 #   Нужны: Android SDK/NDK (ANDROID_NDK_HOME), JDK 17, meson, ninja, nasm, pkg-config, git.
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 OUT="$ROOT/platform/android-compose/app/src/main/jniLibs/arm64-v8a"
+STAMP="$(build_stamp android.sh "abi=arm64-v8a" "mpv-android")"
+DONE="$BUILD_ROOT/android-arm64.done-$STAMP"   # маркер вне jniLibs: в APK попадают только .so
+if [ -f "$DONE" ] && [ -f "$OUT/libmpv.so" ]; then echo "libmpv для Android уже собрана (кэш $STAMP)"; exit 0; fi
+rm -f "$BUILD_ROOT"/android-arm64.done-*
+
 fetch_pinned mpv-android "$MPV_ANDROID_REPO" "" "$MPV_ANDROID_COMMIT"
 SRC="$BUILD_ROOT/src/mpv-android/buildscripts"
 cd "$SRC"
@@ -11,11 +17,34 @@ cd "$SRC"
 ./download.sh
 ./buildall.sh --arch arm64 mpv
 PREFIX="$SRC/prefix/arm64"
-mkdir -p "$OUT"
-cp -v "$PREFIX"/lib/libmpv.so "$OUT/"
-for dep in $(readelf -d "$PREFIX/lib/libmpv.so" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
-  [ -f "$PREFIX/lib/$dep" ] && cp -v "$PREFIX/lib/$dep" "$OUT/"
+rm -rf "$OUT"; mkdir -p "$OUT"
+cp -v "$PREFIX/lib/libmpv.so" "$OUT/"
+
+READELF_BIN="${READELF:-$(command -v readelf || command -v llvm-readelf || ls "${ANDROID_NDK_HOME:-/nonexistent}"/toolchains/llvm/prebuilt/*/bin/llvm-readelf 2>/dev/null | head -1)}"
+[ -n "$READELF_BIN" ] || { echo "ОШИБКА: нужен readelf/llvm-readelf" >&2; exit 1; }
+find_dep() { # имя → путь: сначала prefix mpv-android, затем libc++_shared из NDK
+  local dep="$1" p
+  [ -f "$PREFIX/lib/$dep" ] && { echo "$PREFIX/lib/$dep"; return; }
+  if [ "$dep" = libc++_shared.so ]; then
+    p="$(ls "${ANDROID_NDK_HOME:-/nonexistent}"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so 2>/dev/null | head -1)"
+    [ -n "$p" ] && echo "$p"
+  fi
+  return 0
+}
+# Транзитивное замыкание: libmpv → libavcodec → libavutil → …; системные библиотеки проверяет verify_elf_deps.
+changed=1
+while [ "$changed" = 1 ]; do
+  changed=0
+  for f in "$OUT"/*.so; do
+    for dep in $("$READELF_BIN" -d "$f" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
+      [ -f "$OUT/$dep" ] && continue
+      src="$(find_dep "$dep")"
+      if [ -n "$src" ]; then cp -v "$src" "$OUT/"; changed=1; fi
+    done
+  done
 done
 # FFmpeg для MediaCodec ищется через libavcodec.so рядом с libmpv.so.
 test -f "$OUT/libavcodec.so" || { echo "ОШИБКА: libavcodec.so не попала в jniLibs" >&2; exit 1; }
+verify_elf_deps "$OUT"
 assert_lgpl "$OUT"
+touch "$DONE"

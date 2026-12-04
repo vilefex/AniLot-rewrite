@@ -59,8 +59,9 @@ import kotlinx.serialization.json.booleanOrNull
 sealed interface PlayerEventUi {
     data class Snapshot(val s: PSnapshot) : PlayerEventUi
     data class Error(val message: String, val willRetry: Boolean, val close: Boolean) : PlayerEventUi
-    data class Watched(val position: Double) : PlayerEventUi
-    data class Ended(val nextEpisode: Boolean) : PlayerEventUi
+    /** [position] — секунды воспроизведения; [episodePosition] — номер серии, для которой событие возникло (не «текущая на экране»). */
+    data class Watched(val position: Double, val episodePosition: Long?, val releaseId: Long?, val sourceId: Long?) : PlayerEventUi
+    data class Ended(val nextEpisode: Boolean, val episodePosition: Long?) : PlayerEventUi
     data class ShaderError(val message: String) : PlayerEventUi
 }
 
@@ -78,11 +79,16 @@ object PlayerJson {
             val o = el as? JsonObject ?: return@mapNotNull null
             fun str(k: String) = o[k]?.jsonPrimitive?.contentOrNull ?: ""
             fun flag(k: String) = o[k]?.jsonPrimitive?.booleanOrNull ?: false
+            val ep = o["episode"] as? JsonObject
+            fun epLong(k: String) = ep?.get(k)?.jsonPrimitive?.contentOrNull?.toLongOrNull()
             when (str("type")) {
                 "snapshot" -> PlayerEventUi.Snapshot(json.decodeFromJsonElement(PSnapshot.serializer(), o["snapshot"]!!))
                 "error" -> PlayerEventUi.Error(str("message"), flag("will_retry"), flag("close"))
-                "watched" -> PlayerEventUi.Watched(o["position"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: 0.0)
-                "ended" -> PlayerEventUi.Ended(flag("next_episode"))
+                "watched" -> PlayerEventUi.Watched(
+                    o["position"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull() ?: 0.0,
+                    epLong("position"), epLong("release_id"), epLong("source_id"),
+                )
+                "ended" -> PlayerEventUi.Ended(flag("next_episode"), epLong("position"))
                 "shader_error" -> PlayerEventUi.ShaderError(str("message"))
                 else -> null
             }

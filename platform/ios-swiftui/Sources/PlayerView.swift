@@ -111,13 +111,31 @@ final class PlayerModel: ObservableObject {
     @Published var snap = PSnapshot()
     @Published var message: String?
     @Published var profiles: [PShaderProfile] = []
+    /// Серия, которая играет СЕЙЧАС (обновляется при каждом `open`): переходы и отметка «просмотрено» считаются от неё.
     private(set) var current: PlayerLaunch
     let handle: PlayerHandle
-    let step: ((Int) async -> PlayerLaunch?)?
+    /// `(номер серии, из которой переходим, ±1)` — не замыкание на исходную серию.
+    let step: ((Int64, Int) async -> PlayerLaunch?)?
+    /// Получает номер серии из события «просмотрено».
     let onWatched: ((Int64) -> Void)?
     private var poller: Task<Void, Never>?
+    private var started = false
+    private var closed = false
+    private var stepping = false
+    private var watchedSent = Set<Int64>()
 
-    init(_ request: PlayerLaunch, step: ((Int) async -> PlayerLaunch?)?, onWatched: ((Int64) -> Void)?) {
+    // Владение видеоповерхностью. `layer` — СИЛЬНАЯ ссылка: CAMetalLayer живёт, пока mpv может им пользоваться, даже если
+    // UIView уже уничтожен. Освобождается только после подтверждённого detach или после завершения close() (mpv уничтожен).
+    private enum SurfaceState { case none, attached, detached, stuck }
+    private var layer: CAMetalLayer?
+    private var layerViewGone = false
+    private var surfaceState = SurfaceState.none
+    private var surfaceBusy = false
+    private var attachFailed = false
+    private var wantVideo = true
+    private let surfaceQueue = DispatchQueue(label: "dev.anilot.player.surface", qos: .userInitiated)
+
+    init(_ request: PlayerLaunch, step: ((Int64, Int) async -> PlayerLaunch?)?, onWatched: ((Int64) -> Void)?) {
         current = request
         self.step = step
         self.onWatched = onWatched
@@ -136,7 +154,10 @@ final class PlayerModel: ObservableObject {
 
     var playerId: UInt64 { handle.idValue() }
 
+    /// Идемпотентно: повторный `onAppear` (в т. ч. после `close`) не запускает старый экземпляр заново.
     func start() {
+        guard !started, !closed else { return }
+        started = true
         open(current)
         let h = handle
         Task.detached { [weak self] in
@@ -156,8 +177,11 @@ final class PlayerModel: ObservableObject {
     }
 
     private func apply(_ text: String) {
-        guard let arr = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [[String: Any]] else { return }
+        guard !closed, let arr = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [[String: Any]] else { return }
         for ev in arr {
+            let episode = ev["episode"] as? [String: Any]
+            let episodePosition = (episode?["position"] as? NSNumber)?.int64Value
+            let episodeRelease = (episode?["release_id"] as? NSNumber)?.int64Value
             switch ev["type"] as? String {
             case "snapshot":
                 if let s = ev["snapshot"], let data = try? JSONSerialization.data(withJSONObject: s),
@@ -167,15 +191,23 @@ final class PlayerModel: ObservableObject {
             case "shader_error":
                 message = ev["message"] as? String
             case "watched":
-                onWatched?(current.position)
+                // Номер серии берётся из события, а не из `current`: после перехода «текущая» уже другая;
+                // повторно одна серия не отправляется.
+                if let p = episodePosition, episodeRelease == nil || episodeRelease == current.releaseId, watchedSent.insert(p).inserted {
+                    onWatched?(p)
+                }
             case "ended":
-                if (ev["next_episode"] as? Bool) == true { Task { await stepEpisode(1) } }
+                // Конец устаревшей серии (событие пришло после перехода) не вызывает лишний переход.
+                if (ev["next_episode"] as? Bool) == true, episodePosition == nil || episodePosition == current.position {
+                    Task { await stepEpisode(1) }
+                }
             default: break
             }
         }
     }
 
     func open(_ req: PlayerLaunch) {
+        guard !closed else { return }
         current = req
         let h = handle
         let r = req.ffi()
@@ -184,73 +216,168 @@ final class PlayerModel: ObservableObject {
         }
     }
 
+    /// Переход ±1 относительно серии, которая играет сейчас, а не относительно серии, с которой открыли плеер.
     func stepEpisode(_ delta: Int) async {
-        guard let step, let next = await step(delta) else { message = "Нет такой серии"; return }
+        guard !closed, !stepping, let step else { return }
+        stepping = true
+        defer { stepping = false }
+        let from = current.position
+        guard let next = await step(from, delta) else { if !closed { message = "Нет такой серии" }; return }
+        // Пока шёл запрос, плеер могли закрыть или серия уже сменилась — устаревший результат не применяется.
+        guard !closed, current.position == from else { return }
         open(next)
     }
 
     func call(_ f: @escaping @Sendable (PlayerHandle) throws -> Void) {
+        guard !closed else { return }
         let h = handle
         Task.detached { [weak self] in
             do { try f(h) } catch { await MainActor.run { self?.message = "\(error)" } }
         }
     }
 
+    // MARK: Видеоповерхность
+
+    /// View создан (или создан заново): модель удерживает слой и, если нужно, подключает его.
+    func viewReady(_ newLayer: CAMetalLayer) {
+        guard !closed else { return }
+        if layer === newLayer { layerViewGone = false; syncSurface(); return }
+        layer = newLayer
+        layerViewGone = false
+        attachFailed = false
+        syncSurface()
+    }
+
+    /// View уничтожается (`dismantleUIView`). Слой остаётся живым, пока mpv не подтвердит отпускание.
+    func viewGone(_ gone: CAMetalLayer) {
+        guard layer === gone else { return }
+        layerViewGone = true
+        syncSurface()
+    }
+
+    /// Фон: видеовыход отключается (звук продолжает играть, состояние паузы не меняется). Возврат: видео подключается снова.
+    func scenePhaseChanged(_ background: Bool) {
+        wantVideo = !background
+        if !background { attachFailed = false }
+        syncSurface()
+    }
+
+    /// Приводит фактическое состояние поверхности к желаемому. Одна операция за раз, повторные события scenePhase
+    /// сходятся к одному подключению: после завершения операции состояние пересчитывается заново.
+    private func syncSurface() {
+        guard !closed, !surfaceBusy else { return }
+        let want = wantVideo && layer != nil && !layerViewGone
+        let id = playerId
+        if want, surfaceState != .attached, !attachFailed, let l = layer {
+            surfaceBusy = true
+            let address = UInt(bitPattern: Unmanaged.passUnretained(l).toOpaque())   // `layer` удерживается моделью
+            surfaceQueue.async { [weak self] in
+                let ok = anilot_player_attach_surface(id, UnsafeMutableRawPointer(bitPattern: address))
+                Task { @MainActor in self?.attachFinished(ok) }
+            }
+        } else if !want, surfaceState == .attached {
+            surfaceBusy = true
+            surfaceQueue.async { [weak self] in
+                let confirmed = anilot_player_detach_surface(id)
+                Task { @MainActor in self?.detachFinished(confirmed) }
+            }
+        } else if layerViewGone, surfaceState != .attached, surfaceState != .stuck, !surfaceBusy {
+            layer = nil      // подключения нет и подтверждено, что слой не используется
+            layerViewGone = false
+        }
+    }
+
+    private func attachFinished(_ ok: Bool) {
+        surfaceBusy = false
+        if closed { return }
+        if ok { surfaceState = .attached } else {
+            attachFailed = true       // без бесконечных повторов: следующая попытка — при возврате из фона / новом View
+            surfaceState = surfaceState == .stuck ? .stuck : .none
+            message = handle.surfaceError() ?? "Не удалось запустить libmpv"
+        }
+        syncSurface()
+    }
+
+    private func detachFinished(_ confirmed: Bool) {
+        surfaceBusy = false
+        if closed { return }
+        surfaceState = confirmed ? .detached : .stuck   // .stuck: слой остаётся у модели до close()
+        syncSurface()
+    }
+
+    /// Идемпотентно. Слой освобождается только после того, как Rust завершил `close()` (потоки остановлены, mpv уничтожен).
     func close() {
+        guard !closed else { return }
+        closed = true
         poller?.cancel()
         let h = handle
-        // Остановка потоков и mpv_terminate_destroy — вне главного потока.
-        Task.detached { h.close() }
+        // Остановка потоков и mpv_terminate_destroy — вне главного потока; `close()` ждёт уже идущие attach/detach.
+        Task.detached { [weak self] in
+            h.close()
+            await MainActor.run {
+                self?.layer = nil
+                self?.surfaceState = .none
+            }
+        }
     }
 }
 
 // MARK: - Нативная видеоповерхность
 
 /// Вид с `CAMetalLayer`: именно этот слой получает libmpv (MPVKit, Vulkan поверх MoltenVK).
+/// Вид не владеет временем жизни слоя для mpv: слой удерживает `PlayerModel`.
 final class MetalView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
-    var onReady: ((UnsafeMutableRawPointer) -> Void)?
-    private var notified = false
+    var onReady: ((CAMetalLayer) -> Void)?
+    private var configured = false
+
+    private var metal: CAMetalLayer { layer as! CAMetalLayer }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard window != nil, !notified else { return }
-        notified = true
-        let layer = self.layer as! CAMetalLayer
-        layer.contentsScale = UIScreen.main.scale
-        layer.pixelFormat = .bgra8Unorm
-        layer.framebufferOnly = true
-        layer.drawableSize = CGSize(width: bounds.width * UIScreen.main.scale, height: bounds.height * UIScreen.main.scale)
-        onReady?(Unmanaged.passUnretained(layer).toOpaque())
+        guard window != nil else { return }
+        if !configured {
+            configured = true
+            let l = metal
+            l.pixelFormat = .bgra8Unorm
+            l.framebufferOnly = true
+            l.presentsWithTransaction = false
+            // MoltenVK-бэкенд MPVKit рисует в SDR bgra8: режим EDR/HDR слоя не включаем, чтобы не получить несовпадение цветового пространства.
+            if #available(iOS 16.0, *) { l.wantsExtendedDynamicRangeContent = false }
+        }
+        updateDrawableSize()
+        onReady?(metal)   // модель сама отсеивает повторную передачу того же слоя
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let scale = UIScreen.main.scale
-        (layer as? CAMetalLayer)?.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        updateDrawableSize()
+    }
+
+    /// Размер drawable в пикселях: не нулевой (нулевой размер ломает swapchain MoltenVK при повороте/сворачивании) и в масштабе экрана окна.
+    private func updateDrawableSize() {
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        metal.contentsScale = scale
+        let size = CGSize(width: max(bounds.width * scale, 1), height: max(bounds.height * scale, 1))
+        if metal.drawableSize != size { metal.drawableSize = size }
     }
 }
 
 struct MPVSurface: UIViewRepresentable {
-    let playerId: UInt64
-    let onError: (String) -> Void
+    let model: PlayerModel
 
-    final class Coordinator { var layer: UnsafeMutableRawPointer? }
+    final class Coordinator { var layer: CAMetalLayer?; weak var model: PlayerModel? }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> MetalView {
         let v = MetalView()
         v.backgroundColor = .black
-        let id = playerId
         let coordinator = context.coordinator
-        v.onReady = { ptr in
-            coordinator.layer = ptr
-            // Создание mpv (инициализация libmpv и Vulkan) — не на главном потоке.
-            let address = UInt(bitPattern: ptr)
-            DispatchQueue.global(qos: .userInitiated).async {
-                let ok = anilot_player_attach_surface(id, UnsafeMutableRawPointer(bitPattern: address))
-                if !ok { DispatchQueue.main.async { onError("Не удалось запустить libmpv") } }
-            }
+        coordinator.model = model
+        v.onReady = { layer in
+            coordinator.layer = layer
+            // Модель удерживает слой и подключает его в фоновой очереди (создание mpv и Vulkan — не на главном потоке).
+            Task { @MainActor in coordinator.model?.viewReady(layer) }
         }
         return v
     }
@@ -258,7 +385,10 @@ struct MPVSurface: UIViewRepresentable {
     func updateUIView(_ uiView: MetalView, context: Context) {}
 
     static func dismantleUIView(_ uiView: MetalView, coordinator: Coordinator) {
+        // Слой не освобождается здесь: модель отсоединяет видеовыход, дожидается подтверждения и только потом отпускает слой.
+        guard let layer = coordinator.layer else { return }
         coordinator.layer = nil
+        Task { @MainActor in coordinator.model?.viewGone(layer) }
     }
 }
 
@@ -277,7 +407,7 @@ struct PlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            MPVSurface(playerId: model.playerId) { model.message = $0 }.ignoresSafeArea()
+            MPVSurface(model: model).ignoresSafeArea()
             gestureLayer
             if model.snap.state == "Loading" || model.snap.state == "Buffering" { ProgressView().tint(.orange).scaleEffect(1.5) }
             if let err = model.message ?? model.snap.error {
@@ -292,11 +422,9 @@ struct PlayerScreen: View {
         .onReceive(timer) { _ in
             if controls, model.snap.playing, panel.isEmpty, Date().timeIntervalSince(lastTouch) > 3.5 { withAnimation { controls = false } }
         }
-        // Без GPU в фоне: видеодорожка отключается (звук продолжает играть), при возврате — включается снова.
-        .onChange(of: phase) { p in
-            if p == .background { anilot_player_detach_surface(model.playerId) }
-            if p == .active { model.call { try $0.pause(); try $0.play() } }
-        }
+        // Без GPU в фоне: видеовыход отключается и подтверждается (звук продолжает играть), при возврате тот же/новый слой
+        // подключается снова. Пауза/воспроизведение не трогаются: выбор пользователя сохраняется.
+        .onChange(of: phase) { p in model.scenePhaseChanged(p == .background) }
     }
 
     private func poke() { controls = true; lastTouch = Date() }
@@ -438,7 +566,7 @@ struct PlayerScreen: View {
 
 enum PlayerPresenter {
     @MainActor
-    static func present(_ request: PlayerLaunch, step: ((Int) async -> PlayerLaunch?)?, onWatched: ((Int64) -> Void)?) {
+    static func present(_ request: PlayerLaunch, step: ((Int64, Int) async -> PlayerLaunch?)?, onWatched: ((Int64) -> Void)?) {
         guard var top = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first?.rootViewController else { return }
         while let p = top.presentedViewController { top = p }
         let model = PlayerModel(request, step: step, onWatched: onWatched)

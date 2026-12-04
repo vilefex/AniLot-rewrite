@@ -92,3 +92,16 @@ bash scripts/build-ios-swiftui.sh       # IPA без подписи: platform/io
   **PiP на iOS не реализован** (причина — в PLAYER_ARCHITECTURE.md). Идентификаторы `org.aateam.anilot` / `org.aateam.AniLot` не менялись.
 * Сложные операции выполняются вне главного потока: Kotlin — `Dispatchers.IO` / отдельные потоки, Swift — `Task.detached`; состояние
   интерфейса обновляется из очереди событий 10 раз в секунду.
+
+## Встроенный плеер: актуальный порядок работы с поверхностью (после аудита)
+
+Описание ниже заменяет любые более ранние утверждения в этом файле о `vo=null`/`vid=no`, глобальной таблице `GlobalRef` и `pause(); play()` при возврате из фона.
+
+* **Android.** `GlobalRef` на `Surface` принадлежит `PlayerHandle` (не глобальной таблице) и освобождается только после подтверждения движком, что VO отпустил поверхность, либо после `mpv_terminate_destroy`.
+  `surfaceCreated/Changed` идут в один фоновый поток, `surfaceDestroyed` синхронно ждёт подтверждения (`nativeDetachSurface` → `Boolean`). `PlayerLaunch.take()` отдаёт сессию Activity один раз;
+  `onNewIntent` подменяет сессию в живом экране. Состояние PiP хранится в `PlayerHandle` до создания контроллера; кнопка PiP — по `snapshot.pip.supported`.
+* **ABI Android — только `arm64-v8a`** (Gradle, `cargo ndk`, libmpv совпадают). Другие ABI не заявляются; `verify_elf_deps` проверяет `DT_NEEDED` упакованных `.so`.
+* **iOS.** `PlayerModel` удерживает `CAMetalLayer`; фон → подтверждённый `detach` (звук продолжает играть), возврат → `attach` без `pause/play`; пауза пользователя сохраняется. `close()` освобождает слой после завершения Rust-`close()`.
+  `CAMetalLayer.drawableSize` не бывает нулевым, EDR/HDR слоя выключен (MoltenVK рисует в SDR `bgra8`). **iOS PiP не реализован** (нет пути кадров в `AVPictureInPictureController`); это ограничение, а не скрытая функция.
+* **Серии/просмотр:** переход принимает номер играющей серии; «просмотрено» берёт номер серии из события; повтор для одной серии не отправляется.
+* **Не проверено на устройствах:** всё перечисленное выше (нет Android SDK/JDK/Xcode/устройств в среде аудита). Ручной чек-лист — в `docs/PLAYER_ARCHITECTURE.md`.

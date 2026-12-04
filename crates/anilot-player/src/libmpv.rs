@@ -102,8 +102,11 @@ struct Api {
     wait_event: unsafe extern "C" fn(Handle, c_double) -> *mut MpvEvent,
     wakeup: unsafe extern "C" fn(Handle),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    /// Не выгружается никогда (`ManuallyDrop`): после `mpv_terminate_destroy` в процессе остаются потоки FFmpeg/аудио/GPU-драйвера
+    /// и обработчики `atexit`, которые могут ещё выполнять код libmpv; `dlclose` в этот момент даёт неопределённое поведение.
+    /// Повторная загрузка возвращает ту же отображённую копию, поэтому рост памяти не происходит.
     #[cfg(feature = "dynamic")]
-    _lib: libloading::Library,
+    _lib: std::mem::ManuallyDrop<libloading::Library>,
 }
 
 // Указатели на функции и `Library` потокобезопасны; сам `mpv_handle` защищён RwLock в `LibMpv`.
@@ -210,7 +213,7 @@ impl Api {
             wait_event: sym!(b"mpv_wait_event\0"),
             wakeup: sym!(b"mpv_wakeup\0"),
             error_string: sym!(b"mpv_error_string\0"),
-            _lib: lib,
+            _lib: std::mem::ManuallyDrop::new(lib),
         })
     }
 

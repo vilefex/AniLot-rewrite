@@ -26,14 +26,53 @@ fetch_pinned() { # name repo tag commit
   echo "$name @ $commit"
 }
 
-# Запрещает GPL-сборку: конфигурация FFmpeg не должна содержать --enable-gpl / --enable-nonfree.
-assert_lgpl() { # каталог с библиотеками
-  local bad=0
-  for lib in "$1"/libavutil*.so* "$1"/libavutil*.dylib "$1"/avutil*.dll "$1"/libavutil*.a; do
-    [ -f "$lib" ] || continue
-    if strings "$lib" | grep -E -q -- '--enable-(gpl|nonfree|version3)'; then
-      echo "ОШИБКА: $lib собрана с GPL/nonfree-опциями" >&2; bad=1
+hash_stdin() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi; }
+
+# Ключ кэша сборки: версии, ВСЕ общие скрипты, сам скрипт платформы, ОС/архитектура хоста и параметры сборки.
+# Изменение любого из них даёт новый ключ — старая несовместимая библиотека не используется.
+build_stamp() { # скрипт-платформы параметры…
+  local script="$1"; shift
+  { cat "$HERE/versions.env" "$HERE/common.sh" "$HERE/$script"; printf '%s\n' "$(uname -s)-$(uname -m)" "$@"; } | hash_stdin | cut -c1-16
+}
+
+# Meson: первая настройка или переконфигурация; ошибки НЕ скрываются (раньше `--wipe 2>/dev/null || …` их маскировал).
+msetup() { # каталог-сборки исходники аргументы…
+  local obj="$1" src="$2"; shift 2
+  if [ -d "$obj/meson-private" ]; then (cd "$src" && meson setup "$obj" --reconfigure "$@"); else (cd "$src" && meson setup "$obj" "$@"); fi
+}
+
+# Лицензионная проверка. Не заменяет аудит лицензий зависимостей (см. docs/THIRD_PARTY.md), но не пропускает молча:
+#  * ищет конфигурацию FFmpeg в каждом файле libavutil и падает на `--enable-gpl|nonfree` (и на `--enable-version3`,
+#    если не задано ALLOW_VERSION3=1 — iOS: MPVKit собирает FFmpeg с version3, итог LGPL-3.0, это отражено в THIRD_PARTY.md);
+#  * падает, если libavutil не найдена или в ней нет строки конфигурации (проверять нечего → не «успех»).
+assert_lgpl() { # каталог
+  local dir="$1" f found=0 bad=0
+  while IFS= read -r f; do
+    if LC_ALL=C grep -a -q -E -- '--(prefix|enable|disable)-?[a-z0-9=/_-]*' "$f"; then
+      found=1
+      if LC_ALL=C grep -a -q -E -- '--enable-(gpl|nonfree)' "$f"; then echo "ОШИБКА: $f собрана с GPL/nonfree-опциями FFmpeg" >&2; bad=1; fi
+      if [ "${ALLOW_VERSION3:-0}" != 1 ] && LC_ALL=C grep -a -q -- '--enable-version3' "$f"; then echo "ОШИБКА: $f собрана с --enable-version3" >&2; bad=1; fi
     fi
-  done
+  done < <(find "$dir" -type f \( -ipath '*avutil*' \) ! -name '*.h' ! -name '*.plist' ! -name '*.modulemap' ! -name '*.json' 2>/dev/null)
+  [ "$found" = 1 ] || { echo "ОШИБКА: в $dir не найдена конфигурация FFmpeg (libavutil) — лицензионная проверка невозможна" >&2; return 1; }
   [ "$bad" = 0 ]
+}
+
+# Android: каждая зависимость (DT_NEEDED) упакованных .so лежит рядом или входит в список системных библиотек.
+# Иначе APK соберётся, но упадёт при System.loadLibrary.
+verify_elf_deps() { # каталог-с-.so
+  local dir="$1" readelf="${READELF:-}" f dep missing=0
+  if [ -z "$readelf" ]; then
+    readelf="$(command -v readelf || command -v llvm-readelf || true)"
+    [ -n "$readelf" ] || readelf="$(ls "${ANDROID_NDK_HOME:-/nonexistent}"/toolchains/llvm/prebuilt/*/bin/llvm-readelf 2>/dev/null | head -1)"
+  fi
+  [ -n "$readelf" ] || { echo "ОШИБКА: нужен readelf/llvm-readelf (NDK)" >&2; return 1; }
+  local system=" libc.so libm.so libdl.so liblog.so libandroid.so libEGL.so libGLESv1_CM.so libGLESv2.so libGLESv3.so libOpenSLES.so libaaudio.so libmediandk.so libz.so libvulkan.so libnativewindow.so libjnigraphics.so "
+  for f in "$dir"/*.so; do
+    for dep in $("$readelf" -d "$f" | sed -n 's/.*Shared library: \[\(.*\)\]/\1/p'); do
+      case "$system" in *" $dep "*) continue ;; esac
+      [ -f "$dir/$dep" ] || { echo "ОШИБКА: $(basename "$f") требует $dep, которой нет в $dir" >&2; missing=1; }
+    done
+  done
+  [ "$missing" = 0 ] && echo "Зависимости .so в $dir: все на месте"
 }
