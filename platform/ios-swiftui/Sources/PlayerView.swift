@@ -1,0 +1,451 @@
+import SwiftUI
+import UIKit
+import QuartzCore
+
+// MARK: - Модели (JSON PlayerSnapshot / PlayerEvent из Rust-ядра)
+
+struct PTrack: Codable, Identifiable { var id: Int64; var title: String?; var lang: String?; var codec: String?; var selected: Bool?; var height: Int64? }
+struct PQuality: Codable { var label: String; var url: String }
+struct PSkip: Codable { var kind: String; var start: Double; var end: Double }
+struct PSkipStatus: Codable { var active: PSkip? }
+struct PHw: Codable { var requested: String?; var active: String?; var isHardware: Bool?; var fallbackReason: String? }
+struct PVideo: Codable { var width: Int64?; var height: Int64?; var codec: String?; var fps: Double?; var vo: String?; var gpuApi: String? }
+
+struct PSnapshot: Codable {
+    var state: String = "Idle"
+    var position: Double = 0
+    var duration: Double = 0
+    var bufferingPercent: Double = 0
+    var speed: Double = 1
+    var volume: Double = 100
+    var audioTracks: [PTrack] = []
+    var activeAudio: Int64?
+    var subtitleTracks: [PTrack] = []
+    var activeSubtitle: Int64?
+    var videoTracks: [PTrack] = []
+    var activeVideo: Int64?
+    var qualityVariants: [PQuality] = []
+    var activeQuality: String = ""
+    var video: PVideo = PVideo()
+    var hwdec: PHw = PHw()
+    var subDelay: Double = 0
+    var shaderProfile: String?
+    var shaderErrors: [String] = []
+    var skip: PSkipStatus = PSkipStatus()
+    var error: String?
+
+    var playing: Bool { state == "Playing" }
+    var progress: Double { duration > 0 ? min(max(position / duration, 0), 1) : 0 }
+
+    init() {}
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        state = (try? c.decode(String.self, forKey: .state)) ?? "Idle"
+        position = (try? c.decode(Double.self, forKey: .position)) ?? 0
+        duration = (try? c.decode(Double.self, forKey: .duration)) ?? 0
+        bufferingPercent = (try? c.decode(Double.self, forKey: .bufferingPercent)) ?? 0
+        speed = (try? c.decode(Double.self, forKey: .speed)) ?? 1
+        volume = (try? c.decode(Double.self, forKey: .volume)) ?? 100
+        audioTracks = (try? c.decode([PTrack].self, forKey: .audioTracks)) ?? []
+        activeAudio = try? c.decode(Int64.self, forKey: .activeAudio)
+        subtitleTracks = (try? c.decode([PTrack].self, forKey: .subtitleTracks)) ?? []
+        activeSubtitle = try? c.decode(Int64.self, forKey: .activeSubtitle)
+        videoTracks = (try? c.decode([PTrack].self, forKey: .videoTracks)) ?? []
+        activeVideo = try? c.decode(Int64.self, forKey: .activeVideo)
+        qualityVariants = (try? c.decode([PQuality].self, forKey: .qualityVariants)) ?? []
+        activeQuality = (try? c.decode(String.self, forKey: .activeQuality)) ?? ""
+        video = (try? c.decode(PVideo.self, forKey: .video)) ?? PVideo()
+        hwdec = (try? c.decode(PHw.self, forKey: .hwdec)) ?? PHw()
+        subDelay = (try? c.decode(Double.self, forKey: .subDelay)) ?? 0
+        shaderProfile = try? c.decode(String.self, forKey: .shaderProfile)
+        shaderErrors = (try? c.decode([String].self, forKey: .shaderErrors)) ?? []
+        skip = (try? c.decode(PSkipStatus.self, forKey: .skip)) ?? PSkipStatus()
+        error = try? c.decode(String.self, forKey: .error)
+    }
+}
+
+struct PShaderProfile: Codable, Identifiable { var id: String; var name: String; var weight: String }
+
+private let playerDecoder: JSONDecoder = {
+    let d = JSONDecoder()
+    d.keyDecodingStrategy = .convertFromSnakeCase
+    return d
+}()
+
+// MARK: - Запрос на воспроизведение
+
+struct PlayerLaunch {
+    var media: ResolvedMedia
+    var url: String
+    var title: String
+    var markers: SkipMarkers?
+    var releaseId: Int64
+    var sourceId: Int64
+    var position: Int64
+    var index: Int
+    var count: Int
+    var releaseTitle: String
+    var episodeName: String
+
+    func ffi() -> PlayerSessionRequest {
+        func span(_ a: [Double]?) -> PlayerSkipSpan? { a.flatMap { $0.count == 2 ? PlayerSkipSpan(start: $0[0], end: $0[1]) : nil } }
+        return PlayerSessionRequest(
+            url: url, title: title,
+            headers: media.headers.map { PlayerHeader(name: $0.name, value: $0.value) },
+            startSecs: 0,
+            subtitles: media.subtitles.map { PlayerSubtitleSource(url: $0.url, label: $0.label, lang: "") },
+            variants: media.variants.map { PlayerQualitySource(label: $0.label, url: $0.url) },
+            quality: media.variants.first { $0.url == url }?.label ?? "",
+            opening: span(markers?.opening), ending: span(markers?.ending), recap: span(markers?.recap),
+            releaseId: releaseId, sourceId: sourceId, position: position,
+            index: UInt32(max(index, 0)), count: UInt32(max(count, 0)),
+            releaseTitle: releaseTitle, episodeName: episodeName
+        )
+    }
+}
+
+// MARK: - Модель плеера (изоляция UI-состояния на MainActor, вызовы ядра — в фоне)
+
+@MainActor
+final class PlayerModel: ObservableObject {
+    @Published var snap = PSnapshot()
+    @Published var message: String?
+    @Published var profiles: [PShaderProfile] = []
+    private(set) var current: PlayerLaunch
+    let handle: PlayerHandle
+    let step: ((Int) async -> PlayerLaunch?)?
+    let onWatched: ((Int64) -> Void)?
+    private var poller: Task<Void, Never>?
+
+    init(_ request: PlayerLaunch, step: ((Int) async -> PlayerLaunch?)?, onWatched: ((Int64) -> Void)?) {
+        current = request
+        self.step = step
+        self.onWatched = onWatched
+        let shaders = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("anilot/shaders").path
+        // Шейдеры Anime4K лежат в ресурсах приложения; ядру нужен обычный каталог.
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("Shaders"),
+           let files = try? FileManager.default.contentsOfDirectory(atPath: bundled.path) {
+            try? FileManager.default.createDirectory(atPath: shaders, withIntermediateDirectories: true)
+            for f in files where !FileManager.default.fileExists(atPath: shaders + "/" + f) {
+                try? FileManager.default.copyItem(atPath: bundled.appendingPathComponent(f).path, toPath: shaders + "/" + f)
+            }
+        }
+        handle = Api.engine.playerCreate(shaderDir: shaders)
+    }
+
+    var playerId: UInt64 { handle.idValue() }
+
+    func start() {
+        open(current)
+        let h = handle
+        Task.detached { [weak self] in
+            let text = (try? h.shaderProfiles()) ?? "[]"
+            let list = (try? playerDecoder.decode([PShaderProfile].self, from: Data(text.utf8))) ?? []
+            await MainActor.run { self?.profiles = list }
+        }
+        // События приходят из Rust-потока; здесь опрашивается очередь (10 раз в секунду), а не libmpv.
+        poller = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let h = self?.handle else { return }
+                let text = await Task.detached { (try? h.pollEvents()) ?? "[]" }.value
+                self?.apply(text)
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+        }
+    }
+
+    private func apply(_ text: String) {
+        guard let arr = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [[String: Any]] else { return }
+        for ev in arr {
+            switch ev["type"] as? String {
+            case "snapshot":
+                if let s = ev["snapshot"], let data = try? JSONSerialization.data(withJSONObject: s),
+                   let snap = try? playerDecoder.decode(PSnapshot.self, from: data) { self.snap = snap }
+            case "error":
+                if (ev["will_retry"] as? Bool) != true { message = ev["message"] as? String }
+            case "shader_error":
+                message = ev["message"] as? String
+            case "watched":
+                onWatched?(current.position)
+            case "ended":
+                if (ev["next_episode"] as? Bool) == true { Task { await stepEpisode(1) } }
+            default: break
+            }
+        }
+    }
+
+    func open(_ req: PlayerLaunch) {
+        current = req
+        let h = handle
+        let r = req.ffi()
+        Task.detached { [weak self] in
+            do { try h.open(request: r) } catch { await MainActor.run { self?.message = "\(error)" } }
+        }
+    }
+
+    func stepEpisode(_ delta: Int) async {
+        guard let step, let next = await step(delta) else { message = "Нет такой серии"; return }
+        open(next)
+    }
+
+    func call(_ f: @escaping @Sendable (PlayerHandle) throws -> Void) {
+        let h = handle
+        Task.detached { [weak self] in
+            do { try f(h) } catch { await MainActor.run { self?.message = "\(error)" } }
+        }
+    }
+
+    func close() {
+        poller?.cancel()
+        let h = handle
+        // Остановка потоков и mpv_terminate_destroy — вне главного потока.
+        Task.detached { h.close() }
+    }
+}
+
+// MARK: - Нативная видеоповерхность
+
+/// Вид с `CAMetalLayer`: именно этот слой получает libmpv (MPVKit, Vulkan поверх MoltenVK).
+final class MetalView: UIView {
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    var onReady: ((UnsafeMutableRawPointer) -> Void)?
+    private var notified = false
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, !notified else { return }
+        notified = true
+        let layer = self.layer as! CAMetalLayer
+        layer.contentsScale = UIScreen.main.scale
+        layer.pixelFormat = .bgra8Unorm
+        layer.framebufferOnly = true
+        layer.drawableSize = CGSize(width: bounds.width * UIScreen.main.scale, height: bounds.height * UIScreen.main.scale)
+        onReady?(Unmanaged.passUnretained(layer).toOpaque())
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let scale = UIScreen.main.scale
+        (layer as? CAMetalLayer)?.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+    }
+}
+
+struct MPVSurface: UIViewRepresentable {
+    let playerId: UInt64
+    let onError: (String) -> Void
+
+    final class Coordinator { var layer: UnsafeMutableRawPointer? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> MetalView {
+        let v = MetalView()
+        v.backgroundColor = .black
+        let id = playerId
+        let coordinator = context.coordinator
+        v.onReady = { ptr in
+            coordinator.layer = ptr
+            // Создание mpv (инициализация libmpv и Vulkan) — не на главном потоке.
+            let address = UInt(bitPattern: ptr)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let ok = anilot_player_attach_surface(id, UnsafeMutableRawPointer(bitPattern: address))
+                if !ok { DispatchQueue.main.async { onError("Не удалось запустить libmpv") } }
+            }
+        }
+        return v
+    }
+
+    func updateUIView(_ uiView: MetalView, context: Context) {}
+
+    static func dismantleUIView(_ uiView: MetalView, coordinator: Coordinator) {
+        coordinator.layer = nil
+    }
+}
+
+// MARK: - Экран плеера
+
+struct PlayerScreen: View {
+    @ObservedObject var model: PlayerModel
+    let dismiss: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var controls = true
+    @State private var lastTouch = Date()
+    @State private var panel = ""
+    @State private var seeking: Double?
+    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            MPVSurface(playerId: model.playerId) { model.message = $0 }.ignoresSafeArea()
+            gestureLayer
+            if model.snap.state == "Loading" || model.snap.state == "Buffering" { ProgressView().tint(.orange).scaleEffect(1.5) }
+            if let err = model.message ?? model.snap.error {
+                Text(err).foregroundStyle(.red).padding(10).background(.black.opacity(0.8)).cornerRadius(8)
+            }
+            if controls { overlay }
+        }
+        .statusBarHidden(!controls)
+        .persistentSystemOverlays(controls ? .automatic : .hidden)
+        .onAppear { model.start() }
+        .onDisappear { model.close() }
+        .onReceive(timer) { _ in
+            if controls, model.snap.playing, panel.isEmpty, Date().timeIntervalSince(lastTouch) > 3.5 { withAnimation { controls = false } }
+        }
+        // Без GPU в фоне: видеодорожка отключается (звук продолжает играть), при возврате — включается снова.
+        .onChange(of: phase) { p in
+            if p == .background { anilot_player_detach_surface(model.playerId) }
+            if p == .active { model.call { try $0.pause(); try $0.play() } }
+        }
+    }
+
+    private func poke() { controls = true; lastTouch = Date() }
+
+    /// Жесты: тап — показать/скрыть, двойной тап — ±10 с, вертикальный свайп справа — громкость, слева — яркость.
+    private var gestureLayer: some View {
+        HStack(spacing: 0) {
+            ForEach(0..<2, id: \.self) { side in
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        model.call { try $0.seekRelative(delta: side == 0 ? -10 : 10, mode: "default") }; poke()
+                    }
+                    .onTapGesture { withAnimation { controls ? (controls = false) : poke() } }
+                    .gesture(DragGesture(minimumDistance: 12).onChanged { v in
+                        let d = -Double(v.translation.height) / 4000
+                        if side == 1 {
+                            let nv = min(max(model.snap.volume + d * 100, 0), 130)
+                            model.call { try $0.setVolume(v: nv) }
+                        } else {
+                            UIScreen.main.brightness = CGFloat(min(max(Double(UIScreen.main.brightness) + d, 0.02), 1))
+                        }
+                        poke()
+                    })
+            }
+        }
+    }
+
+    private func name(_ t: PTrack) -> String {
+        let s = [t.title ?? "", t.lang ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        return s.isEmpty ? "Дорожка \(t.id)" : s
+    }
+
+    private func fmt(_ s: Double) -> String {
+        let t = Int(max(s, 0))
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
+    }
+
+    private var overlay: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button("‹ Назад") { dismiss() }
+                Text(model.current.title).lineLimit(1).font(.subheadline)
+                Spacer()
+                if model.snap.hwdec.isHardware == true { Text("HW \(model.snap.hwdec.active ?? "")").font(.caption2).foregroundStyle(.orange) }
+                else if model.snap.state != "Idle" && model.snap.state != "Loading" { Text("SW").font(.caption2).foregroundStyle(.gray) }
+            }
+            .padding(10).background(.black.opacity(0.6))
+            Spacer()
+            if let seg = model.snap.skip.active {
+                HStack { Spacer()
+                    Button(seg.kind == "Opening" ? "Пропустить опенинг" : seg.kind == "Ending" ? "Пропустить эндинг" : "Пропустить рекап") {
+                        model.call { try $0.skipCurrent() }
+                    }.buttonStyle(.borderedProminent).tint(.orange).padding(12)
+                }
+            }
+            if !panel.isEmpty { panelView.padding(12).background(.black.opacity(0.9)) }
+            VStack(spacing: 6) {
+                Slider(value: Binding(get: { seeking ?? model.snap.progress }, set: { seeking = $0; poke() }), in: 0...1) { editing in
+                    if !editing, let f = seeking { let t = f * model.snap.duration; model.call { try $0.seek(secs: t, mode: "default") }; seeking = nil }
+                }.tint(.orange)
+                HStack {
+                    Text("\(fmt(model.snap.position)) / \(fmt(model.snap.duration))").font(.caption)
+                    if model.snap.state == "Buffering" { Text("буфер \(Int(model.snap.bufferingPercent))%").font(.caption).foregroundStyle(.gray) }
+                    Spacer()
+                    Button("◂|") { model.call { try $0.frameStep(forward: false) }; poke() }
+                    Button("|▸") { model.call { try $0.frameStep(forward: true) }; poke() }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        Button("‹ Серия") { Task { await model.stepEpisode(-1) }; poke() }
+                        Button("−10") { model.call { try $0.seekRelative(delta: -10, mode: "default") }; poke() }
+                        Button(model.snap.playing ? "❚❚" : "▶") { model.call { try $0.togglePause() }; poke() }.buttonStyle(.borderedProminent).tint(.orange)
+                        Button("+10") { model.call { try $0.seekRelative(delta: 10, mode: "default") }; poke() }
+                        Button("Серия ›") { Task { await model.stepEpisode(1) }; poke() }
+                        ForEach([("speed", "\(model.snap.speed)×"), ("audio", "Аудио"), ("subs", "Субтитры"), ("quality", "Качество"), ("shaders", "Шейдеры"), ("info", "Инфо")], id: \.0) { id, label in
+                            Button(label) { panel = panel == id ? "" : id; poke() }.buttonStyle(.bordered).tint(panel == id ? .orange : .gray)
+                        }
+                    }
+                }
+            }
+            .padding(12).background(.black.opacity(0.7))
+        }
+        .foregroundStyle(.white)
+    }
+
+    @ViewBuilder private var panelView: some View {
+        let s = model.snap
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                switch panel {
+                case "speed":
+                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { v in
+                        Button("\(v)×") { model.call { try $0.setSpeed(v: v) } }.buttonStyle(.bordered).tint(s.speed == v ? .orange : .gray)
+                    }
+                case "audio":
+                    ForEach(s.audioTracks) { t in
+                        Button(name(t)) { let id = t.id; model.call { try $0.selectAudio(id: id) } }.buttonStyle(.bordered).tint(s.activeAudio == t.id ? .orange : .gray)
+                    }
+                case "subs":
+                    Button("Выкл") { model.call { try $0.selectSubtitle(id: nil) } }.buttonStyle(.bordered).tint(s.activeSubtitle == nil ? .orange : .gray)
+                    ForEach(s.subtitleTracks) { t in
+                        Button(name(t) + ((t.codec == "ass" || t.codec == "ssa") ? " · ASS" : "")) { let id = t.id; model.call { try $0.selectSubtitle(id: id) } }
+                            .buttonStyle(.bordered).tint(s.activeSubtitle == t.id ? .orange : .gray)
+                    }
+                    Button("−0.5с") { let d = s.subDelay - 0.5; model.call { try $0.setSubtitleDelay(secs: d) } }.buttonStyle(.bordered)
+                    Button("+0.5с") { let d = s.subDelay + 0.5; model.call { try $0.setSubtitleDelay(secs: d) } }.buttonStyle(.bordered)
+                case "quality":
+                    ForEach(s.qualityVariants, id: \.label) { q in
+                        Button(q.label.allSatisfy(\.isNumber) ? "\(q.label)p" : q.label) { let l = q.label; model.call { try $0.selectQuality(label: l) } }
+                            .buttonStyle(.bordered).tint(s.activeQuality == q.label ? .orange : .gray)
+                    }
+                    if s.videoTracks.count > 1 {
+                        Button("HLS: авто") { model.call { try $0.selectVideoTrack(id: nil) } }.buttonStyle(.bordered)
+                        ForEach(s.videoTracks) { t in
+                            Button((t.height ?? 0) > 0 ? "\(t.height ?? 0)p" : "Видео \(t.id)") { let id = t.id; model.call { try $0.selectVideoTrack(id: id) } }
+                                .buttonStyle(.bordered).tint(s.activeVideo == t.id ? .orange : .gray)
+                        }
+                    }
+                case "shaders":
+                    Button("Выкл") { model.call { try $0.setShaderProfile(id: nil) } }.buttonStyle(.bordered).tint(s.shaderProfile == nil ? .orange : .gray)
+                    ForEach(model.profiles) { p in
+                        Button(p.name.replacingOccurrences(of: "Anime4K · ", with: "")) { let id = p.id; model.call { try $0.setShaderProfile(id: id) } }
+                            .buttonStyle(.bordered).tint(s.shaderProfile == p.id ? .orange : .gray)
+                    }
+                    if let e = s.shaderErrors.first { Text(e).font(.caption).foregroundStyle(.red) }
+                default:
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Видео: \(s.video.width ?? 0)×\(s.video.height ?? 0) \(s.video.codec ?? "")").font(.caption)
+                        Text("Видеовыход: \(s.video.vo ?? "") \(s.video.gpuApi ?? "")").font(.caption)
+                        Text("Декодирование: " + (s.hwdec.isHardware == true ? "аппаратное (\(s.hwdec.active ?? ""))" : "программное" + (s.hwdec.fallbackReason.map { " — \($0)" } ?? ""))).font(.caption)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Показ поверх SwiftUI-иерархии
+
+enum PlayerPresenter {
+    @MainActor
+    static func present(_ request: PlayerLaunch, step: ((Int) async -> PlayerLaunch?)?, onWatched: ((Int64) -> Void)?) {
+        guard var top = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first?.rootViewController else { return }
+        while let p = top.presentedViewController { top = p }
+        let model = PlayerModel(request, step: step, onWatched: onWatched)
+        weak var host: UIViewController?
+        let vc = UIHostingController(rootView: PlayerScreen(model: model) { host?.dismiss(animated: true) })
+        host = vc
+        vc.modalPresentationStyle = .fullScreen
+        top.present(vc, animated: true)
+    }
+}

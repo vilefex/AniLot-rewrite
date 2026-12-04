@@ -57,6 +57,7 @@ struct SettingsView: View {
 }
 
 let playerOptions: [(String, String)] = [
+    ("Builtin", "Встроенный (libmpv)"),
     ("System", "Системный выбор"), ("Vlc", "VLC"), ("Outplayer", "Outplayer"), ("NPlayer", "nPlayer"), ("CopyLink", "Скопировать ссылку"),
 ]
 

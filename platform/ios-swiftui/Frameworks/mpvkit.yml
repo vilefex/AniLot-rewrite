@@ -1,0 +1,2 @@
+# Перезаписывается scripts/build-mpv/ios.sh (список XCFramework из MPVKit).
+targets: {}

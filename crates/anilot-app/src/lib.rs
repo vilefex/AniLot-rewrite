@@ -11,6 +11,7 @@ mod downloads;
 pub mod host;
 mod icons;
 mod playback;
+mod player_ui;
 mod release;
 mod settings_ui;
 mod smooth;

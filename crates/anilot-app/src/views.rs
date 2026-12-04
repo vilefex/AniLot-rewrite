@@ -14,6 +14,7 @@ impl AniLotApp {
             Screen::Release(id) => self.render_release(id, cx),
             Screen::Watch(id) => self.render_watch(id, cx),
             Screen::Player => self.render_player(cx),
+            Screen::Video => self.render_video(cx),
             Screen::Comments(id) => self.render_comments(id, cx),
             Screen::Videos(id) => self.render_videos(id, cx),
             Screen::Gallery { urls, index } => self.render_gallery(urls, index, cx),

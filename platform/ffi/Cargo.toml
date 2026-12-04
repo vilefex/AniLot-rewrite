@@ -18,10 +18,19 @@ uniffi = "0.29"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+# JNI-часть Android (Surface → wid libmpv). Включается флагом `android` (см. scripts/build-android-compose.sh).
+jni = { version = "0.21", optional = true }
+
+# libmpv: на iOS линкуется статически (XCFramework), на остальных платформах загружается в рантайме.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+anilot-player = { path = "../../crates/anilot-player", default-features = false, features = ["dynamic"] }
+[target.'cfg(target_os = "ios")'.dependencies]
+anilot-player = { path = "../../crates/anilot-player", default-features = false, features = ["static-link"] }
 
 [features]
 # cargo run --features bindgen --bin uniffi-bindgen -- generate ...
 bindgen = ["uniffi/cli"]
+android = ["dep:jni"]
 
 [[bin]]
 name = "uniffi-bindgen"

@@ -339,6 +339,10 @@ private struct ReleaseBody: View {
             let markers: SkipMarkers? = app.settings.aniskip ? await Api.aniskip(r.id, ep.position) : nil
             // Скачанная серия открывается без сети — через системное меню «Поделиться» (VLC, Outplayer, nPlayer…).
             if !choose, let local = await Api.downloadedPath(r.id, s.id, ep.position) {
+                if app.settings.player == "Builtin" {
+                    startBuiltin(ResolvedMedia(provider: "", variants: [], headers: [], subtitles: [], picked: nil), local, ep, markers)
+                    return
+                }
                 Players.openFile(path: local)
                 markWatchedIfNeeded(ep)
                 return
@@ -355,7 +359,36 @@ private struct ReleaseBody: View {
         }
     }
 
+    /// Встроенный плеер (libmpv): соседние серии открываются в том же плеере, «просмотрено» — по порогу из ядра.
+    private func startBuiltin(_ media: ResolvedMedia, _ url: String, _ ep: Episode, _ markers: SkipMarkers?) {
+        guard let s = model.source else { return }
+        let list = model.episodes
+        let release = r
+        func request(_ m: ResolvedMedia, _ u: String, _ e: Episode, _ mk: SkipMarkers?) -> PlayerLaunch {
+            PlayerLaunch(media: m, url: u, title: "\(release.title) — \(e.displayName)", markers: mk, releaseId: release.id, sourceId: s.id,
+                         position: Int64(e.position), index: list.firstIndex { $0.position == e.position } ?? 0, count: list.count,
+                         releaseTitle: release.title, episodeName: e.displayName)
+        }
+        let aniskip = app.settings.aniskip
+        PlayerPresenter.present(request(media, url, ep, markers), step: { delta in
+            guard let i = list.firstIndex(where: { $0.position == ep.position }), list.indices.contains(i + delta) else { return nil }
+            let next = list[i + delta]
+            let mk: SkipMarkers? = aniskip ? await Api.aniskip(release.id, next.position) : nil
+            if let local = await Api.downloadedPath(release.id, s.id, next.position) {
+                return request(ResolvedMedia(provider: "", variants: [], headers: [], subtitles: [], picked: nil), local, next, mk)
+            }
+            guard let target = try? await Api.episodeTarget(release.id, s.id, next.position),
+                  let m = try? await Api.resolve(target.url.isEmpty ? next.url : target.url),
+                  let picked = m.picked ?? m.variants.first?.url else { return nil }
+            return request(m, picked, next, mk)
+        }, onWatched: { _ in markWatchedIfNeeded(ep) })
+    }
+
     private func start(_ media: ResolvedMedia, _ url: String, _ ep: Episode) {
+        if app.settings.player == "Builtin" {
+            Task { startBuiltin(media, url, ep, app.settings.aniskip ? await Api.aniskip(r.id, ep.position) : nil) }
+            return
+        }
         Players.launch(url: url, player: app.settings.player) { alertText = $0 }
         markWatchedIfNeeded(ep)
     }

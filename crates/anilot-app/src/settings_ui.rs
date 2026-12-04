@@ -433,12 +433,17 @@ impl AniLotApp {
                 this.save_settings(cx);
             })));
         }
-        let hint = if cfg!(target_os = "android") {
+        let hint = if self.settings.player == anilot_core::settings::DefaultPlayer::Builtin {
+            "Встроенный плеер на libmpv работает прямо в окне AniLot: ASS/SSA через libass, HLS, GLSL-шейдеры (Anime4K), аппаратное декодирование, AniSkip и возврат позиции. Внешние плееры остаются доступными как запасной вариант."
+        } else if cfg!(target_os = "android") {
             "Видео открывается во внешнем плеере. mpv — приложение mpv-android (is.xyz.mpv), VLC — VLC для Android, «Системный» — любое установленное приложение, умеющее воспроизводить видео по ссылке. Если нужного плеера нет, AniLot подскажет, что установить."
         } else {
             "GPUI не содержит видеодекодера: видео открывается во внешнем плеере. mpv (ПК) поддерживает метки AniSkip, автопропуск и возврат позиции просмотра."
         };
         col = col.child(players).child(theme::muted(hint, &p));
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            col = col.child(self.render_builtin_settings(cx));
+        }
 
         col = col.child(theme::section("Качество по умолчанию", &p));
         let mut q = div().flex().flex_wrap().gap_2();

@@ -42,10 +42,18 @@ fi
 echo "Generated UniFFI Kotlin bindings:"
 find "$KOTLIN_OUT" -type f -name '*.kt' -print
 
-# 3. Собираем Android ARM64 native library → jniLibs.
-cargo ndk -t arm64-v8a -P 26 -o "$APP/app/src/main/jniLibs" build --release
+# 3. libmpv (+ FFmpeg, libass) для arm64 и шейдеры Anime4K. SKIP_MPV_BUILD=1 — использовать уже собранное.
+if [ "${SKIP_MPV_BUILD:-0}" != "1" ]; then
+  bash "$ROOT/scripts/build-mpv/android.sh"
+fi
+bash "$ROOT/scripts/build-mpv/fetch-anime4k.sh" "$APP/app/src/main/assets/shaders"
+test -f "$APP/app/src/main/jniLibs/arm64-v8a/libmpv.so" || { echo "libmpv.so не найдена в jniLibs" >&2; exit 1; }
 
-# 4. APK
+# 4. Rust native library (UniFFI + JNI-адаптер поверхности, feature android) → jniLibs.
+cd "$FFI"
+cargo ndk -t arm64-v8a -P 26 -o "$APP/app/src/main/jniLibs" build --release --features android
+
+# 5. APK
 cd "$APP"
 if [ ! -f gradlew ]; then gradle wrapper --gradle-version 8.9; fi
 ./gradlew assembleDebug

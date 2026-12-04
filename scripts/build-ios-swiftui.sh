@@ -27,7 +27,13 @@ if [ "${WITH_SIM:-0}" = "1" ]; then
   cp "target/aarch64-apple-ios-sim/release/libanilot_ffi.a" "$APP/Libs/iphonesimulator/"
 fi
 
-# 3. Проект Xcode и сборка без подписи
+# 3. libmpv (MPVKit XCFramework, LGPL) и шейдеры Anime4K. SKIP_MPV_BUILD=1 — использовать готовые Frameworks/.
+if [ "${SKIP_MPV_BUILD:-0}" != "1" ]; then
+  bash "$ROOT/scripts/build-mpv/ios.sh"
+fi
+bash "$ROOT/scripts/build-mpv/fetch-anime4k.sh" "$APP/Shaders"
+
+# 4. Проект Xcode и сборка без подписи
 cd "$APP"
 xcodegen generate
 xcodebuild -project AniLot.xcodeproj -scheme AniLot -configuration Release -sdk iphoneos \

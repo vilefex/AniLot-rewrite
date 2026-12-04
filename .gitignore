@@ -12,3 +12,10 @@
 /platform/ios/*.ipa
 *.part
 .DS_Store
+
+# libmpv: исходники/кэш сборки и поставляемые бинарники (собираются scripts/build-mpv/)
+/build/
+platform/android-compose/app/src/main/jniLibs/
+platform/android-compose/app/src/main/assets/shaders/
+platform/ios-swiftui/Shaders/
+platform/ios-swiftui/Generated/

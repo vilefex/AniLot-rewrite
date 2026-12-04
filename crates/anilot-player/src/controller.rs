@@ -1,0 +1,270 @@
+//! `PlayerController` — единый публичный API плеера. Все методы неблокирующие: они ставят
+//! команду в очередь `MpvCommandQueue`, результат приходит через [`PlayerEvent`] / [`PlayerSnapshot`].
+
+use crate::backend::MpvBackend;
+use crate::commands::{self, Cmd, SeekPrecision};
+use crate::core::{lock, Engine, PlayerStore};
+use crate::error::{PlayerError, Result};
+use crate::events;
+use crate::queue::CommandQueue;
+use crate::session::{ExternalSubtitle, PlayerSession};
+use crate::settings::{HwDecodeMode, Platform, PlayerSettings};
+use crate::shaders::{Compat, ShaderProfile};
+use crate::state::*;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+/// Параметры создания экземпляра mpv.
+#[derive(Clone, Debug, Default)]
+pub struct InitOptions {
+    /// Нативная поверхность (`wid`): HWND, X11 Window, `Surface` (Android) или `CAMetalLayer*` (iOS).
+    pub wid: Option<i64>,
+    /// Нет встроенной поверхности: libmpv открывает собственное окно (Wayland / macOS на desktop).
+    pub detached_window: bool,
+    /// Каталог с GLSL-шейдерами Anime4K (ресурсы приложения).
+    pub shader_dir: PathBuf,
+    /// Дополнительные опции mpv (перекрывают базовые).
+    pub extra: Vec<(String, String)>,
+    pub platform: Option<Platform>,
+}
+
+struct Inner {
+    engine: Arc<Engine>,
+    stop: Arc<AtomicBool>,
+    closed: AtomicBool,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+#[derive(Clone)]
+pub struct PlayerController {
+    inner: Arc<Inner>,
+}
+
+impl PlayerController {
+    /// Создаёт плеер на готовом бэкенде (экземпляр mpv ещё не инициализирован).
+    pub fn new(backend: Arc<dyn MpvBackend>, mut settings: PlayerSettings, store: Option<Arc<dyn PlayerStore>>, init: InitOptions) -> Result<Self> {
+        settings.sanitize();
+        let platform = init.platform.unwrap_or(Platform::current());
+        let mut options: Vec<(String, String)> =
+            settings.init_options(platform).into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        if init.detached_window {
+            options.push(("force-window".into(), "yes".into()));
+            options.push(("title".into(), "AniLot".into()));
+            options.push(("border".into(), "yes".into()));
+        }
+        options.extend(init.extra.iter().cloned());
+        for (k, v) in &options {
+            // Часть опций зависит от сборки mpv (gpu-next, opengl-es…) — неизвестные не фатальны.
+            let _ = backend.set_option(k, v);
+        }
+        if let Some(wid) = init.wid {
+            backend.set_option_i64("wid", wid)?;
+        }
+        backend.initialize()?;
+        events::register(backend.as_ref())?;
+
+        let engine = Engine::new(backend, settings, store, platform, init.shader_dir.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let e2 = engine.clone();
+        let queue = CommandQueue::spawn("anilot-mpv-commands", move |cmd| commands::run(&e2, cmd)).map_err(|e| PlayerError::Io(e.to_string()))?;
+        *lock(&engine.queue) = Some(queue.tx.clone());
+
+        let (e3, s3) = (engine.clone(), stop.clone());
+        let ev = std::thread::Builder::new()
+            .name("anilot-mpv-events".into())
+            .spawn(move || events::run(e3, s3))
+            .map_err(|e| PlayerError::Io(e.to_string()))?;
+
+        Ok(Self { inner: Arc::new(Inner { engine, stop, closed: AtomicBool::new(false), threads: Mutex::new(vec![queue.handle, ev]) }) })
+    }
+
+    /// Загружает libmpv (рядом с приложением) и создаёт плеер.
+    #[cfg(any(feature = "dynamic", feature = "static-link"))]
+    pub fn with_libmpv(settings: PlayerSettings, store: Option<Arc<dyn PlayerStore>>, init: InitOptions) -> Result<Self> {
+        let backend: Arc<dyn MpvBackend> = Arc::new(crate::libmpv::LibMpv::create()?);
+        Self::new(backend, settings, store, init)
+    }
+
+    fn send(&self, cmd: Cmd) -> Result<()> {
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(PlayerError::Closed);
+        }
+        if self.inner.engine.send(cmd) {
+            Ok(())
+        } else {
+            Err(PlayerError::Closed)
+        }
+    }
+
+    /// Доступ к бэкенду платформенным адаптерам (смена `wid` при пересоздании поверхности Android).
+    pub fn backend(&self) -> Arc<dyn MpvBackend> {
+        self.inner.engine.backend.clone()
+    }
+
+    // ── Состояние ────────────────────────────────────────────────────────────
+    pub fn snapshot(&self) -> PlayerSnapshot {
+        self.inner.engine.snapshot()
+    }
+    /// Первое событие подписчика — текущий снимок.
+    pub fn subscribe(&self) -> Receiver<PlayerEvent> {
+        self.inner.engine.subscribe()
+    }
+    pub fn settings(&self) -> PlayerSettings {
+        self.inner.engine.settings()
+    }
+
+    // ── Воспроизведение ──────────────────────────────────────────────────────
+    pub fn open(&self, session: PlayerSession) -> Result<()> {
+        session.validate()?;
+        self.send(Cmd::Open(Box::new(session)))
+    }
+    pub fn play(&self) -> Result<()> {
+        self.send(Cmd::Play)
+    }
+    pub fn pause(&self) -> Result<()> {
+        self.send(Cmd::Pause)
+    }
+    pub fn toggle_pause(&self) -> Result<()> {
+        self.send(Cmd::TogglePause)
+    }
+    pub fn stop(&self) -> Result<()> {
+        self.send(Cmd::Stop)
+    }
+    pub fn seek_to(&self, secs: f64, precision: SeekPrecision) -> Result<()> {
+        self.send(Cmd::Seek { value: secs, relative: false, precision })
+    }
+    pub fn seek_by(&self, delta: f64, precision: SeekPrecision) -> Result<()> {
+        self.send(Cmd::Seek { value: delta, relative: true, precision })
+    }
+    pub fn frame_step(&self) -> Result<()> {
+        self.send(Cmd::FrameStep)
+    }
+    pub fn frame_back_step(&self) -> Result<()> {
+        self.send(Cmd::FrameBackStep)
+    }
+    pub fn set_speed(&self, v: f64) -> Result<()> {
+        self.send(Cmd::Speed(v))
+    }
+    pub fn set_volume(&self, v: f64) -> Result<()> {
+        self.send(Cmd::Volume(v))
+    }
+    pub fn set_muted(&self, m: bool) -> Result<()> {
+        self.send(Cmd::Mute(m))
+    }
+    pub fn skip_current(&self) -> Result<()> {
+        self.send(Cmd::SkipCurrent)
+    }
+    pub fn retry(&self) -> Result<()> {
+        self.send(Cmd::Retry)
+    }
+
+    // ── Дорожки и качество ───────────────────────────────────────────────────
+    pub fn select_audio(&self, id: Option<i64>) -> Result<()> {
+        self.send(Cmd::Audio(id))
+    }
+    pub fn select_subtitle(&self, id: Option<i64>) -> Result<()> {
+        self.send(Cmd::Subtitle(id))
+    }
+    /// HLS: выбор варианта качества (дорожки `VideoTrack`); `None` — автоматически.
+    pub fn select_video_track(&self, id: Option<i64>) -> Result<()> {
+        self.send(Cmd::Video(id))
+    }
+    /// Вариант качества с отдельной ссылкой: серия открывается заново с той же позиции.
+    pub fn select_quality(&self, label: &str) -> Result<()> {
+        self.send(Cmd::Quality(label.to_string()))
+    }
+    pub fn set_audio_delay(&self, secs: f64) -> Result<()> {
+        self.send(Cmd::AudioDelay(secs))
+    }
+    pub fn set_subtitle_delay(&self, secs: f64) -> Result<()> {
+        self.send(Cmd::SubDelay(secs))
+    }
+    pub fn set_subtitle_scale(&self, v: f64) -> Result<()> {
+        self.send(Cmd::SubScale(v))
+    }
+    pub fn set_subtitle_position(&self, v: i64) -> Result<()> {
+        self.send(Cmd::SubPos(v))
+    }
+    pub fn add_subtitle(&self, s: ExternalSubtitle) -> Result<()> {
+        self.send(Cmd::AddSubtitle(s))
+    }
+
+    // ── Шейдеры ──────────────────────────────────────────────────────────────
+    /// Применяет список `.glsl` в заданном порядке (пустой — выключить).
+    pub fn set_shaders(&self, files: Vec<String>) -> Result<()> {
+        self.send(Cmd::Shaders(files))
+    }
+    pub fn set_shader_profile(&self, id: Option<String>) -> Result<()> {
+        self.send(Cmd::ShaderProfile(id))
+    }
+    pub fn clear_shaders(&self) -> Result<()> {
+        self.send(Cmd::ClearShaders)
+    }
+    pub fn shader_profiles(&self) -> Vec<ShaderProfile> {
+        self.settings().all_profiles()
+    }
+    /// Совместимость профиля с GPU-бэкендом, на котором сейчас работает видеовыход.
+    pub fn shader_compat(&self, profile_id: &str) -> Option<Compat> {
+        let p = self.settings().find_profile(profile_id)?;
+        Some(p.compat(events::gpu_backend(&self.inner.engine)))
+    }
+
+    // ── Настройки / платформа ────────────────────────────────────────────────
+    pub fn set_hwdec(&self, mode: HwDecodeMode) -> Result<()> {
+        self.send(Cmd::Hwdec(mode))
+    }
+    pub fn apply_settings(&self, s: PlayerSettings) -> Result<()> {
+        self.send(Cmd::ApplySettings(Box::new(s)))
+    }
+    pub fn set_pip_supported(&self, supported: bool) {
+        self.inner.engine.update(|c| c.snap.pip.supported = supported);
+        self.inner.engine.publish(true);
+    }
+    pub fn set_pip_active(&self, active: bool) {
+        self.inner.engine.update(|c| c.snap.pip.active = active);
+        self.inner.engine.publish(true);
+    }
+
+    /// Останавливает потоки и освобождает mpv. Идемпотентно; вызывается и из `Drop`.
+    pub fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+}
+
+impl Inner {
+    fn shutdown(&self) {
+        let i = self;
+        if i.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let e = &i.engine;
+        e.save_position_if_due(true);
+        // `stop` прерывает загрузку/перемотку, чтобы поток команд не держал нас на сетевом вызове.
+        let _ = e.backend.command(&["stop"]);
+        i.stop.store(true, Ordering::Release);
+        e.backend.wakeup();
+        if let Some(tx) = lock(&e.queue).take() {
+            let _ = tx.send(Cmd::Shutdown);
+        }
+        let handles: Vec<_> = lock(&i.threads).drain(..).collect();
+        for h in handles {
+            let _ = h.join();
+        }
+        e.backend.shutdown();
+        e.update(|c| {
+            c.session = None;
+            c.snap.state = PlaybackState::Idle;
+        });
+        e.emit(PlayerEvent::Closed);
+        lock(&e.subs).clear();
+    }
+}
+impl Drop for Inner {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}

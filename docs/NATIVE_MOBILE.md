@@ -78,3 +78,17 @@ bash scripts/build-ios-swiftui.sh       # IPA без подписи: platform/io
 ```
 
 Минимальная версия iOS — 16.0 (нужна `NavigationStack`).
+
+
+## Встроенный плеер на Android и iOS
+
+* Один `PlayerHandle` (UniFFI) = один экземпляр mpv на экран плеера. Указатели не проходят через UniFFI: Android — JNI
+  (`PlayerNative.nativeAttachSurface(id, Surface)`, глобальная ссылка живёт до `detach`), iOS — C-функции
+  `anilot_player_attach_surface(id, CAMetalLayer*)` из заголовка `AniLotPlayer-Bridging-Header.h`.
+* Android: `PlayerActivity` (SurfaceView + Compose-контролы, поворот без пересоздания, PiP, жесты). libmpv и FFmpeg лежат в
+  `jniLibs/arm64-v8a` (сборка `scripts/build-mpv/android.sh`); `System.loadLibrary("mpv")` → `anilot_ffi` (`JNI_OnLoad` передаёт JavaVM в FFmpeg для MediaCodec).
+* iOS: `PlayerView.swift` (UIViewRepresentable с `CAMetalLayer`), MPVKit 0.40.0 (LGPL) собирается `scripts/build-mpv/ios.sh`,
+  в Rust-библиотеке включается `static-link`. Рендеринг — Vulkan через MoltenVK (путь MPVKit), аппаратное декодирование — VideoToolbox.
+  **PiP на iOS не реализован** (причина — в PLAYER_ARCHITECTURE.md). Идентификаторы `org.aateam.anilot` / `org.aateam.AniLot` не менялись.
+* Сложные операции выполняются вне главного потока: Kotlin — `Dispatchers.IO` / отдельные потоки, Swift — `Task.detached`; состояние
+  интерфейса обновляется из очереди событий 10 раз в секунду.
