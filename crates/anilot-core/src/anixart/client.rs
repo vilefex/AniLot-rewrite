@@ -28,10 +28,20 @@ struct Working {
 }
 
 static WORKING_BASE: Mutex<Option<Working>> = Mutex::new(None);
-/// Чтобы параллельные запросы (главная грузит сразу два) не запускали проверку зеркал по нескольку раз.
+
+/// Короткий отрицательный кэш: если все зеркала не отвечают, параллельные экраны
+/// не должны каждый по очереди запускать шестисекундную проверку всех адресов.
+struct FailedProbe {
+    preferred: String,
+    at: Instant,
+}
+static FAILED_PROBE: Mutex<Option<FailedProbe>> = Mutex::new(None);
+
+/// Чтобы параллельные запросы не запускали проверку зеркал по нескольку раз.
 static PROBE_LOCK: Mutex<()> = Mutex::new(());
 /// Через сколько запомненный адрес считается устаревшим и зеркала проверяются заново.
 const WORKING_TTL: Duration = Duration::from_secs(5 * 60);
+const FAILED_PROBE_TTL: Duration = Duration::from_secs(15);
 /// Преимущество выбранного адреса в гонке зеркал.
 const PREFERRED_HEAD_START: Duration = Duration::from_millis(350);
 
@@ -44,6 +54,20 @@ fn cached_base(preferred: &str) -> Option<String> {
 fn remember_base(base: &str, preferred: &str) {
     if let Ok(mut g) = WORKING_BASE.lock() {
         *g = Some(Working { base: base.to_string(), preferred: preferred.to_string(), at: Instant::now() });
+    }
+    if let Ok(mut g) = FAILED_PROBE.lock() {
+        *g = None;
+    }
+}
+
+fn probe_failed_recently(preferred: &str) -> bool {
+    let Ok(g) = FAILED_PROBE.lock() else { return false; };
+    g.as_ref().is_some_and(|p| p.preferred == preferred && p.at.elapsed() < FAILED_PROBE_TTL)
+}
+
+fn remember_probe_failure(preferred: &str) {
+    if let Ok(mut g) = FAILED_PROBE.lock() {
+        *g = Some(FailedProbe { preferred: preferred.to_string(), at: Instant::now() });
     }
 }
 
@@ -161,15 +185,26 @@ impl AnixartClient {
         if let Some(b) = cached_base(&preferred) {
             return Some(b);
         }
+        if probe_failed_recently(&preferred) {
+            return None;
+        }
         let _guard = PROBE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(b) = cached_base(&preferred) {
             return Some(b);
         }
-        let found = probe_fastest(&self.candidate_bases());
-        if let Some(b) = &found {
-            remember_base(b, &preferred);
+        if probe_failed_recently(&preferred) {
+            return None;
         }
-        found
+        match probe_fastest(&self.candidate_bases()) {
+            Some(base) => {
+                remember_base(&base, &preferred);
+                Some(base)
+            }
+            None => {
+                remember_probe_failure(&preferred);
+                None
+            }
+        }
     }
 
     /// Прогрев: выбирает рабочий адрес заранее (при запуске), чтобы первый запрос
@@ -185,14 +220,23 @@ impl AnixartClient {
         op: impl Fn(&AnixartClient) -> Result<crate::http::Response>,
     ) -> Result<crate::http::Response> {
         let preferred = self.base.trim_end_matches('/').to_string();
+        let fast = self.pick_base();
         let mut bases: Vec<String> = Vec::new();
-        if let Some(fast) = self.pick_base() {
-            bases.push(fast);
-        }
-        for b in self.candidate_bases() {
-            if !bases.contains(&b) {
-                bases.push(b);
+        match fast {
+            Some(base) => {
+                bases.push(base);
+                // Keep at most two backups: mobile requests have a strict timeout,
+                // and trying every mirror sequentially made a dead network look frozen.
+                for base in self.candidate_bases() {
+                    if bases.len() >= 3 { break; }
+                    if !bases.contains(&base) {
+                        bases.push(base);
+                    }
+                }
             }
+            // All hosts failed the parallel probe. Try the requested host once only;
+            // don't repeat the same failed connectivity test as four long HTTP calls.
+            None => bases.push(preferred.clone()),
         }
         let mut last: Option<Error> = None;
         for base in bases {
