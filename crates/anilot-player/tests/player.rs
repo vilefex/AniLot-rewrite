@@ -1266,3 +1266,53 @@ fn unreadable_current_vo_is_an_error_not_a_confirmation() {
         .wait_video_output_released(Duration::from_millis(50))
         .is_err());
 }
+
+
+// ───────────── программный видеовыход (встроенное видео desktop) ─────────────
+
+fn wait_frame(video: &anilot_player::swvideo::VideoOutput, w: u32, h: u32) -> anilot_player::swvideo::VideoFrame {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < end {
+        if let Some(f) = video.take_frame() {
+            if (f.width, f.height) == (w, h) {
+                return f;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("кадр {w}x{h} не получен");
+}
+
+#[test]
+fn software_video_delivers_opaque_frames_and_follows_size() {
+    let fake = Arc::new(FakeMpv::new());
+    let init = InitOptions { platform: Some(Platform::Linux), software_video: true, ..Default::default() };
+    let c = PlayerController::new(fake.clone(), PlayerSettings::default(), None, init).expect("controller");
+    // GPU-видеовыход заменён на libmpv, hwdec — только copy-back варианты (нет GPU-контекста).
+    assert_eq!(fake.option("vo").as_deref(), Some("libmpv"));
+    assert!(fake.option("gpu-context").is_none());
+    assert!(fake.option("hwdec").unwrap().contains("-copy"));
+    assert!(fake.option("wid").is_none());
+
+    let video = c.video().expect("видеовыход");
+    video.set_target_size(64, 36);
+    let f = wait_frame(&video, 64, 36);
+    assert_eq!(f.bgra.len(), 64 * 36 * 4);
+    assert!(f.bgra.chunks_exact(4).all(|p| p == [10, 20, 30, 255]), "альфа должна быть 255");
+
+    // Смена размера области — кадр перерисовывается под новый размер без нового сигнала от mpv.
+    video.set_target_size(32, 18);
+    let f = wait_frame(&video, 32, 18);
+    assert_eq!(f.bgra.len(), 32 * 18 * 4);
+
+    c.shutdown();
+    assert!(fake.is_closed());
+}
+
+#[test]
+fn software_video_is_absent_by_default() {
+    let (c, fake) = make(PlayerSettings::default(), None);
+    assert!(c.video().is_none());
+    assert!(fake.option("vo").map(|v| v != "libmpv").unwrap_or(true));
+    c.shutdown();
+}

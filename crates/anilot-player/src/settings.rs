@@ -49,16 +49,21 @@ pub enum HwDecodeMode {
 }
 
 impl HwDecodeMode {
-    /// Значение опции `hwdec`. Список включает только механизмы, существующие на платформе;
-    /// `-copy` варианты стоят последними — это запасной путь для драйверов без zero-copy.
+    /// Значение опции `hwdec`. Список включает только механизмы, существующие на платформе.
+    ///
+    /// Desktop показывает видео через программный видеовыход libmpv (кадры в память), у которого нет GPU-контекста,
+    /// поэтому zero-copy интероп (`d3d11va`, `vaapi`, `videotoolbox`) невозможен — используются `-copy` варианты:
+    /// кадр декодирует GPU/ASIC, а в память он копируется. Если аппаратный декодер недоступен, mpv сам переходит
+    /// на программный.
     pub fn mpv_value(&self, platform: Platform) -> String {
         match self {
             HwDecodeMode::Off => "no".into(),
             HwDecodeMode::Prefer(name) if is_safe_token(name) => name.clone(),
             HwDecodeMode::Prefer(_) | HwDecodeMode::Auto => match platform {
-                Platform::Windows => "d3d11va,d3d11va-copy".into(),
-                Platform::Linux => "vaapi,nvdec,auto-safe".into(),
-                Platform::MacOs | Platform::Ios => "videotoolbox".into(),
+                Platform::Windows => "d3d11va-copy".into(),
+                Platform::Linux => "vaapi-copy,nvdec-copy".into(),
+                Platform::MacOs => "videotoolbox-copy".into(),
+                Platform::Ios => "videotoolbox".into(),
                 Platform::Android => "mediacodec,mediacodec-copy".into(),
             },
         }
@@ -67,9 +72,10 @@ impl HwDecodeMode {
     /// Механизмы, которые имеет смысл показывать в настройках на этой платформе.
     pub fn available(platform: Platform) -> &'static [&'static str] {
         match platform {
-            Platform::Windows => &["d3d11va", "d3d11va-copy", "nvdec"],
-            Platform::Linux => &["vaapi", "nvdec", "vaapi-copy"],
-            Platform::MacOs | Platform::Ios => &["videotoolbox", "videotoolbox-copy"],
+            Platform::Windows => &["d3d11va-copy", "nvdec-copy"],
+            Platform::Linux => &["vaapi-copy", "nvdec-copy"],
+            Platform::MacOs => &["videotoolbox-copy"],
+            Platform::Ios => &["videotoolbox", "videotoolbox-copy"],
             Platform::Android => &["mediacodec", "mediacodec-copy"],
         }
     }
@@ -352,12 +358,16 @@ mod tests {
     #[test]
     fn hwdec_per_platform() {
         let auto = HwDecodeMode::Auto;
-        assert!(auto.mpv_value(Platform::Windows).starts_with("d3d11va"));
+        assert_eq!(auto.mpv_value(Platform::Windows), "d3d11va-copy");
         assert!(
             auto.mpv_value(Platform::Linux).contains("vaapi")
                 && auto.mpv_value(Platform::Linux).contains("nvdec")
         );
-        assert_eq!(auto.mpv_value(Platform::MacOs), "videotoolbox");
+        // Desktop — программный видеовыход: только copy-back варианты (zero-copy требует GPU-контекста mpv).
+        for p in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+            assert!(auto.mpv_value(p).split(',').all(|v| v.ends_with("-copy")), "{p:?}");
+        }
+        assert_eq!(auto.mpv_value(Platform::MacOs), "videotoolbox-copy");
         assert_eq!(auto.mpv_value(Platform::Ios), "videotoolbox");
         assert!(auto.mpv_value(Platform::Android).starts_with("mediacodec"));
         assert_eq!(HwDecodeMode::Off.mpv_value(Platform::Linux), "no");

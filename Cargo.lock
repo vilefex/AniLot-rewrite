@@ -93,7 +93,7 @@ dependencies = [
  "anilot-core",
  "anilot-player",
  "gpui",
- "raw-window-handle",
+ "image",
  "url",
 ]
 

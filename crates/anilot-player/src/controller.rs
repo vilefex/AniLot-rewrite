@@ -11,6 +11,7 @@ use crate::session::{ExternalSubtitle, PlayerSession};
 use crate::settings::{HwDecodeMode, Platform, PlayerSettings};
 use crate::shaders::{Compat, ShaderProfile};
 use crate::state::*;
+use crate::swvideo::{self, VideoOutput};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -22,8 +23,14 @@ use std::thread::JoinHandle;
 pub struct InitOptions {
     /// Нативная поверхность (`wid`): HWND, X11 Window, `Surface` (Android) или `CAMetalLayer*` (iOS).
     pub wid: Option<i64>,
-    /// Нет встроенной поверхности: libmpv открывает собственное окно (Wayland / macOS на desktop).
+    /// Нет встроенной поверхности: libmpv открывает собственное окно. Остался только для отладки —
+    /// desktop-приложение использует [`InitOptions::software_video`].
     pub detached_window: bool,
+    /// Видео рисуется libmpv в память (`vo=libmpv`, render API `sw`) и показывается самим интерфейсом внутри
+    /// окна приложения ([`PlayerController::video`]). Никаких нативных окон и поверхностей, поэтому нет
+    /// «воздушного пространства» и артефактов, а Wayland и macOS работают так же, как Windows и X11.
+    /// Шейдеры Anime4K (GLSL) в этом режиме недоступны — их исполняет только GPU-видеовыход.
+    pub software_video: bool,
     /// Каталог с GLSL-шейдерами Anime4K (ресурсы приложения).
     pub shader_dir: PathBuf,
     /// Дополнительные опции mpv (перекрывают базовые).
@@ -33,6 +40,7 @@ pub struct InitOptions {
 
 struct Inner {
     engine: Arc<Engine>,
+    video: Option<Arc<VideoOutput>>,
     stop: Arc<AtomicBool>,
     closed: AtomicBool,
     threads: Mutex<Vec<JoinHandle<()>>>,
@@ -60,7 +68,13 @@ impl PlayerController {
             .into_iter()
             .map(|(k, v)| (k.to_string(), v))
             .collect();
-        if init.detached_window {
+        if init.software_video {
+            // GPU-видеовыходы здесь не нужны: libmpv отдаёт кадры в память.
+            options.retain(|(k, _)| !matches!(k.as_str(), "vo" | "gpu-api" | "gpu-context" | "opengl-es"));
+            options.push(("vo".into(), "libmpv".into()));
+            // Свой экранный вывод mpv не нужен — окно создаёт интерфейс.
+            options.push(("force-window".into(), "no".into()));
+        } else if init.detached_window {
             options.push(("force-window".into(), "yes".into()));
             options.push(("title".into(), "AniLot".into()));
             options.push(("border".into(), "yes".into()));
@@ -70,11 +84,27 @@ impl PlayerController {
             // Часть опций зависит от сборки mpv (gpu-next, opengl-es…) — неизвестные не фатальны.
             let _ = backend.set_option(k, v);
         }
-        if let Some(wid) = init.wid {
+        if let Some(wid) = init.wid.filter(|_| !init.software_video) {
             backend.set_option_i64("wid", wid)?;
         }
         backend.initialize()?;
         events::register(backend.as_ref())?;
+
+        // Программный видеовыход создаётся сразу после initialize и до открытия файла.
+        let video = if init.software_video {
+            let out = VideoOutput::new();
+            let wake_out = out.clone();
+            let renderer = match backend.create_sw_renderer(Arc::new(move || wake_out.signal())) {
+                Ok(r) => r,
+                Err(e) => {
+                    backend.shutdown();
+                    return Err(e);
+                }
+            };
+            Some((out, renderer))
+        } else {
+            None
+        };
 
         let engine = Engine::new(backend, settings, store, platform, init.shader_dir.clone());
         let stop = Arc::new(AtomicBool::new(false));
@@ -90,12 +120,27 @@ impl PlayerController {
             .spawn(move || events::run(e3, s3))
             .map_err(|e| PlayerError::Io(e.to_string()))?;
 
+        let mut threads = vec![queue.handle, ev];
+        let video_out = match video {
+            Some((out, renderer)) => {
+                let (o2, s2) = (out.clone(), stop.clone());
+                let handle = std::thread::Builder::new()
+                    .name("anilot-mpv-video".into())
+                    .spawn(move || swvideo::run(renderer, o2, s2))
+                    .map_err(|e| PlayerError::Io(e.to_string()))?;
+                threads.push(handle);
+                Some(out)
+            }
+            None => None,
+        };
+
         Ok(Self {
             inner: Arc::new(Inner {
                 engine,
+                video: video_out,
                 stop,
                 closed: AtomicBool::new(false),
-                threads: Mutex::new(vec![queue.handle, ev]),
+                threads: Mutex::new(threads),
                 done: (Mutex::new(false), Condvar::new()),
             }),
         })
@@ -121,6 +166,11 @@ impl PlayerController {
         } else {
             Err(PlayerError::Closed)
         }
+    }
+
+    /// Видео для интерфейса (только при [`InitOptions::software_video`]): размер области и готовые кадры.
+    pub fn video(&self) -> Option<Arc<VideoOutput>> {
+        self.inner.video.clone()
     }
 
     /// Доступ к бэкенду платформенным адаптерам (смена `wid` при пересоздании поверхности Android).
@@ -337,6 +387,9 @@ impl Inner {
         let _ = e.backend.command(&["stop"]);
         i.stop.store(true, Ordering::Release);
         e.backend.wakeup();
+        if let Some(v) = &i.video {
+            v.signal();
+        }
         if let Some(tx) = lock(&e.queue).take() {
             let _ = tx.send(Cmd::Shutdown);
         }

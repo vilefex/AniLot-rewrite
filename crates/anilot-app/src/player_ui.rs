@@ -1,13 +1,17 @@
 //! Встроенный видеоплеер на libmpv для desktop (GPUI).
 //!
-//! * Видео рисует libmpv **в нативное дочернее окно** внутри окна AniLot (`anilot_player::surface`):
-//!   Win32 — дочерний HWND, Linux/X11 — дочернее окно Xlib. GPUI отдаёт дескриптор своего окна
-//!   (`raw-window-handle`) и каждый кадр сообщает прямоугольник видео (`canvas`). Элементы управления —
-//!   обычные элементы GPUI, расположенные под видео (нативное окно всегда поверх GPUI-содержимого).
-//! * Wayland и macOS: встроенной поверхности нет, libmpv открывает собственное окно, а управление
-//!   остаётся здесь — тот же `PlayerController`.
+//! * Видео **рисуется внутри окна AniLot**: libmpv (render API `sw`) отдаёт готовые кадры BGRA в память,
+//!   а область видео ([`paint_video`]) выводит последний кадр обычным GPUI-изображением. Нет нативных
+//!   дочерних окон, поэтому нет ни «воздушного пространства» и мерцающих артефактов (D3D11/X11 поверх
+//!   swap-chain GPUI), ни отдельного окна libmpv на Wayland и macOS; работает одинаково на всех платформах,
+//!   а элементы управления и подписи можно рисовать прямо поверх видео.
+//! * Размер буфера кадра совпадает с размером области на экране (не больше 1920×1080) — масштабирование
+//!   делает libmpv, GPU интерфейса лишь выводит готовую картинку.
 //! * Интерфейс не опрашивает libmpv: события приходят из потока `MpvEventLoop`, GPUI забирает их
-//!   из очереди 10 раз в секунду; создание и закрытие mpv выполняются в фоновых потоках.
+//!   из очереди 10 раз в секунду; кадры проверяются ~60 раз в секунду; создание и закрытие mpv
+//!   выполняются в фоновых потоках.
+//! * Шейдеры Anime4K (GLSL) исполняет только GPU-видеовыход libmpv, а встроенное видео — программное,
+//!   поэтому они здесь недоступны.
 
 use crate::app::*;
 use crate::backend::format_time;
@@ -15,27 +19,71 @@ use crate::release::Track;
 use crate::theme::{self, pal};
 use anilot_core::aniskip::SkipMarkers;
 use anilot_core::sources::ResolvedMedia;
-use anilot_player::surface::{self, NativeParent, Rect, VideoSurface};
+use anilot_player::swvideo::VideoOutput;
 use anilot_player::{
     CoreStore, EpisodeInfo, ExternalSubtitle, HwDecodeMode, InitOptions, OnError, PlaybackState, PlayerController, PlayerEvent,
     PlayerSession, PlayerSettings, PlayerSnapshot, PositionKey, SeekPrecision, StreamHeaders,
 };
-use gpui::{canvas, div, prelude::*, px, relative, AnyElement, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Window};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use gpui::{canvas, div, prelude::*, px, relative, AnyElement, Bounds, Context, Corners, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, RenderImage, Window};
+use image::{Frame, RgbaImage};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Нативная поверхность и её состояние; заполняется при первой отрисовке видео-области.
+/// Состояние видео-области: источник кадров, текущая картинка и желаемый размер.
 #[derive(Default)]
-pub struct SurfaceSlot {
-    surface: Option<Box<dyn VideoSurface>>,
-    rect: Rect,
-    ready: bool,
-    /// Встроенную поверхность создать нельзя — libmpv откроет своё окно.
-    detached: bool,
+pub struct VideoSlot {
+    /// Появляется после создания плеера.
+    video: Option<Arc<VideoOutput>>,
+    /// Показываемый сейчас кадр (в атласе GPU живёт, пока не будет заменён или удалён).
+    image: Option<Arc<RenderImage>>,
+    /// Размер области видео в физических пикселях (из последней отрисовки).
+    size: (u32, u32),
+}
+
+thread_local! {
+    /// Картинки закрытых плееров: убрать из атласа GPU можно только внутри отрисовки окна.
+    static GRAVEYARD: RefCell<Vec<Arc<RenderImage>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Кадр libmpv (BGRA) → картинка GPUI. GPUI хранит пиксели в порядке BGRA, поэтому байты кладутся как есть.
+fn frame_image(f: anilot_player::swvideo::VideoFrame) -> Option<Arc<RenderImage>> {
+    let img = RgbaImage::from_raw(f.width, f.height, f.bgra)?;
+    Some(Arc::new(RenderImage::new([Frame::new(img)])))
+}
+
+/// Рисует видео внутри текущей области: забирает новый кадр (если есть) и выводит его.
+fn paint_video(slot: &Rc<RefCell<VideoSlot>>, bounds: Bounds<Pixels>, window: &mut Window) {
+    for old in GRAVEYARD.with(|g| std::mem::take(&mut *g.borrow_mut())) {
+        let _ = window.drop_image(old);
+    }
+    let mut s = slot.borrow_mut();
+    if let Some(f) = s.video.as_ref().and_then(|v| v.take_frame()) {
+        if let Some(new) = frame_image(f) {
+            if let Some(old) = s.image.replace(new) {
+                let _ = window.drop_image(old);
+            }
+        }
+    }
+    if let Some(img) = s.image.clone() {
+        let _ = window.paint_image(bounds, Corners::default(), img, 0, false);
+    }
+}
+
+/// Запоминает размер области в физических пикселях и сообщает его libmpv.
+fn update_video_size(slot: &Rc<RefCell<VideoSlot>>, bounds: Bounds<Pixels>, window: &Window) {
+    let scale = window.scale_factor();
+    let px_i = |p: Pixels| (f32::from(p) * scale).round().max(1.0) as u32;
+    let size = (px_i(bounds.size.width), px_i(bounds.size.height));
+    let mut s = slot.borrow_mut();
+    s.size = size;
+    if let Some(v) = &s.video {
+        if v.target_size() != anilot_player::swvideo::clamp_size(size.0, size.1) {
+            v.set_target_size(size.0, size.1);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,7 +109,7 @@ struct Fallback {
 }
 
 pub struct EmbeddedPlayer {
-    slot: Rc<RefCell<SurfaceSlot>>,
+    slot: Rc<RefCell<VideoSlot>>,
     timeline: Rc<Cell<Option<Bounds<Pixels>>>>,
     controller: Option<PlayerController>,
     events: Option<Receiver<PlayerEvent>>,
@@ -86,37 +134,6 @@ fn shader_dir() -> std::path::PathBuf {
     } else {
         exe.join("../share/anilot/shaders")
     }
-}
-
-/// Определяет родительское окно для встроенной поверхности и создаёт её.
-fn ensure_surface(slot: &Rc<RefCell<SurfaceSlot>>, bounds: Bounds<Pixels>, window: &Window) {
-    let scale = window.scale_factor();
-    let px_i = |p: Pixels| (f32::from(p) * scale).round();
-    let rect = Rect { x: px_i(bounds.origin.x) as i32, y: px_i(bounds.origin.y) as i32, w: px_i(bounds.size.width).max(1.0) as u32, h: px_i(bounds.size.height).max(1.0) as u32 };
-    let mut s = slot.borrow_mut();
-    if s.ready {
-        if rect != s.rect {
-            s.rect = rect;
-            if let Some(sf) = s.surface.as_mut() {
-                sf.resize(rect);
-            }
-        }
-        return;
-    }
-    let parent = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
-        Ok(RawWindowHandle::Win32(h)) => Some(NativeParent::Win32(h.hwnd.get())),
-        Ok(RawWindowHandle::Xlib(h)) => Some(NativeParent::X11(h.window as u64)),
-        Ok(RawWindowHandle::Xcb(h)) => Some(NativeParent::X11(h.window.get() as u64)),
-        Ok(RawWindowHandle::Wayland(_)) => Some(NativeParent::Wayland),
-        Ok(RawWindowHandle::AppKit(_)) => Some(NativeParent::AppKit),
-        _ => None,
-    };
-    match parent.and_then(|p| surface::create(p, rect).ok()) {
-        Some(sf) => s.surface = Some(sf),
-        None => s.detached = true,
-    }
-    s.rect = rect;
-    s.ready = true;
 }
 
 impl AniLotApp {
@@ -174,7 +191,7 @@ impl AniLotApp {
         let _ = settings;
 
         self.embedded = Some(EmbeddedPlayer {
-            slot: Rc::new(RefCell::new(SurfaceSlot::default())),
+            slot: Rc::new(RefCell::new(VideoSlot::default())),
             timeline: Rc::new(Cell::new(None)),
             controller: None,
             events: None,
@@ -203,24 +220,42 @@ impl AniLotApp {
             }
         })
         .detach();
+
+        // ~60 раз в секунду: если libmpv нарисовал новый кадр, просим GPUI перерисовать окно.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(16)).await;
+            let alive = this.update(cx, |this, cx| match &this.embedded {
+                Some(emb) => {
+                    if emb.slot.borrow().video.as_ref().is_some_and(|v| v.has_new_frame()) {
+                        cx.notify();
+                    }
+                    true
+                }
+                None => false,
+            });
+            if !matches!(alive, Ok(true)) {
+                break;
+            }
+        })
+        .detach();
     }
 
     /// Возвращает `false`, когда плеера больше нет — цикл опроса завершается.
     fn embedded_tick(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(emb) = &mut self.embedded else { return false };
-        if emb.controller.is_none() && !emb.creating && emb.error.is_none() && emb.slot.borrow().ready {
+        if emb.controller.is_none() && !emb.creating && emb.error.is_none() {
             emb.creating = true;
-            let (wid, detached) = {
-                let s = emb.slot.borrow();
-                (s.surface.as_ref().map(|x| x.wid()), s.detached)
-            };
             let settings = {
                 let mut s = PlayerSettings::load(&self.backend.storage, &self.settings);
                 s.speed = emb.fallback.speed as f64;
+                // GLSL-шейдеры исполняет только GPU-видеовыход; встроенное видео программное.
+                s.shaders_enabled = false;
+                s.shader_profile = None;
+                s.custom_shaders.clear();
                 s
             };
             let store: Arc<dyn anilot_player::PlayerStore> = Arc::new(CoreStore::new(self.backend.storage.clone()));
-            let init = InitOptions { wid, detached_window: detached || wid.is_none(), shader_dir: shader_dir(), ..Default::default() };
+            let init = InitOptions { software_video: true, shader_dir: shader_dir(), ..Default::default() };
             // dlopen libmpv + mpv_create/initialize могут занять сотни миллисекунд — не в потоке интерфейса.
             let task = cx.background_spawn(async move { PlayerController::with_libmpv(settings, Some(store), init) });
             cx.spawn(async move |this, cx| {
@@ -236,6 +271,11 @@ impl AniLotApp {
                     emb.creating = false;
                     match result {
                         Ok(ctl) => {
+                            if let Some(v) = ctl.video() {
+                                let (w, h) = emb.slot.borrow().size;
+                                v.set_target_size(w, h);
+                                emb.slot.borrow_mut().video = Some(v);
+                            }
                             emb.events = Some(ctl.subscribe());
                             if let Some(s) = emb.session.take() {
                                 if let Err(e) = ctl.open(s) {
@@ -289,20 +329,16 @@ impl AniLotApp {
         true
     }
 
-    /// Закрывает плеер: потоки останавливаются и mpv освобождается в фоне, поверхность уничтожается
-    /// после этого в потоке интерфейса (HWND нужно разрушать в создавшем его потоке).
+    /// Закрывает плеер: потоки останавливаются и mpv освобождается в фоне.
     pub(crate) fn close_embedded(&mut self, cx: &mut Context<Self>) {
         let Some(emb) = self.embedded.take() else { return };
         let (pos, dur) = (emb.snap.position, emb.snap.duration);
-        let slot = emb.slot.clone();
+        // Картинку можно убрать из атласа GPU только во время отрисовки окна — она уйдёт в ближайшую.
+        if let Some(img) = emb.slot.borrow_mut().image.take() {
+            GRAVEYARD.with(|g| g.borrow_mut().push(img));
+        }
         if let Some(ctl) = emb.controller {
-            let task = cx.background_spawn(async move { ctl.shutdown() });
-            cx.spawn(async move |_, _| {
-                task.await;
-                // Поверхность живёт до конца `shutdown`, затем освобождается здесь.
-                drop(slot);
-            })
-            .detach();
+            cx.background_spawn(async move { ctl.shutdown() }).detach();
         }
         if !emb.finished && pos > 0.0 {
             match emb.track {
@@ -333,27 +369,26 @@ impl AniLotApp {
         let snap = emb.snap.clone();
         let title = emb.title.clone();
         let (slot, timeline, focus) = (emb.slot.clone(), emb.timeline.clone(), emb.focus.clone());
-        let (detached, ready) = {
-            let s = slot.borrow();
-            (s.detached, s.ready)
-        };
         let error = emb.error.clone().or_else(|| snap.error.clone());
         let panel = emb.panel;
 
-        // Видео-область: нативное окно не прокручивается вместе с GPUI, поэтому весь экран
-        // умещается в окно, а высота видео считается от размеров окна.
+        // Высота видео считается от ширины контента и размеров окна, чтобы вместе с элементами управления
+        // экран умещался в окно.
         let content_w = self.content_w.max(320.0);
         let video_h = (content_w * 9.0 / 16.0).min((self.view_h - 330.0).max(200.0)).max(200.0);
 
+        let slot_prepaint = slot.clone();
+        let slot_paint = slot.clone();
         let focus_for_canvas = focus.clone();
-        let surface_canvas = canvas(
+        let video_canvas = canvas(
             move |bounds, window, _| {
-                ensure_surface(&slot, bounds, window);
+                update_video_size(&slot_prepaint, bounds, window);
                 if !focus_for_canvas.is_focused(window) {
                     window.focus(&focus_for_canvas);
                 }
+                bounds
             },
-            |_, _, _, _| {},
+            move |_, bounds, window, _| paint_video(&slot_paint, bounds, window),
         )
         .absolute()
         .size_full();
@@ -367,14 +402,46 @@ impl AniLotApp {
             PlaybackState::Error => "Ошибка воспроизведения",
             PlaybackState::Playing | PlaybackState::Paused => "",
         };
-        let mut video = div().relative().w_full().h(px(video_h)).bg(gpui::rgb(0x000000)).rounded_lg().overflow_hidden().child(surface_canvas);
-        if detached && ready {
+        let overlay = if let Some(e) = &error {
+            Some((e.clone(), true))
+        } else if snap.state == PlaybackState::Buffering {
+            Some((format!("Буферизация… {:.0}%", snap.buffering_percent), false))
+        } else if matches!(snap.state, PlaybackState::Loading | PlaybackState::Seeking) || (emb.controller.is_none() && !state_label.is_empty()) {
+            Some((state_label.to_string(), false))
+        } else if emb.controller.is_none() {
+            Some(("Запуск плеера…".to_string(), false))
+        } else {
+            None
+        };
+        let mut video = div()
+            .id("video-area")
+            .relative()
+            .w_full()
+            .h(px(video_h))
+            .bg(gpui::rgb(0x000000))
+            .rounded_lg()
+            .overflow_hidden()
+            .child(video_canvas)
+            // Клик по видео — пауза / продолжить; двойной — ещё и полный экран.
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                this.ctl_do(|c| c.toggle_pause());
+                if ev.click_count >= 2 {
+                    window.toggle_fullscreen();
+                }
+                cx.notify();
+            }));
+        if let Some((text, is_error)) = overlay {
             video = video.child(
-                div().absolute().size_full().flex().items_center().justify_center().text_color(p.muted)
-                    .child("Видео показывается в окне libmpv: встроенная поверхность недоступна на Wayland и macOS"),
+                div().absolute().size_full().flex().items_center().justify_center().child(
+                    div()
+                        .px_4()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(gpui::rgba(0x000000B0))
+                        .text_color(if is_error { p.danger } else { gpui::rgb(0xFFFFFF).into() })
+                        .child(text),
+                ),
             );
-        } else if !state_label.is_empty() && !detached {
-            // Подпись поверх видео не рисуем (нативное окно перекроет): статус — в строке под видео.
         }
 
         let mut col = div()
@@ -593,33 +660,14 @@ impl AniLotApp {
         r.into_any_element()
     }
 
-    fn panel_shaders(&mut self, snap: &PlayerSnapshot, cx: &mut Context<Self>) -> AnyElement {
+    fn panel_shaders(&mut self, _snap: &PlayerSnapshot, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let settings = self.player_settings();
-        let mut r = div().flex().flex_col().gap_2();
-        let mut chips = div().flex().flex_wrap().gap_2();
-        chips = chips.child(theme::chip("v-sh-off", "Без шейдеров", snap.shader_profile.is_none() && snap.shaders.is_empty(), &p).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.set_shader_profile(None)))));
-        for (i, prof) in settings.all_profiles().into_iter().enumerate() {
-            let id = prof.id.clone();
-            chips = chips.child(theme::chip(("v-sh", i), prof.name.clone(), snap.shader_profile.as_deref() == Some(prof.id.as_str()), &p).on_click(cx.listener(move |this, _, _, _| {
-                let id = id.clone();
-                this.ctl_do(|c| c.set_shader_profile(Some(id)));
-            })));
-        }
-        r = r.child(chips);
-        if let Some(id) = &snap.shader_profile {
-            let compat = self.embedded.as_ref().and_then(|e| e.controller.as_ref()).and_then(|c| c.shader_compat(id));
-            if let Some(anilot_player::shaders::Compat::Heavy(msg)) = compat {
-                r = r.child(theme::muted(format!("⚠ {msg}"), &p));
-            }
-        }
-        for e in snap.shader_errors.iter().take(4) {
-            r = r.child(div().text_sm().text_color(p.danger).child(e.clone()));
-        }
-        if snap.shader_profile.is_some() || !snap.shaders.is_empty() {
-            r = r.child(theme::muted(format!("Применено файлов: {}", snap.shaders.len()), &p));
-        }
-        r.into_any_element()
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(theme::muted("Шейдеры (Anime4K) недоступны во встроенном плеере: видео рисуется программно прямо в окне приложения, а GLSL исполняет только GPU-видеовыход libmpv.", &p))
+            .into_any_element()
     }
 
     /// Раздел «Встроенный плеер» на экране настроек. Все переключатели реально меняют `PlayerSettings`.
@@ -641,25 +689,7 @@ impl AniLotApp {
         }
         col = col.child(hw);
 
-        col = col.child(theme::muted("Шейдеры (применяются к новой серии и сразу, если видео уже идёт)", &p));
-        let mut sh = div().flex().flex_wrap().gap_2();
-        sh = sh.child(theme::chip("bs-sh-off", "Выкл", !s.shaders_enabled, &p).on_click(cx.listener(|this, _, _, cx| this.update_player_settings(cx, |s| {
-            s.shaders_enabled = false;
-            s.shader_profile = None;
-        }))));
-        for (i, prof) in s.all_profiles().into_iter().enumerate() {
-            let id = prof.id.clone();
-            sh = sh.child(theme::chip(("bs-sh", i), prof.name, s.shaders_enabled && s.shader_profile.as_deref() == Some(prof.id.as_str()), &p).on_click(cx.listener(move |this, _, _, cx| {
-                let id = id.clone();
-                this.update_player_settings(cx, move |s| {
-                    s.shaders_enabled = true;
-                    s.shader_profile = Some(id);
-                    s.custom_shaders.clear();
-                });
-            })));
-        }
-        col = col.child(sh);
-        col = col.child(theme::muted("Файлы Anime4K (MIT) кладутся в каталог shaders рядом с программой; пользовательские .glsl — через настройку shader_dir / custom_shaders в player_settings.", &p));
+        col = col.child(theme::muted("Шейдеры Anime4K во встроенном плеере недоступны: видео рисуется программно внутри окна приложения.", &p));
 
         col = col.child(theme::muted("Размер субтитров", &p));
         let mut sub = div().flex().flex_wrap().gap_2();

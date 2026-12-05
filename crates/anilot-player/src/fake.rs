@@ -165,7 +165,36 @@ impl FakeMpv {
     }
 }
 
+/// Программный видеовыход для тестов: первый `update` сообщает о новом кадре, `render` рисует сплошной цвет
+/// с «мусором» в четвёртом байте (как `bgr0` настоящей libmpv).
+struct FakeSw {
+    pending: std::sync::atomic::AtomicBool,
+}
+
+impl SwRenderer for FakeSw {
+    fn update(&self) -> u64 {
+        if self.pending.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            RENDER_UPDATE_FRAME
+        } else {
+            0
+        }
+    }
+    fn render(&mut self, w: u32, h: u32, buf: &mut [u8]) -> Result<()> {
+        if buf.len() < (w * h * 4) as usize {
+            return Err(PlayerError::InvalidArgument("маленький буфер".into()));
+        }
+        for px in buf.chunks_exact_mut(4) {
+            px.copy_from_slice(&[10, 20, 30, 0x7F]);
+        }
+        Ok(())
+    }
+}
+
 impl MpvBackend for FakeMpv {
+    fn create_sw_renderer(&self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Result<Box<dyn SwRenderer>> {
+        wake();
+        Ok(Box::new(FakeSw { pending: std::sync::atomic::AtomicBool::new(true) }))
+    }
     fn set_option(&self, name: &str, value: &str) -> Result<()> {
         self.st
             .lock()

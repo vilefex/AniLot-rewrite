@@ -58,6 +58,18 @@ pub enum RawEvent {
     },
 }
 
+/// Бит «есть новый видеокадр» в значении `mpv_render_context_update` (`MPV_RENDER_UPDATE_FRAME`).
+pub const RENDER_UPDATE_FRAME: u64 = 1;
+
+/// Программный видеовыход libmpv (render API `sw`): кадры рисуются в память, а не в окно.
+/// Используется только потоком `anilot-mpv-video`; при уничтожении освобождает `mpv_render_context`.
+pub trait SwRenderer: Send {
+    /// `mpv_render_context_update`: флаги обновления ([`RENDER_UPDATE_FRAME`]). Вызывать после каждого сигнала.
+    fn update(&self) -> u64;
+    /// Рисует текущий кадр в буфер BGRA (`w * h * 4` байт, строка = `w * 4`). Ошибка — кадра ещё нет.
+    fn render(&mut self, w: u32, h: u32, buf: &mut [u8]) -> Result<()>;
+}
+
 /// Потокобезопасный доступ к одному экземпляру mpv.
 ///
 /// Контракт повторяет libmpv: `wait_event` вызывается только из одного потока (поток событий),
@@ -80,6 +92,16 @@ pub trait MpvBackend: Send + Sync {
         self.get_property(name)
     }
     fn command(&self, args: &[&str]) -> Result<()>;
+    /// Создаёт программный видеовыход (после `initialize`, при `vo=libmpv`). `wake` вызывается из потоков
+    /// libmpv при появлении нового кадра и **не должна** обращаться к mpv.
+    fn create_sw_renderer(
+        &self,
+        _wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Box<dyn SwRenderer>> {
+        Err(crate::error::PlayerError::InvalidArgument(
+            "этот бэкенд не поддерживает программный видеовыход".into(),
+        ))
+    }
     fn observe(&self, id: u64, name: &str, kind: PropKind) -> Result<()>;
     fn request_log_messages(&self, min_level: &str) -> Result<()>;
     fn wait_event(&self, timeout_secs: f64) -> RawEvent;
