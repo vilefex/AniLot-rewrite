@@ -603,6 +603,36 @@ impl PlayerHandle {
         true
     }
 
+    /// iOS: размер `CAMetalLayer` изменился (поворот, split view). Контекст `moltenvk` в mpv читает `drawableSize` только при
+    /// реконфигурации видеовыхода, поэтому после поворота картинка оставалась прежнего размера. Здесь видеодорожка
+    /// переподключается (`vid=no` → прежнее значение): mpv заново настраивает VO на том же слое и читает новый размер.
+    ///
+    /// В отличие от `detach_surface` + `attach_surface` это **не** ждёт освобождения VO и не доходит до аварийного
+    /// уничтожения mpv: слой остаётся подключённым, поэтому нет ни чёрного кадра на время пересоздания Vulkan-цепочки,
+    /// ни перезапуска серии. `true` — видеодорожка снова включена.
+    pub(crate) fn reconfigure_surface(&self) -> bool {
+        let sf = lock(&self.surface);
+        if self.kind != SurfaceKind::MetalLayer || sf.attached.is_none() || self.is_closed() {
+            return false;
+        }
+        let Some(c) = self.controller() else {
+            return false;
+        };
+        let be = c.backend();
+        // Запоминаем выбранную дорожку: ручной выбор (`select_video_track`) не должен сбрасываться на `auto`.
+        let previous = be
+            .get_property("vid")
+            .ok()
+            .flatten()
+            .filter(|v| !v.is_empty() && v != "no")
+            .unwrap_or_else(|| "auto".into());
+        if be.set_property("vid", "no").is_err() {
+            return false;
+        }
+        // Что бы ни случилось с предыдущим значением, видео обязано вернуться.
+        be.set_property("vid", &previous).is_ok() || be.set_property("vid", "auto").is_ok()
+    }
+
     pub(crate) fn surface_resized(&self, w: i32, h: i32) {
         let mut sf = lock(&self.surface);
         sf.size = Some((w, h));

@@ -43,6 +43,14 @@ pub extern "C" fn anilot_player_detach_surface(id: u64) -> bool {
     .unwrap_or(false)
 }
 
+/// iOS: размер слоя изменился (поворот). Переподключает видеодорожку **без** отпускания слоя — mpv заново читает
+/// `drawableSize`. `true` — видео включено. Блокирует на время команд mpv: вызывать не с главного потока.
+#[no_mangle]
+pub extern "C" fn anilot_player_reconfigure_surface(id: u64) -> bool {
+    std::panic::catch_unwind(|| lookup(id).map(|h| h.reconfigure_surface()).unwrap_or(false))
+        .unwrap_or(false)
+}
+
 #[cfg(any(target_os = "android", feature = "android"))]
 mod android {
     use super::*;

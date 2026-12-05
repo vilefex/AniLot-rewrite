@@ -618,6 +618,33 @@ fn ios_unconfirmed_detach_destroys_mpv_so_the_layer_can_be_released() {
 }
 
 #[test]
+fn ios_reconfigure_keeps_layer_attached_and_restores_video_track() {
+    let rig = Rig::new(SurfaceKind::MetalLayer);
+    rig.h.open(request(1)).unwrap();
+    rig.h.attach_surface(0x100, rig.surface("layer")).unwrap();
+    finish(&rig);
+    wait_for("playing", || snapshot(&rig.h)["state"] == "Playing");
+    let mpv = rig.fake();
+    mpv.set_prop("vid", "2");
+    assert!(rig.h.reconfigure_surface(), "видеодорожка включена обратно");
+    // Слой не отпускался и mpv не пересоздавался (раньше поворот шёл через detach → таймаут → уничтожение mpv → чёрный экран).
+    assert!(!mpv.is_closed());
+    assert_eq!(rig.created.load(Ordering::SeqCst), 1);
+    assert_eq!(mpv.prop("vid").as_deref(), Some("2"), "ручной выбор дорожки не сбрасывается");
+    // Без подключённого слоя переподключать нечего.
+    assert!(rig.h.detach_surface());
+    assert!(!rig.h.reconfigure_surface());
+}
+
+#[test]
+fn android_reconfigure_is_a_noop() {
+    let rig = Rig::new(SurfaceKind::AndroidSurface);
+    rig.h.open(request(1)).unwrap();
+    rig.h.attach_surface(1, rig.surface("surface")).unwrap();
+    assert!(!rig.h.reconfigure_surface());
+}
+
+#[test]
 fn ios_reattach_keeps_user_pause() {
     let rig = Rig::new(SurfaceKind::MetalLayer);
     rig.h.open(request(1)).unwrap();

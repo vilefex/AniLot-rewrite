@@ -883,8 +883,10 @@ impl SwRenderer for LibGlRenderer {
             }
             (self.gl.bind_framebuffer)(GL_FRAMEBUFFER, self.fbo);
             let mut fbo = OpenGlFbo { fbo: self.fbo as c_int, w: w as c_int, h: h as c_int, internal_format: GL_RGBA8 };
-            // OpenGL хранит строки снизу вверх, а нам нужен кадр сверху вниз: просим libmpv рисовать перевёрнутым.
-            let mut flip: c_int = 1;
+            // `FLIP_Y` в libmpv нужен только для фреймбуфера окна (у него начало координат снизу). Мы рисуем в текстуру FBO и
+            // читаем её `glReadPixels` построчно «как лежит в памяти»: при `flip = 0` libmpv кладёт верх картинки в нулевую
+            // строку, то есть кадр уже идёт сверху вниз, как ждёт GPUI. Раньше стояло `1` — отсюда видео вверх ногами.
+            let mut flip: c_int = 0;
             let mut params = [
                 RenderParam { kind: RENDER_PARAM_OPENGL_FBO, data: &mut fbo as *mut OpenGlFbo as *mut c_void },
                 RenderParam { kind: RENDER_PARAM_FLIP_Y, data: &mut flip as *mut c_int as *mut c_void },

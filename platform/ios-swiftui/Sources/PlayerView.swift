@@ -143,8 +143,8 @@ final class PlayerModel: ObservableObject {
     private var wantVideo = true
     /// Приложение в фоне (видео отключено намеренно) — отдельно от временного отключения при повороте.
     private var inBackground = false
-    /// Идёт «обновление» поверхности после поворота: видео отключается и подключается заново.
-    private var refreshingSurface = false
+    /// Размер слоя изменился, а переподключить видеодорожку сразу было нельзя (идёт attach/detach или слой ещё не подключён).
+    private var needsReconfigure = false
     private var resizeTask: Task<Void, Never>?
     private let surfaceQueue = DispatchQueue(label: "dev.anilot.player.surface", qos: .userInitiated)
 
@@ -286,29 +286,43 @@ final class PlayerModel: ObservableObject {
     /// Фон: видеовыход отключается (звук продолжает играть, состояние паузы не меняется). Возврат: видео подключается снова.
     func scenePhaseChanged(_ background: Bool) {
         inBackground = background
-        wantVideo = !background && !refreshingSurface
+        wantVideo = !background
         if !background { attachFailed = false }
         syncSurface()
     }
 
     /// Размер вида изменился (поворот, split view). Контекст `moltenvk` в mpv читает `drawableSize` слоя ТОЛЬКО при реконфигурации
-    /// видеовыхода (обработчика изменения размера в нём нет — `control` возвращает VO_NOTIMPL), поэтому после поворота mpv продолжал
-    /// считать окно прежним и рисовал картинку со смещением («уезжала вниз»). Решение: после того как размер перестал меняться,
-    /// видеовыход пересоздаётся (`vid=no` → `vid=auto`, как при уходе в фон) — mpv заново читает размер слоя.
+    /// видеовыхода (обработчика изменения размера в нём нет), поэтому после поворота mpv продолжал рисовать в прежнем размере.
+    /// Раньше для этого слой полностью отключали (`detach`) и подключали заново: на время пересоздания Vulkan-цепочки (а при
+    /// неподтверждённом отпускании — и всего mpv) экран оставался чёрным. Теперь слой остаётся подключённым, а у mpv только
+    /// переподключается видеодорожка (`anilot_player_reconfigure_surface`): VO перенастраивается на том же слое.
     func surfaceResized() {
         resizeTask?.cancel()
         resizeTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 400_000_000)   // дождаться конца анимации поворота
+            try? await Task.sleep(nanoseconds: 250_000_000)   // дождаться конца анимации поворота
             guard !Task.isCancelled, let self else { return }
-            self.refreshSurface()
+            self.reconfigureSurface()
         }
     }
 
-    private func refreshSurface() {
-        guard !closed, !inBackground, surfaceState == .attached else { return }
-        refreshingSurface = true
-        wantVideo = false
-        syncSurface()
+    private func reconfigureSurface() {
+        guard !closed else { return }
+        // Слой сейчас не подключён или идёт другая операция: размер будет применён сразу после неё
+        // (при подключении mpv читает актуальный размер сам, но поворот мог произойти уже во время attach).
+        guard !inBackground, surfaceState == .attached, !surfaceBusy else { needsReconfigure = true; return }
+        needsReconfigure = false
+        surfaceBusy = true
+        let id = playerId
+        surfaceQueue.async { [weak self] in
+            _ = anilot_player_reconfigure_surface(id)
+            Task { @MainActor in self?.reconfigureFinished() }
+        }
+    }
+
+    private func reconfigureFinished() {
+        surfaceBusy = false
+        if closed { return }
+        if needsReconfigure { reconfigureSurface() } else { syncSurface() }
     }
 
     /// Приводит фактическое состояние поверхности к желаемому. Одна операция за раз, повторные события scenePhase
@@ -352,24 +366,19 @@ final class PlayerModel: ObservableObject {
         surfaceBusy = false
         if closed { return }
         if ok { surfaceState = .attached } else {
-            if refreshingSurface { refreshingSurface = false; wantVideo = !inBackground }
             attachFailed = true       // без бесконечных повторов: следующая попытка — при возврате из фона / новом View
             surfaceState = surfaceState == .stuck ? .stuck : .none
             message = handle.surfaceError() ?? "Не удалось запустить libmpv"
         }
         syncSurface()
+        // Поворот случился, пока слой подключался: mpv мог прочитать ещё старый размер.
+        if ok, needsReconfigure { reconfigureSurface() }
     }
 
     private func detachFinished(_ confirmed: Bool) {
         surfaceBusy = false
         if closed { return }
         surfaceState = confirmed ? .detached : .stuck   // .stuck: слой остаётся у модели до close()
-        if refreshingSurface {
-            // Временное отключение после поворота закончилось: подключаем тот же слой снова (размер читается заново).
-            refreshingSurface = false
-            wantVideo = !inBackground
-            attachFailed = false
-        }
         syncSurface()
     }
 
@@ -415,6 +424,10 @@ final class MetalView: UIView {
     var onResize: (() -> Void)?
     private var configured = false
     private var lastBounds = CGSize.zero
+    /// Слой передаётся модели (и подключается к mpv) только когда размер вида перестал меняться: при показе плеера на iPhone
+    /// экран ещё поворачивается в альбомную ориентацию, и mpv иначе прочитал бы размер посреди анимации.
+    private var readyWork: DispatchWorkItem?
+    private var readyDelivered = false
 
     private var metal: CAMetalLayer { layer as! CAMetalLayer }
 
@@ -432,14 +445,38 @@ final class MetalView: UIView {
             if #available(iOS 16.0, *) { l.wantsExtendedDynamicRangeContent = false }
         }
         updateDrawableSize()
-        onReady?(metal)   // модель сама отсеивает повторную передачу того же слоя
+        scheduleReady()
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil { readyWork?.cancel() }
+    }
+
+    private func scheduleReady() {
+        readyWork?.cancel()
+        guard window != nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.window != nil, self.bounds.width > 1, self.bounds.height > 1 else { return }
+            self.updateDrawableSize()
+            self.readyDelivered = true
+            self.onReady?(self.metal)   // модель сама отсеивает повторную передачу того же слоя
+        }
+        readyWork = work
+        // Первый раз ждём окончания возможного поворота; если слой уже передавался (повторный didMoveToWindow) — без задержки.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (readyDelivered ? 0 : 0.3), execute: work)
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         updateDrawableSize()
         let size = bounds.size
-        if lastBounds != .zero, lastBounds != size, size.width > 1, size.height > 1 { onResize?() }
+        if !readyDelivered {
+            // Размер ещё устаканивается (поворот при показе): откладываем подключение, поворот не считаем изменением размера.
+            if window != nil { scheduleReady() }
+        } else if lastBounds != .zero, lastBounds != size, size.width > 1, size.height > 1 {
+            onResize?()
+        }
         if size.width > 1, size.height > 1 { lastBounds = size }
     }
 
@@ -777,9 +814,26 @@ enum PlayerPresenter {
         while let p = top.presentedViewController { top = p }
         let model = PlayerModel(request, step: step, onWatched: onWatched)
         weak var host: UIViewController?
-        let vc = UIHostingController(rootView: PlayerScreen(model: model) { host?.dismiss(animated: true) })
+        let vc = PlayerHostingController(rootView: PlayerScreen(model: model) { host?.dismiss(animated: true) })
         host = vc
         vc.modalPresentationStyle = .fullScreen
-        top.present(vc, animated: true)
+        top.present(vc, animated: true) { vc.setNeedsUpdateOfSupportedInterfaceOrientations() }
     }
+}
+
+/// Контроллер плеера. На iPhone видео смотрят только в альбомной ориентации: экран плеера сам разворачивается при показе и
+/// возвращается обратно при закрытии, а смена размера слоя во время просмотра (самая хрупкая часть Vulkan/MoltenVK) не нужна.
+/// Переворот влево ↔ вправо размер не меняет. На iPad поворот свободный — его обрабатывает `surfaceResized`.
+/// Чтобы вернуть портретный режим на iPhone, поставьте `lockLandscapeOnPhone = false`.
+final class PlayerHostingController: UIHostingController<PlayerScreen> {
+    static let lockLandscapeOnPhone = true
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        UIDevice.current.userInterfaceIdiom == .phone && Self.lockLandscapeOnPhone ? .landscape : .allButUpsideDown
+    }
+    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation {
+        UIDevice.current.userInterfaceIdiom == .phone && Self.lockLandscapeOnPhone ? .landscapeRight : .portrait
+    }
+    override var shouldAutorotate: Bool { true }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
 }

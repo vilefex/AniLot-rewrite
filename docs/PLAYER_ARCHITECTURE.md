@@ -40,7 +40,7 @@
 * Порядок завершения: поток отрисовки освобождает `mpv_render_context` и только потом вызывается `mpv_terminate_destroy`.
 * **Шейдеры Anime4K на desktop.** GLSL исполняет только GPU-рендерер, поэтому при `InitOptions::gpu_video` libmpv рисует через
   **OpenGL render API** во внеэкранный буфер: `glctx.rs` создаёт невидимый контекст (Linux — EGL surfaceless/pbuffer, Windows — WGL на скрытом окне,
-  macOS — CGL core 3.2) **в потоке `anilot-mpv-video`**, `LibGlRenderer` рисует в FBO (`FLIP_Y`) и читает кадр `glReadPixels(BGRA)` в тот же слот `VideoOutput`.
+  macOS — CGL core 3.2) **в потоке `anilot-mpv-video`**, `LibGlRenderer` рисует в FBO (без `FLIP_Y`: кадр уже идёт сверху вниз) и читает кадр `glReadPixels(BGRA)` в тот же слот `VideoOutput`.
   Не удалось создать контекст/FBO/`mpv_render_context` (нет GPU, драйвер, libmpv без OpenGL) — автоматически остаётся программный рендерер,
   `PlayerController::gpu_video()` возвращает `false`, а панель «Шейдеры» объясняет причину. `ANILOT_SOFTWARE_VIDEO=1` принудительно включает программный путь.
   libmpv для desktop собирается с `-Dgl=enabled` (`scripts/build-mpv/desktop.sh`). **Проверено:** модульные тесты на `FakeMpv` (`gpu_video_*`), `cargo check` для Linux/Windows/macOS-варианта `glctx.rs`;
@@ -126,6 +126,11 @@
   Фон → `detach` (`vid=no`, подтверждение), возврат → `attach` того же слоя (`vid=auto`) либо нового (`wid` обновляется; если mpv не принимает смену `wid` на лету, возвращается ошибка).
   Пауза пользователя не изменяется. Повторные `scenePhase` сходятся к одному подключению (одна операция за раз, затем пересчёт желаемого состояния).
   Смена `wid` на лету для MPVKit **не проверялась** — требует проверки на устройстве.
+* iOS, поворот: контекст `moltenvk` читает `drawableSize` только при реконфигурации VO, поэтому после смены размера слоя mpv нужно «подтолкнуть».
+  Раньше для этого слой полностью отключали и подключали (`detach` → `attach`): если VO не освобождался за таймаут, уничтожался весь mpv, а экран оставался чёрным.
+  Теперь `anilot_player_reconfigure_surface` (`PlayerHandle::reconfigure_surface`) только переключает видеодорожку (`vid=no` → прежняя дорожка) на **том же** подключённом слое.
+  На iPhone плеер открывается в альбомной ориентации (`PlayerHostingController`), а слой подключается только после того, как размер вида перестал меняться.
+* Android: сообщения mpv (уровень `info`) пересылаются в logcat под тегом `AniLot-mpv` — `adb logcat -s AniLot-mpv`.
 
 ## Серии и просмотр
 

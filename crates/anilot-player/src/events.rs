@@ -38,7 +38,29 @@ pub(crate) fn register(be: &dyn MpvBackend) -> crate::error::Result<()> {
     for (i, (name, kind)) in OBSERVED.iter().enumerate() {
         be.observe(OBS_BASE + i as u64, name, *kind)?;
     }
-    be.request_log_messages("warn")
+    // Android: без устройства с отладчиком узнать, почему не поднялся видеовыход, можно только из лога mpv — просим `info`
+    // (создание VO, выбор hwdec, ошибки EGL/MediaCodec) и пересылаем в logcat (`adb logcat -s AniLot-mpv`).
+    be.request_log_messages(if cfg!(target_os = "android") { "info" } else { "warn" })
+}
+
+/// Пересылка сообщений mpv в logcat. Адреса и токены скрываются (`redact`), как и в остальном ядре.
+#[cfg(target_os = "android")]
+fn android_log(level: &str, prefix: &str, text: &str) {
+    use std::ffi::{c_char, c_int, CString};
+    #[link(name = "log")]
+    extern "C" {
+        fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+    let prio = match level {
+        "fatal" | "error" => 6,
+        "warn" => 5,
+        "info" => 4,
+        _ => 3,
+    };
+    let line = format!("[{prefix}] {}", redact(text));
+    if let (Ok(tag), Ok(msg)) = (CString::new("AniLot-mpv"), CString::new(line)) {
+        unsafe { __android_log_write(prio, tag.as_ptr(), msg.as_ptr()) };
+    }
 }
 
 pub(crate) fn run(e: Arc<Engine>, stop: Arc<AtomicBool>) {
@@ -332,6 +354,8 @@ fn on_eof(e: &Arc<Engine>, eof: bool) {
 }
 
 fn on_log(e: &Arc<Engine>, level: &str, prefix: &str, text: &str) {
+    #[cfg(target_os = "android")]
+    android_log(level, prefix, text);
     if !matches!(level, "error" | "warn" | "fatal") {
         return;
     }
