@@ -113,6 +113,34 @@ for name in names:
         raise SystemExit(f"Expected exactly one remote binaryTarget for {name}; found {count}")
     if not (manifest.parent / "dist/release/xcframework" / f"{name}.xcframework").is_dir():
         raise SystemExit(f"Local XCFramework for {name} is missing")
+# MPVKit 0.40.0 pins older checksums for these two third-party binary targets.
+# The current official GitHub release asset SHA-256 digests were confirmed from
+# release metadata and match the downloaded-artifact hashes reported by SwiftPM.
+# Keep the upstream versions and URLs pinned; update only the checksum field.
+checksum_updates = {
+    "Libuavs3d": (
+        "893257fc73c61b87fb45ee9de7df6ac4a6967062d7cac2c8d136cd2774a04971",
+        "bd046296eb1772b596a8bb0cfc8c1b588165db85d77d214bc961ac658dab0d5a",
+    ),
+    "Libuchardet": (
+        "80b14d8080c2531ced6d6b234a826c13f0be459a8c751815f68e0eefd34afa30",
+        "ea4f548a230a755e059144657cc9e2ff563c1cdeae03974c38f8b6e1a40303fb",
+    ),
+}
+for name, (old_digest, new_digest) in checksum_updates.items():
+    name_marker = f'name: "{name}"'
+    if text.count(name_marker) != 1:
+        raise SystemExit(f"Expected exactly one binary target named {name}")
+    name_pos = text.index(name_marker)
+    target_start = text.rfind(".binaryTarget(", 0, name_pos)
+    target_end = text.find(")", name_pos)
+    if target_start < 0 or target_end < 0:
+        raise SystemExit(f"Could not locate the complete binary target {name}")
+    target = text[target_start:target_end + 1]
+    if target.count(old_digest) != 1:
+        raise SystemExit(f"Unexpected pinned checksum for {name}; refusing an unverified update")
+    text = text[:target_start] + target.replace(old_digest, new_digest, 1) + text[target_end + 1:]
+
 manifest.write_text(text)
 PY
 
