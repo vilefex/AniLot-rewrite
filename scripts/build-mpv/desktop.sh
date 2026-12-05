@@ -132,9 +132,13 @@ meson configure "$BUILD_ROOT/obj/mpv-$OS" | grep -E '^[[:space:]]*gpl[[:space:]]
   || { echo "ОШИБКА: mpv сконфигурирован не с -Dgpl=false" >&2; exit 1; }
 meson install -C "$BUILD_ROOT/obj/mpv-$OS"
 
-# Лицензионная проверка: ошибки НЕ подавляются (раньше для bin/ стояло `|| true`).
-assert_lgpl "$PREFIX/lib"
-[ ! -d "$PREFIX/bin" ] || [ -z "$(find "$PREFIX/bin" -ipath '*avutil*' -type f 2>/dev/null)" ] || assert_lgpl "$PREFIX/bin"
+# Лицензионная проверка: FFmpeg shared objects находятся в lib/ на Unix, DLL — в bin/ на Windows.
+# Проверяем каталог, содержащий сам libavutil runtime, а не import-библиотеку libavutil.dll.a.
+if [ "$OS" = windows ]; then
+  assert_lgpl "$PREFIX/bin"
+else
+  assert_lgpl "$PREFIX/lib"
+fi
 
 cat > "$PREFIX/BUILD-INFO.txt" <<INFO
 platform: $OS ($(uname -s)-$(uname -m))
