@@ -59,7 +59,7 @@ if ls "$FW" | grep -i -E 'smb|gpl' >/dev/null; then echo "ОШИБКА: в Frame
   for name in Libmpv Libavdevice Libavfilter Libavformat Libavcodec Libswscale Libswresample Libavutil; do
     x="$FW/$name.xcframework"
     [ -d "$x" ] || { echo "ОШИБКА: не найден $x при генерации mpvkit.yml" >&2; exit 1; }
-    echo "      - framework: Frameworks/$name.xcframework"
+    echo "      - framework: $name.xcframework"
     echo "        embed: false"
   done
   for s in Metal QuartzCore VideoToolbox AudioToolbox CoreAudio CoreVideo CoreMedia AVFoundation Security CoreFoundation; do echo "      - sdk: $s.framework"; done
