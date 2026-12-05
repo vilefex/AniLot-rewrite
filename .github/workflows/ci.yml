@@ -2,7 +2,7 @@ name: AniLot CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, "fix/**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
