@@ -16,7 +16,7 @@
 | Android: `PlayerActivity`, SurfaceView, JNI, PiP, жесты | да | да (GitHub Actions: APK собирается и проверяется; последний успешный запуск `main` — 05.12.2026) | JVM-тесты чистой логики (`app/src/test`) не входят в текущую команду CI | — | физическое устройство не проверено |
 | iOS: SwiftUI + `CAMetalLayer`, MPVKit | да | да (GitHub Actions: unsigned IPA собирается и проверяется; последний успешный запуск `main` — 05.12.2026) | тестов Swift нет (см. чек-лист) | — | физическое устройство не проверено |
 | iOS PiP | **не реализовано** | — | — | — | — |
-| Android PiP | реализовано в коде | не компилировалось | состояние PiP до создания контроллера — тест `pip_supported_set_before_controller_is_kept_and_applied` | — | **не проверено на устройстве** — «работает» заявлять нельзя |
+| Android PiP | реализовано в коде | да (Android APK проходит CI-сборку) | состояние PiP до создания контроллера — тест `pip_supported_set_before_controller_is_kept_and_applied` | — | **не проверено на устройстве** — поведение на конкретной прошивке не подтверждено |
 | Сборка libmpv, CI | скрипты и зафиксированные версии в `scripts/build-mpv/versions.env` | да: CI проверяет реальную libmpv на desktop, собирает Android media dependencies и iOS MPVKit/XCFramework, затем проверяет APK/IPA | `assert_lgpl` и проверки состава/символов в CI | smoke test выполняется с `vo=null`, без вывода на физический экран | реальная картинка на каждом GPU/устройстве не проверена |
 
 ## Desktop: видео внутри окна (программный видеовыход)
