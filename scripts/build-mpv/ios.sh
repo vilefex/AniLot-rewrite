@@ -124,7 +124,7 @@ checksum_updates = {
     ),
     "Libuchardet": (
         "80b14d8080c2531ced6d6b234a826c13f0be459a8c751815f68e0eefd34afa30",
-        "ea4f548a230a755e059144657cc9e2ff563c1cdeae03974c38f8f6e1a40303fb",
+        "ea4f548a230a755e059144657cc9e2ff563c1cdeae03974c38f8b6e1a40303fb",
     ),
 }
 for name, (old_digest, new_digest) in checksum_updates.items():
