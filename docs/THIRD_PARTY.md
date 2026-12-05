@@ -10,7 +10,7 @@
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg) | n7.1.1 (`db69d06`) | LGPL-2.1+ на desktop; LGPL-3.0 на Android/iOS (`--enable-version3`, без GPL/nonfree) | динамические библиотеки; iOS — внутри MPVKit |
 | [libass](https://github.com/libass/libass) | 0.17.3 (`e46aede`) | ISC | динамически |
 | [libplacebo](https://github.com/haasn/libplacebo) | v7.349.0 (`1fd3c7b`) | LGPL-2.1+ | динамически |
-| [shaderc](https://github.com/google/shaderc) | Ubuntu 24.04 `libshaderc1` (2023.8-1build1) | Apache-2.0 | динамически; runtime-библиотека включается в Linux-архив |
+| [shaderc](https://github.com/google/shaderc) | Ubuntu 24.04 `libshaderc1` / MSYS2 `mingw-w64-x86_64-shaderc` | Apache-2.0 | динамически; runtime включается в Linux- и Windows-архивы |
 | [glslang](https://github.com/KhronosGroup/glslang) | MSYS2 `mingw-w64-x86_64-glslang` | BSD-3-Clause | Windows shaderc runtime; DLL включаются в архив |
 | [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | MSYS2 `mingw-w64-x86_64-spirv-tools` | Apache-2.0 | Windows shaderc / SPIRV-Cross runtime; DLL включаются в архив |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | MSYS2 `mingw-w64-x86_64-spirv-cross` | Apache-2.0 | Windows D3D11; runtime DLL включается в архив |
