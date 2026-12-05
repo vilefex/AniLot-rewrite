@@ -23,7 +23,7 @@ fetch_pinned mpv "$MPV_REPO" "$MPV_TAG" "$MPV_COMMIT"
 # Python 3.14 tightened ElementTree's constructor: libplacebo passes an
 # ElementTree where its VkXML subclass needs the root Element. Patch the
 # pinned generator deterministically on Windows, and fail if upstream changes.
-if [ "$OS" = windows ]; then
+if [ "$OS" = windows ] || [ "$OS" = macos ]; then
   PYTHON_BIN="$(command -v python3 || command -v python || true)"
   [ -n "$PYTHON_BIN" ] || { echo "ОШИБКА: Python 3 нужен для патча libplacebo utils_gen.py" >&2; exit 1; }
   "$PYTHON_BIN" - "$BUILD_ROOT/src/libplacebo/src/vulkan/utils_gen.py" <<'PY'
