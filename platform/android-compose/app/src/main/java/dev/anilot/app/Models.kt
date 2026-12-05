@@ -71,7 +71,17 @@ data class Page<T>(
 
 @Serializable data class ScheduleDay(val label: String = "", val items: List<Release> = emptyList())
 
-@Serializable data class Dubber(val id: Long = 0, val name: String = "", val isSub: Boolean = false, val episodesCount: Int = 0)
+@Serializable
+data class Dubber(
+    val id: Long = 0,
+    val name: String = "",
+    /** URL логотипа озвучки/студии (как в Anixart). */
+    val icon: String = "",
+    val isSub: Boolean = false,
+    val episodesCount: Int = 0,
+    /** Сколько раз смотрели с этой озвучкой. */
+    val viewCount: Int = 0,
+)
 
 @Serializable data class Source(val id: Long = 0, val name: String = "", val episodesCount: Int = 0)
 

@@ -228,7 +228,7 @@ private struct ReleaseBody: View {
             SectionTitle("Озвучка")
             FlowLayout(spacing: 8) {
                 ForEach(model.dubbers) { d in
-                    Chip(title: label(d.name, d.episodesCount), selected: d.id == model.dubber?.id) {
+                    DubberChip(dubber: d, selected: d.id == model.dubber?.id) {
                         Task { await model.select(dubber: d, remember: app.settings.rememberSource) }
                     }
                 }

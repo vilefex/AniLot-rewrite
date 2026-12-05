@@ -46,6 +46,18 @@ grep -Fq -- '-Dgpl=false' "$MPV_SCRIPT"
 
 ./buildall.sh --arch arm64 mpv
 PREFIX="$SRC/prefix/arm64"
+
+# NDK, которым mpv-android собрал libmpv/FFmpeg (скачивается его download.sh; версия — v_ndk в include/depinfo.sh).
+# libc++_shared.so ОБЯЗАНА быть из этого же NDK: libmpv требует более новые символы libc++, чем есть в NDK 26 из CI
+# (ANDROID_NDK_HOME), а APK, который собирает Rust-часть, — именно им. Иначе на телефоне:
+#   UnsatisfiedLinkError: dlopen failed: cannot locate symbol "_ZNSt6__ndk127__from_chars_floating_pointIfEE…"
+#   referenced by lib/arm64-v8a/libmpv.so  →  «Встроенный плеер недоступен».
+MPV_NDK_VERSION="$(. ./include/depinfo.sh; echo "$v_ndk")"
+MPV_NDK_DIR="$SRC/sdk/android-ndk-$MPV_NDK_VERSION"
+[ -d "$MPV_NDK_DIR" ] || MPV_NDK_DIR="$(ls -d "$SRC"/sdk/android-ndk-* 2>/dev/null | head -1 || true)"
+[ -n "$MPV_NDK_DIR" ] && [ -d "$MPV_NDK_DIR" ] || { echo "ОШИБКА: NDK mpv-android не найден в $SRC/sdk" >&2; exit 1; }
+export MPV_NDK_DIR
+echo "libc++_shared.so берётся из NDK mpv-android: $MPV_NDK_DIR"
 rm -rf "$OUT"; mkdir -p "$OUT"
 cp -v "$PREFIX/lib/libmpv.so" "$OUT/"
 
@@ -55,7 +67,7 @@ find_dep() { # имя → путь: сначала prefix mpv-android, зате�
   local dep="$1" p
   [ -f "$PREFIX/lib/$dep" ] && { echo "$PREFIX/lib/$dep"; return; }
   if [ "$dep" = libc++_shared.so ]; then
-    p="$(ls "${ANDROID_NDK_HOME:-/nonexistent}"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so 2>/dev/null | head -1)"
+    p="$(ls "$MPV_NDK_DIR"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so 2>/dev/null | head -1 || true)"
     [ -n "$p" ] && echo "$p"
   fi
   return 0
@@ -72,9 +84,14 @@ while [ "$changed" = 1 ]; do
     done
   done
 done
+# libc++_shared.so из NDK mpv-android запоминается отдельно: `cargo ndk -o` (шаг сборки Rust) может положить в jniLibs свою,
+# более старую копию — build-android-compose.sh возвращает эту.
+mkdir -p "$BUILD_ROOT/android-libcxx"
+if [ -f "$OUT/libc++_shared.so" ]; then cp -v "$OUT/libc++_shared.so" "$BUILD_ROOT/android-libcxx/libc++_shared.so"; fi
 # FFmpeg для MediaCodec ищется через libavcodec.so рядом с libmpv.so.
 test -f "$OUT/libavcodec.so" || { echo "ОШИБКА: libavcodec.so не попала в jniLibs" >&2; exit 1; }
 verify_elf_deps "$OUT"
+verify_libcxx_symbols "$OUT"
 # --enable-version3 is required by Mbed TLS 3 and makes this an LGPL-3.0 build, not GPL.
 ALLOW_VERSION3=1 assert_lgpl "$OUT"
 touch "$DONE"

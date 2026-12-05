@@ -19,10 +19,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -323,10 +332,9 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
         if (!r.isPlayDisabled && dubbers.isNotEmpty()) {
             item { SectionTitle("Озвучка") }
             item {
-                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     dubbers.forEach { d ->
-                        FilterChip(selected = d.id == dubber?.id, onClick = { dubber = d },
-                            label = { Text(if (d.episodesCount > 0) "${d.name} · ${d.episodesCount}" else d.name) })
+                        DubberChip(d, selected = d.id == dubber?.id, onClick = { dubber = d })
                     }
                 }
             }
@@ -405,6 +413,47 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
         if (r.recommendedReleases.isNotEmpty()) {
             item { SectionTitle("Похожее") }
             item { ReleaseStrip(r.recommendedReleases, onOpen) }
+        }
+    }
+}
+
+/** 1234 → «1,2 тыс.», 2 500 000 → «2,5 млн» — как счётчики просмотров в Anixart. */
+internal fun compactCount(n: Int): String = when {
+    n >= 1_000_000 -> "%.1f млн".format(java.util.Locale("ru"), n / 1_000_000.0).replace(",0 ", " ")
+    n >= 10_000 -> "${n / 1000} тыс."
+    n >= 1_000 -> "%.1f тыс.".format(java.util.Locale("ru"), n / 1000.0).replace(",0 ", " ")
+    else -> n.toString()
+}
+
+/** Озвучка: логотип студии, название и сколько раз её смотрели (как в Anixart). */
+@Composable
+private fun DubberChip(d: Dubber, selected: Boolean, onClick: () -> Unit) {
+    val p = pal
+    val fg = if (selected) p.onAccent else p.text
+    val sub = if (selected) p.onAccent.copy(alpha = 0.75f) else p.muted
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) p.accent else p.surface2,
+        border = BorderStroke(1.dp, if (selected) p.accent else p.border),
+    ) {
+        Row(Modifier.padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(36.dp).clip(CircleShape).background(p.surface), contentAlignment = Alignment.Center) {
+                if (d.icon.isNotBlank()) {
+                    // Логотипы часто прозрачные PNG — берём оригинал, а не JPEG-миниатюру.
+                    Poster(d.icon, Modifier.fillMaxSize(), thumb = false)
+                } else {
+                    Text(d.name.take(1).uppercase(), color = p.muted, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                }
+            }
+            Column(Modifier.padding(start = 10.dp)) {
+                Text(d.name, color = fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Visibility, contentDescription = "Просмотры", tint = sub, modifier = Modifier.size(13.dp))
+                    Text(" ${compactCount(d.viewCount)}", color = sub, fontSize = 12.sp)
+                    if (d.episodesCount > 0) Text("  ·  ${d.episodesCount} эп.", color = sub, fontSize = 12.sp)
+                }
+            }
         }
     }
 }

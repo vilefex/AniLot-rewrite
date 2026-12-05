@@ -64,7 +64,7 @@ struct ScheduleDay: Codable, Identifiable {
     var id: String { label }
 }
 
-struct Dubber: Codable, Identifiable, Hashable { var id: Int64; var name: String; var episodesCount: Int? }
+struct Dubber: Codable, Identifiable, Hashable { var id: Int64; var name: String; var icon: String?; var viewCount: Int?; var episodesCount: Int? }
 struct Source: Codable, Identifiable, Hashable { var id: Int64; var name: String; var episodesCount: Int? }
 
 struct Episode: Codable, Identifiable {

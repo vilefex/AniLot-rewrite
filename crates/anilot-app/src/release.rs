@@ -354,22 +354,56 @@ impl AniLotApp {
         let Some(w) = &self.watch else { return self.loading_box(cx) };
         let mut col = div().flex().flex_col().gap_3();
 
-        // 1. озвучка
+        // 1. озвучка: логотип студии + сколько раз её смотрели (как в Anixart)
         col = col.child(theme::section("Озвучка", &p));
-        match &w.types {
-            Load::Ready(types) => {
-                let sel = w.sel_type.as_ref().map(|t| t.id);
+        let types_view: Result<Option<(Vec<Dubber>, Option<i64>)>, String> = match &w.types {
+            Load::Ready(t) => Ok(Some((t.clone(), w.sel_type.as_ref().map(|t| t.id)))),
+            Load::Failed(e) => Err(e.clone()),
+            _ => Ok(None),
+        };
+        match types_view {
+            Ok(Some((types, sel))) => {
                 let mut chips = div().flex().flex_wrap().gap_2();
                 for (i, t) in types.iter().enumerate() {
                     let tc = t.clone();
-                    let label = if t.episodes_count > 0 { format!("{} · {}", t.name, t.episodes_count) } else { t.name.clone() };
-                    chips = chips.child(theme::chip(("type", i), label, sel == Some(t.id), &p).on_click(cx.listener(move |this, _, _, cx| this.select_type(tc.clone(), None, cx))));
+                    let selected = sel == Some(t.id);
+                    let (bg, fg) = if selected { (p.accent, p.on_accent) } else { (p.surface2, p.text) };
+                    let sub = if selected { gpui::Rgba { a: 0.75, ..p.on_accent } } else { p.muted };
+                    let mut meta = format!("{} просм.", compact_count(t.view_count));
+                    if t.episodes_count > 0 {
+                        meta.push_str(&format!(" · {} эп.", t.episodes_count));
+                    }
+                    let logo = self.poster_shaped(&t.icon, 36., 36., true, cx);
+                    chips = chips.child(
+                        div()
+                            .id(("type", i))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .pl_2()
+                            .pr_3()
+                            .py_1()
+                            .rounded_xl()
+                            .bg(bg)
+                            .text_color(fg)
+                            .cursor_pointer()
+                            .child(logo)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(div().text_sm().child(t.name.clone()))
+                                    .child(div().text_xs().text_color(sub).child(meta)),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.select_type(tc.clone(), None, cx))),
+                    );
                 }
                 col = col.child(chips);
             }
-            Load::Failed(e) => col = col.child(self.error_box(e, cx)),
-            _ => col = col.child(self.loading_box(cx)),
+            Err(e) => col = col.child(self.error_box(&e, cx)),
+            Ok(None) => col = col.child(self.loading_box(cx)),
         }
+        let Some(w) = &self.watch else { return col.into_any_element() };
         // 2. источник
         match &w.sources {
             Load::Ready(sources) => {
@@ -930,5 +964,20 @@ impl AniLotApp {
             _ => col = col.child(self.loading_box(cx)),
         }
         col.into_any_element()
+    }
+}
+
+/// 1234 → «1,2 тыс.», 2 500 000 → «2,5 млн»: счётчик просмотров озвучки.
+fn compact_count(n: i32) -> String {
+    let n = n.max(0) as f64;
+    let trim = |s: String| s.replace('.', ",").replace(",0 ", " ");
+    if n >= 1_000_000.0 {
+        trim(format!("{:.1} млн", n / 1_000_000.0))
+    } else if n >= 10_000.0 {
+        format!("{} тыс.", (n / 1000.0) as i64)
+    } else if n >= 1_000.0 {
+        trim(format!("{:.1} тыс.", n / 1000.0))
+    } else {
+        format!("{}", n as i64)
     }
 }

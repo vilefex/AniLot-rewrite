@@ -100,6 +100,55 @@ struct Chip: View {
     }
 }
 
+/// Озвучка: логотип студии, название и число просмотров (как в Anixart).
+struct DubberChip: View {
+    @Environment(\.pal) private var pal
+    let dubber: Dubber
+    var selected = false
+    let action: () -> Void
+
+    private var views: String {
+        let n = dubber.viewCount ?? 0
+        switch n {
+        case 1_000_000...: return String(format: "%.1f млн", Double(n) / 1_000_000).replacingOccurrences(of: ".0 ", with: " ")
+        case 10_000...: return "\(n / 1000) тыс."
+        case 1_000...: return String(format: "%.1f тыс.", Double(n) / 1000).replacingOccurrences(of: ".0 ", with: " ")
+        default: return "\(n)"
+        }
+    }
+
+    var body: some View {
+        let sub = selected ? pal.onAccent.opacity(0.75) : pal.muted
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle().fill(pal.surface)
+                    if let icon = dubber.icon, !icon.isEmpty {
+                        Poster(url: icon, thumb: false)
+                    } else {
+                        Text(String(dubber.name.prefix(1)).uppercased()).font(.system(size: 15, weight: .bold)).foregroundStyle(pal.muted)
+                    }
+                }
+                .frame(width: 36, height: 36)
+                .clipShape(Circle())
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(dubber.name).font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                        .foregroundStyle(selected ? pal.onAccent : pal.text)
+                    HStack(spacing: 3) {
+                        Image(systemName: "eye").font(.system(size: 11))
+                        Text(views).font(.system(size: 12))
+                        if let eps = dubber.episodesCount, eps > 0 { Text("· \(eps) эп.").font(.system(size: 12)) }
+                    }
+                    .foregroundStyle(sub)
+                }
+            }
+            .padding(.leading, 8).padding(.trailing, 12).padding(.vertical, 8)
+            .background(selected ? pal.accent : pal.surface2, in: RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// Строка меню «иконка · заголовок · подзаголовок · ›» (`nav_row` на desktop).
 struct NavRow<Dest: View>: View {
     @Environment(\.pal) private var pal

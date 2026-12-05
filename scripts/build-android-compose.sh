@@ -60,6 +60,14 @@ JNI="$APP/app/src/main/jniLibs/arm64-v8a"
 for lib in libmpv.so libanilot_ffi.so libavcodec.so; do test -f "$JNI/$lib" || { echo "ОШИБКА: $lib не найдена в jniLibs/arm64-v8a" >&2; exit 1; }; done
 ls "$APP/app/src/main/jniLibs" | grep -v '^arm64-v8a$' && { echo "ОШИБКА: в jniLibs есть ABI, которые не собирались" >&2; exit 1; } || true
 verify_elf_deps "$JNI"
+# cargo-ndk мог положить свою libc++_shared.so из NDK 26 поверх копии из NDK mpv-android (r30) — вернуть нужную:
+# libmpv использует символы libc++, которых нет в старой (иначе «Встроенный плеер недоступен: cannot locate symbol …from_chars…»).
+LIBCXX_STASH="$BUILD_ROOT/android-libcxx/libc++_shared.so"
+if [ -f "$JNI/libc++_shared.so" ]; then
+  [ -f "$LIBCXX_STASH" ] || { echo "ОШИБКА: нет $LIBCXX_STASH — удалите build/mpv/android-arm64.done-* и пересоберите libmpv" >&2; exit 1; }
+  cp -v "$LIBCXX_STASH" "$JNI/libc++_shared.so"
+fi
+MPV_NDK_DIR="$(ls -d "$BUILD_ROOT"/src/mpv-android/buildscripts/sdk/android-ndk-* 2>/dev/null | head -1 || true)" verify_libcxx_symbols "$JNI"
 
 # 5. APK
 cd "$APP"

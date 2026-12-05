@@ -87,3 +87,41 @@ verify_elf_deps() { # каталог-с-.so
   done
   [ "$missing" = 0 ] && echo "Зависимости .so в $dir: все на месте"
 }
+
+# Инструмент из NDK (llvm-nm, llvm-readelf…): PATH → NDK, с которым собиралась libmpv (MPV_NDK_DIR) → ANDROID_NDK_HOME.
+find_ndk_tool() { # имя
+  local name="$1" p d
+  p="$(command -v "$name" 2>/dev/null || true)"; [ -n "$p" ] && { echo "$p"; return; }
+  for d in "${MPV_NDK_DIR:-}" "${ANDROID_NDK_HOME:-}"; do
+    [ -n "$d" ] || continue
+    p="$(ls "$d"/toolchains/llvm/prebuilt/*/bin/"$name" 2>/dev/null | head -1 || true)"
+    [ -n "$p" ] && { echo "$p"; return; }
+  done
+  return 0
+}
+
+# Android: libc++_shared.so, упакованная в APK, обязана экспортировать КАЖДЫЙ символ std::__ndk1, который требуют остальные .so.
+# libmpv (mpv-android, NDK r30) использует более новые символы libc++ (например std::__ndk1::__from_chars_floating_point<float>),
+# которых нет в libc++_shared.so из старого NDK (26): APK собирается, но на устройстве `dlopen libmpv.so` падает с
+# «UnsatisfiedLinkError: cannot locate symbol ZNSt6__ndk127__from_chars_floating_pointIfEE…» и плеер недоступен.
+verify_libcxx_symbols() { # каталог-с-.so
+  local dir="$1" cxx="$1/libc++_shared.so" nm f missing=0 tmp
+  [ -f "$cxx" ] || { echo "Зависимости C++: libc++_shared.so не упакована — проверять нечего"; return 0; }
+  nm="$(find_ndk_tool llvm-nm)"
+  [ -n "$nm" ] || { echo "ОШИБКА: нужен llvm-nm (NDK) для проверки символов libc++" >&2; return 1; }
+  tmp="$(mktemp -d)"
+  "$nm" -D --defined-only "$cxx" | awk '{print $NF}' | sort -u > "$tmp/defined"
+  for f in "$dir"/*.so; do
+    [ "$f" = "$cxx" ] && continue
+    { "$nm" -D --undefined-only "$f" | awk '{print $NF}' | grep -E 'St6__ndk1' | sort -u > "$tmp/undef"; } || true
+    comm -23 "$tmp/undef" "$tmp/defined" > "$tmp/missing"
+    if [ -s "$tmp/missing" ]; then
+      echo "ОШИБКА: $(basename "$f") требует символы libc++, которых нет в упакованной libc++_shared.so (она из более старого NDK, чем библиотека):" >&2
+      head -5 "$tmp/missing" >&2
+      missing=1
+    fi
+  done
+  rm -rf "$tmp"
+  [ "$missing" = 0 ] && echo "Символы libc++ в $dir: все найдены в libc++_shared.so"
+  return "$missing"
+}
