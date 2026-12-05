@@ -215,7 +215,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    fun setImmersive(on: Boolean) {
+    fun setPlayerImmersive(on: Boolean) {
         val c = WindowInsetsControllerCompat(window, window.decorView)
         if (on) { c.hide(WindowInsetsCompat.Type.systemBars()); c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE }
         else c.show(WindowInsetsCompat.Type.systemBars())
@@ -244,9 +244,15 @@ class PlayerActivity : ComponentActivity() {
         super.onDestroy()
         val h = handle ?: return
         handle = null
-        // Остановка потоков и mpv_terminate_destroy — вне главного потока. close() дожидается уже идущих attach/detach и
-        // освобождает Surface только после уничтожения mpv. Глобальные поля PlayerLaunch не трогаем: они уже могут принадлежать новому запуску.
-        Thread({ runCatching { h.close() } }, "anilot-player-close").start()
+        // Сначала останавливаем mpv, затем освобождаем UniFFI handle через AutoCloseable.close(). Всё — не на главном потоке.
+        // Глобальные поля PlayerLaunch не трогаем: они уже могут принадлежать новому запуску.
+        Thread({
+            try {
+                h.shutdownPlayer()
+            } finally {
+                h.close()
+            }
+        }, "anilot-player-close").start()
     }
 }
 
@@ -343,7 +349,7 @@ private fun PlayerScreen(h: PlayerHandle, ls: PlayerLaunch.Session, activity: Pl
             delay(100)
         }
     }
-    LaunchedEffect(controls, pip) { activity.setImmersive(!controls || pip) }
+    LaunchedEffect(controls, pip) { activity.setPlayerImmersive(!controls || pip) }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         // Нативная видеоповерхность: SurfaceView → Surface передаётся Rust-рендереру через JNI.
