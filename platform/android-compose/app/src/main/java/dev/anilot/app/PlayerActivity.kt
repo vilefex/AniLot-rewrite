@@ -37,6 +37,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.contentOrNull
 import uniffi.anilot_ffi.PlayerHeader
 import uniffi.anilot_ffi.PlayerHandle
 import uniffi.anilot_ffi.PlayerSessionRequest
@@ -214,7 +215,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    fun setImmersive(on: Boolean) {
+    fun setSystemBarsHidden(hidden: Boolean) {
         val c = WindowInsetsControllerCompat(window, window.decorView)
         if (on) { c.hide(WindowInsetsCompat.Type.systemBars()); c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE }
         else c.show(WindowInsetsCompat.Type.systemBars())
@@ -245,7 +246,7 @@ class PlayerActivity : ComponentActivity() {
         handle = null
         // Остановка потоков и mpv_terminate_destroy — вне главного потока. close() дожидается уже идущих attach/detach и
         // освобождает Surface только после уничтожения mpv. Глобальные поля PlayerLaunch не трогаем: они уже могут принадлежать новому запуску.
-        Thread({ runCatching { h.close() } }, "anilot-player-close").start()
+        Thread({ runCatching { h.shutdown() } }, "anilot-player-close").start()
     }
 }
 
@@ -320,7 +321,7 @@ private fun PlayerScreen(h: PlayerHandle, ls: PlayerLaunch.Session, activity: Pl
             delay(100)
         }
     }
-    LaunchedEffect(controls, pip) { activity.setImmersive(!controls || pip) }
+    LaunchedEffect(controls, pip) { activity.setSystemBarsHidden(!controls || pip) }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         // Нативная видеоповерхность: SurfaceView → Surface передаётся Rust-рендереру через JNI.

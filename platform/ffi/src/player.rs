@@ -860,7 +860,7 @@ impl PlayerHandle {
     ///
     /// Порядок: запрет новых attach → ожидание уже выполняющихся attach/detach/resize (блокировка жизненного цикла) →
     /// `mpv_terminate_destroy` (после него VO заведомо не существует) → только теперь освобождаются нативные поверхности.
-    pub fn close(&self) {
+    pub fn shutdown(&self) {
         {
             let mut slot = lock(&self.slot);
             slot.closed = true;

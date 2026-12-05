@@ -23,9 +23,9 @@ grep -q 'enable-gpl' "$MAIN" || { echo "ОШИБКА: структура MPVKit 
 
 make build platform=ios            # LGPL: аргумент enable-gpl НЕ передаётся
 
-# Результат MPVKit — `release/xcframework/*.xcframework` в корне репозитория (BaseBuild.xcframeworkDirectoryURL),
+# Результат MPVKit — `dist/release/xcframework/*.xcframework` (BaseBuild.xcframeworkDirectoryURL),
 # а не `Sources/*.xcframework`.
-OUT="$SRC/release/xcframework"
+OUT="$SRC/dist/release/xcframework"
 [ -d "$OUT" ] && ls "$OUT"/*.xcframework >/dev/null 2>&1 \
   || { echo "ОШИБКА: XCFramework-ы не найдены в $OUT (структура вывода MPVKit изменилась?). Содержимое release/:" >&2; ls -R "$SRC/release" 2>&1 | head -30 >&2; exit 1; }
 
