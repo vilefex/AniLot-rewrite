@@ -102,6 +102,17 @@ pub trait MpvBackend: Send + Sync {
             "этот бэкенд не поддерживает программный видеовыход".into(),
         ))
     }
+    /// Создаёт GPU-видеовыход: libmpv рисует через OpenGL во внеэкранный буфер, кадр читается в память (поддерживает
+    /// GLSL-шейдеры). **Вызывать из потока отрисовки**: внутри создаётся контекст OpenGL, привязанный к вызывающему потоку,
+    /// и все дальнейшие вызовы рендерера должны идти из него же. Ошибка — GPU/драйвер недоступны, остаётся программный путь.
+    fn create_gl_renderer(
+        &self,
+        _wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Box<dyn SwRenderer>> {
+        Err(crate::error::PlayerError::InvalidArgument(
+            "этот бэкенд не поддерживает OpenGL-видеовыход".into(),
+        ))
+    }
     fn observe(&self, id: u64, name: &str, kind: PropKind) -> Result<()>;
     fn request_log_messages(&self, min_level: &str) -> Result<()>;
     fn wait_event(&self, timeout_secs: f64) -> RawEvent;

@@ -69,11 +69,12 @@ msetup "$BUILD_ROOT/obj/libplacebo-$OS" "$BUILD_ROOT/src/libplacebo" --prefix="$
 meson install -C "$BUILD_ROOT/obj/libplacebo-$OS"
 
 # 4. mpv → только libmpv, без GPL.
+# OpenGL (-Dgl): GPU-рендерер render API нужен для GLSL-шейдеров Anime4K во встроенном плеере desktop.
 FEATURES=(-Dlibmpv=true -Dcplayer=false -Dgpl=false -Dtests=false -Dlua=disabled -Djavascript=disabled -Dmanpage-build=disabled)
 case "$OS" in
-  windows) FEATURES+=(-Dd3d11=enabled -Dwin32-threads=enabled) ;;
-  linux)   FEATURES+=(-Dx11=enabled -Dwayland=enabled -Dvaapi=enabled -Dvulkan=enabled) ;;
-  macos)   FEATURES+=(-Dcocoa=enabled -Dmacos-cocoa-cb=enabled -Dvideotoolbox-gl=enabled) ;;
+  windows) FEATURES+=(-Dd3d11=enabled -Dwin32-threads=enabled -Dgl=enabled -Dgl-win32=enabled) ;;
+  linux)   FEATURES+=(-Dx11=enabled -Dwayland=enabled -Dvaapi=enabled -Dvulkan=enabled -Dgl=enabled -Degl=enabled) ;;
+  macos)   FEATURES+=(-Dcocoa=enabled -Dmacos-cocoa-cb=enabled -Dvideotoolbox-gl=enabled -Dgl=enabled) ;;
 esac
 msetup "$BUILD_ROOT/obj/mpv-$OS" "$BUILD_ROOT/src/mpv" --prefix="$PREFIX" --libdir=lib --buildtype=release "${FEATURES[@]}"
 meson configure "$BUILD_ROOT/obj/mpv-$OS" | grep -E '^[[:space:]]*gpl[[:space:]]+false' >/dev/null \

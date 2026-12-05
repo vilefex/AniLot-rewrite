@@ -262,6 +262,8 @@ pub(crate) struct Engine {
     pub queue: Mutex<Option<Sender<Cmd>>>,
     /// Счётчик изменений видеовыхода + условная переменная: будит ожидающего подтверждения `release_video_output`.
     pub vo_signal: (Mutex<u64>, std::sync::Condvar),
+    /// Видео рисует GPU-рендерер libmpv через OpenGL (`vo=libmpv`, невидимый контекст): GLSL-шейдеры доступны.
+    pub gl_video: std::sync::atomic::AtomicBool,
 }
 
 impl Engine {
@@ -282,6 +284,7 @@ impl Engine {
             shader_dir: Mutex::new(shader_dir),
             queue: Mutex::new(None),
             vo_signal: (Mutex::new(0), std::sync::Condvar::new()),
+            gl_video: std::sync::atomic::AtomicBool::new(false),
         })
     }
 

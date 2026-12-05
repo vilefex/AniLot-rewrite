@@ -1076,6 +1076,11 @@ impl gpui::Render for AniLotApp {
 
         // Размеры окна нужны до построения экрана: от них зависят сетки (на ПК).
         self.update_layout(window);
+        // Полноэкранный режим окна определяет раскладку экрана видео (см. `render_video_fullscreen`).
+        let fullscreen = window.is_fullscreen();
+        if let Some(e) = self.embedded.as_mut() {
+            e.set_fullscreen(fullscreen);
+        }
         // Ушли с экрана видео (назад, другая вкладка) — освобождаем плеер.
         if self.embedded.is_some() && !matches!(self.stack.last(), Some(Screen::Video)) {
             self.close_embedded(cx);
@@ -1087,6 +1092,10 @@ impl gpui::Render for AniLotApp {
             None => self.render_tab(cx),
         };
 
+        // ПК, полный экран плеера: без боковой панели и отступов — видео занимает всё окно.
+        if !mobile && fullscreen && matches!(screen, Some(Screen::Video)) && self.embedded.is_some() {
+            return div().size_full().bg(gpui::rgb(0x000000)).child(body).into_any_element();
+        }
         // ПК: боковая панель + контент во всю ширину окна (см. `desktop.rs`).
         if !mobile {
             return self.render_desktop_shell(window, body, cx);

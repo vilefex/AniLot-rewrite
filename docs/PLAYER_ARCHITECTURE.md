@@ -38,7 +38,16 @@
 * `hwdec` — только `-copy` варианты (`d3d11va-copy`, `vaapi-copy`/`nvdec-copy`, `videotoolbox-copy`): zero-copy требует GPU-контекста mpv.
   Если аппаратный декодер недоступен, mpv сам переходит на программный.
 * Порядок завершения: поток отрисовки освобождает `mpv_render_context` и только потом вызывается `mpv_terminate_destroy`.
-* **Ограничение:** шейдеры Anime4K (GLSL) исполняет только GPU-видеовыход, в desktop-плеере они недоступны (на Android/iOS работают).
+* **Шейдеры Anime4K на desktop.** GLSL исполняет только GPU-рендерер, поэтому при `InitOptions::gpu_video` libmpv рисует через
+  **OpenGL render API** во внеэкранный буфер: `glctx.rs` создаёт невидимый контекст (Linux — EGL surfaceless/pbuffer, Windows — WGL на скрытом окне,
+  macOS — CGL core 3.2) **в потоке `anilot-mpv-video`**, `LibGlRenderer` рисует в FBO (`FLIP_Y`) и читает кадр `glReadPixels(BGRA)` в тот же слот `VideoOutput`.
+  Не удалось создать контекст/FBO/`mpv_render_context` (нет GPU, драйвер, libmpv без OpenGL) — автоматически остаётся программный рендерер,
+  `PlayerController::gpu_video()` возвращает `false`, а панель «Шейдеры» объясняет причину. `ANILOT_SOFTWARE_VIDEO=1` принудительно включает программный путь.
+  libmpv для desktop собирается с `-Dgl=enabled` (`scripts/build-mpv/desktop.sh`). **Проверено:** модульные тесты на `FakeMpv` (`gpu_video_*`), `cargo check` для Linux/Windows/macOS-варианта `glctx.rs`;
+  реальный контекст OpenGL и картинка с шейдерами на настоящем GPU автором патча **не проверялись**.
+* **Полный экран.** `window.toggle_fullscreen()` меняет только окно, а раскладка экрана видео раньше оставалась прежней (фиксированная высота, боковая панель).
+  Теперь при `window.is_fullscreen()` оболочка с боковой панелью не строится: видео занимает всё окно, управление — поверх видео и скрывается через 3 с без движения мыши;
+  выход — `Esc`, `F`/`F11`, кнопка «Выйти из полного экрана», двойной клик.
 * **Проверено:** модульные тесты на `FakeMpv` (`software_video_*`) и тест на **настоящей libmpv** (`libmpv_smoke::real_libmpv_renders_frames_into_memory`:
   кадры не чёрные, альфа 255, ≥10 к/с, смена размера, перемотка на паузе, завершение без зависания); порядок каналов BGRA проверен на чистом красном.
   Вывод на экран средствами GPUI на реальном дисплее автором патча не проверялся.

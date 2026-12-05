@@ -16,6 +16,7 @@ mod queue;
 
 pub mod backend;
 pub mod error;
+pub mod glctx;
 #[cfg(any(test, feature = "testing"))]
 pub mod fake;
 pub mod libmpv;

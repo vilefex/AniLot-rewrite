@@ -8,6 +8,7 @@
 //! и поздний вызов вернёт [`PlayerError::Closed`], а не обратится к освобождённой памяти.
 
 use crate::backend::{EndReason, MpvBackend, PropKind, PropValue, RawEvent, SwRenderer};
+use crate::glctx::GlContext;
 use crate::error::{PlayerError, Result};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::sync::{Arc, RwLock};
@@ -95,6 +96,9 @@ struct RenderParam {
 }
 
 const RENDER_PARAM_API_TYPE: c_int = 1;
+const RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
+const RENDER_PARAM_OPENGL_FBO: c_int = 3;
+const RENDER_PARAM_FLIP_Y: c_int = 4;
 const RENDER_PARAM_SW_SIZE: c_int = 17;
 const RENDER_PARAM_SW_FORMAT: c_int = 18;
 const RENDER_PARAM_SW_STRIDE: c_int = 19;
@@ -548,6 +552,39 @@ impl MpvBackend for LibMpv {
         Ok(Box::new(LibSwRenderer { fns, ctx, wake: wake_ptr }))
     }
 
+    fn create_gl_renderer(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Box<dyn SwRenderer>> {
+        // Контекст OpenGL привязывается к ЭТОМУ потоку (потоку отрисовки): `mpv_render_context_create/_render/_free`
+        // обязаны вызываться с активным контекстом.
+        let gl_ctx = Box::new(GlContext::new()?);
+        let gl = GlFns::load(&gl_ctx)?;
+        let (tex, fbo) = unsafe { gl.make_target(16, 16)? };
+        let fns = self.api.render;
+        let wake_ptr = Box::into_raw(Box::new(wake)) as *mut c_void;
+        let release_wake = |p: *mut c_void| drop(unsafe { Box::from_raw(p as *mut Arc<dyn Fn() + Send + Sync>) });
+        let mut ctx: RenderCtx = std::ptr::null_mut();
+        let created = self.with(|h| {
+            let api_type = c"opengl";
+            let mut init = OpenGlInitParams {
+                get_proc_address: gl_get_proc_address,
+                ctx: &*gl_ctx as *const GlContext as *mut c_void,
+            };
+            let mut params = [
+                RenderParam { kind: RENDER_PARAM_API_TYPE, data: api_type.as_ptr() as *mut c_void },
+                RenderParam { kind: RENDER_PARAM_OPENGL_INIT_PARAMS, data: &mut init as *mut OpenGlInitParams as *mut c_void },
+                RenderParam { kind: 0, data: std::ptr::null_mut() },
+            ];
+            let code = unsafe { (fns.create)(&mut ctx, h, params.as_mut_ptr()) };
+            self.check(code)
+        });
+        if let Err(e) = created {
+            unsafe { gl.delete_target(tex, fbo) };
+            release_wake(wake_ptr);
+            return Err(e);
+        }
+        unsafe { (fns.set_update_callback)(ctx, Some(on_render_update), wake_ptr) };
+        Ok(Box::new(LibGlRenderer { fns, ctx, wake: wake_ptr, gl, tex, fbo, size: (16, 16), _gl_ctx: gl_ctx }))
+    }
+
     fn observe(&self, id: u64, name: &str, kind: PropKind) -> Result<()> {
         let n = cstr(name)?;
         let format = match kind {
@@ -706,6 +743,177 @@ impl Drop for LibMpv {
     }
 }
 
+#[repr(C)]
+struct OpenGlInitParams {
+    get_proc_address: unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void,
+    ctx: *mut c_void,
+}
+
+#[repr(C)]
+struct OpenGlFbo {
+    fbo: c_int,
+    w: c_int,
+    h: c_int,
+    internal_format: c_int,
+}
+
+/// `mpv_opengl_init_params::get_proc_address`: `ctx` — указатель на [`GlContext`] рендерера.
+unsafe extern "C" fn gl_get_proc_address(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    if ctx.is_null() || name.is_null() {
+        return std::ptr::null_mut();
+    }
+    (*(ctx as *const GlContext)).proc_address(CStr::from_ptr(name))
+}
+
+const GL_TEXTURE_2D: u32 = 0x0DE1;
+const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+const GL_LINEAR: i32 = 0x2601;
+const GL_RGBA: u32 = 0x1908;
+const GL_RGBA8: i32 = 0x8058;
+const GL_BGRA: u32 = 0x80E1;
+const GL_UNSIGNED_BYTE: u32 = 0x1401;
+const GL_FRAMEBUFFER: u32 = 0x8D40;
+const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
+const GL_PACK_ALIGNMENT: u32 = 0x0D05;
+
+/// Функции OpenGL, нужные для внеэкранного буфера и чтения пикселей (остальное делает сам libmpv).
+struct GlFns {
+    gen_textures: unsafe extern "system" fn(i32, *mut u32),
+    delete_textures: unsafe extern "system" fn(i32, *const u32),
+    bind_texture: unsafe extern "system" fn(u32, u32),
+    tex_parameteri: unsafe extern "system" fn(u32, u32, i32),
+    tex_image_2d: unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const c_void),
+    gen_framebuffers: unsafe extern "system" fn(i32, *mut u32),
+    delete_framebuffers: unsafe extern "system" fn(i32, *const u32),
+    bind_framebuffer: unsafe extern "system" fn(u32, u32),
+    framebuffer_texture_2d: unsafe extern "system" fn(u32, u32, u32, u32, i32),
+    check_framebuffer_status: unsafe extern "system" fn(u32) -> u32,
+    pixel_storei: unsafe extern "system" fn(u32, i32),
+    read_pixels: unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, *mut c_void),
+}
+
+impl GlFns {
+    fn load(ctx: &GlContext) -> Result<GlFns> {
+        macro_rules! f {
+            ($name:literal) => {{
+                let p = ctx.proc_address($name);
+                if p.is_null() {
+                    return Err(PlayerError::Mpv(format!("OpenGL: нет функции {}", $name.to_string_lossy())));
+                }
+                unsafe { std::mem::transmute(p) }
+            }};
+        }
+        Ok(GlFns {
+            gen_textures: f!(c"glGenTextures"),
+            delete_textures: f!(c"glDeleteTextures"),
+            bind_texture: f!(c"glBindTexture"),
+            tex_parameteri: f!(c"glTexParameteri"),
+            tex_image_2d: f!(c"glTexImage2D"),
+            gen_framebuffers: f!(c"glGenFramebuffers"),
+            delete_framebuffers: f!(c"glDeleteFramebuffers"),
+            bind_framebuffer: f!(c"glBindFramebuffer"),
+            framebuffer_texture_2d: f!(c"glFramebufferTexture2D"),
+            check_framebuffer_status: f!(c"glCheckFramebufferStatus"),
+            pixel_storei: f!(c"glPixelStorei"),
+            read_pixels: f!(c"glReadPixels"),
+        })
+    }
+
+    unsafe fn alloc(&self, tex: u32, w: u32, h: u32) {
+        (self.bind_texture)(GL_TEXTURE_2D, tex);
+        (self.tex_image_2d)(GL_TEXTURE_2D, 0, GL_RGBA8, w as i32, h as i32, 0, GL_RGBA, GL_UNSIGNED_BYTE, std::ptr::null());
+    }
+
+    /// Текстура RGBA8 + FBO. Контекст должен быть текущим.
+    unsafe fn make_target(&self, w: u32, h: u32) -> Result<(u32, u32)> {
+        let (mut tex, mut fbo) = (0u32, 0u32);
+        (self.gen_textures)(1, &mut tex);
+        (self.bind_texture)(GL_TEXTURE_2D, tex);
+        (self.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        (self.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        self.alloc(tex, w, h);
+        (self.gen_framebuffers)(1, &mut fbo);
+        (self.bind_framebuffer)(GL_FRAMEBUFFER, fbo);
+        (self.framebuffer_texture_2d)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        if (self.check_framebuffer_status)(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE {
+            self.delete_target(tex, fbo);
+            return Err(PlayerError::Mpv("OpenGL: внеэкранный буфер (FBO) не создан".into()));
+        }
+        Ok((tex, fbo))
+    }
+
+    unsafe fn delete_target(&self, tex: u32, fbo: u32) {
+        (self.bind_framebuffer)(GL_FRAMEBUFFER, 0);
+        (self.delete_framebuffers)(1, &fbo);
+        (self.delete_textures)(1, &tex);
+    }
+}
+
+/// GPU-видеовыход: libmpv рисует через OpenGL (с GLSL-шейдерами) в FBO, кадр читается в память. Живёт в потоке отрисовки;
+/// контекст OpenGL (`_gl_ctx`) освобождается последним — после `mpv_render_context_free` и удаления буфера.
+struct LibGlRenderer {
+    fns: RenderFns,
+    ctx: RenderCtx,
+    wake: *mut c_void,
+    gl: GlFns,
+    tex: u32,
+    fbo: u32,
+    size: (u32, u32),
+    _gl_ctx: Box<GlContext>,
+}
+
+unsafe impl Send for LibGlRenderer {}
+
+impl SwRenderer for LibGlRenderer {
+    fn update(&self) -> u64 {
+        unsafe { (self.fns.update)(self.ctx) }
+    }
+
+    fn render(&mut self, w: u32, h: u32, buf: &mut [u8]) -> Result<()> {
+        let need = w as usize * h as usize * 4;
+        if w == 0 || h == 0 || buf.len() < need {
+            return Err(PlayerError::InvalidArgument("буфер кадра меньше w*h*4".into()));
+        }
+        unsafe {
+            if self.size != (w, h) {
+                self.gl.alloc(self.tex, w, h);
+                self.size = (w, h);
+            }
+            (self.gl.bind_framebuffer)(GL_FRAMEBUFFER, self.fbo);
+            let mut fbo = OpenGlFbo { fbo: self.fbo as c_int, w: w as c_int, h: h as c_int, internal_format: GL_RGBA8 };
+            // OpenGL хранит строки снизу вверх, а нам нужен кадр сверху вниз: просим libmpv рисовать перевёрнутым.
+            let mut flip: c_int = 1;
+            let mut params = [
+                RenderParam { kind: RENDER_PARAM_OPENGL_FBO, data: &mut fbo as *mut OpenGlFbo as *mut c_void },
+                RenderParam { kind: RENDER_PARAM_FLIP_Y, data: &mut flip as *mut c_int as *mut c_void },
+                RenderParam { kind: 0, data: std::ptr::null_mut() },
+            ];
+            let code = (self.fns.render)(self.ctx, params.as_mut_ptr());
+            if code < 0 {
+                return Err(PlayerError::Mpv(format!("mpv_render_context_render: {code}")));
+            }
+            (self.gl.bind_framebuffer)(GL_FRAMEBUFFER, self.fbo);
+            (self.gl.pixel_storei)(GL_PACK_ALIGNMENT, 1);
+            (self.gl.read_pixels)(0, 0, w as i32, h as i32, GL_BGRA, GL_UNSIGNED_BYTE, buf.as_mut_ptr() as *mut c_void);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LibGlRenderer {
+    fn drop(&mut self) {
+        // Контекст OpenGL ещё текущий в этом потоке: libmpv освобождает свои GL-объекты внутри `free`.
+        unsafe {
+            (self.fns.set_update_callback)(self.ctx, None, std::ptr::null_mut());
+            (self.fns.free)(self.ctx);
+            self.gl.delete_target(self.tex, self.fbo);
+            drop(Box::from_raw(self.wake as *mut Arc<dyn Fn() + Send + Sync>));
+        }
+    }
+}
+
 /// Android: сообщает FFmpeg (libavcodec) `JavaVM`, без чего не работает аппаратный `mediacodec`.
 /// Вызывается из `JNI_OnLoad` после `System.loadLibrary("mpv")`.
 #[cfg(feature = "dynamic")]
@@ -720,6 +928,23 @@ pub fn set_java_vm(vm: *mut c_void) -> Result<()> {
     std::mem::forget(lib);
     if code < 0 {
         return Err(PlayerError::Mpv(format!("av_jni_set_java_vm: {code}")));
+    }
+    Ok(())
+}
+
+/// Android: передаёт FFmpeg `Context` приложения (`av_jni_set_android_app_ctx`) — как `prepare_environment()` в mpv-android.
+/// `ctx` — глобальная JNI-ссылка на `android.content.Context`, которая должна жить до конца процесса.
+#[cfg(feature = "dynamic")]
+pub fn set_android_app_ctx(ctx: *mut c_void) -> Result<()> {
+    let lib = unsafe { libloading::Library::new("libavcodec.so") }
+        .map_err(|e| PlayerError::LibraryNotFound(e.to_string()))?;
+    let f: unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int =
+        *unsafe { lib.get(b"av_jni_set_android_app_ctx\0") }
+            .map_err(|e| PlayerError::IncompatibleLibrary(e.to_string()))?;
+    let code = unsafe { f(ctx, std::ptr::null_mut()) };
+    std::mem::forget(lib);
+    if code < 0 {
+        return Err(PlayerError::Mpv(format!("av_jni_set_android_app_ctx: {code}")));
     }
     Ok(())
 }

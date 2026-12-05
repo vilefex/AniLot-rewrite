@@ -58,6 +58,30 @@ mod android {
         JNI_VERSION_1_6
     }
 
+    /// Передаёт FFmpeg `Context` приложения (`av_jni_set_android_app_ctx`). Ссылка намеренно не освобождается:
+    /// FFmpeg хранит указатель до конца процесса.
+    #[no_mangle]
+    pub extern "system" fn Java_dev_anilot_app_PlayerNative_nativeSetAppContext(
+        env: JNIEnv,
+        _class: JClass,
+        ctx: JObject,
+    ) -> jboolean {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let global = env.new_global_ref(&ctx).ok()?;
+            let ptr = global.as_obj().as_raw() as *mut c_void;
+            let ok = anilot_player::libmpv::set_android_app_ctx(ptr).is_ok();
+            if ok {
+                std::mem::forget(global);
+            }
+            Some(ok)
+        }));
+        if matches!(r, Ok(Some(true))) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
     /// `surfaceCreated` (главный поток): запоминает «поколение» поверхности. Только атомарное чтение — без блокировок и без mpv.
     /// Значение нужно передать в `nativeAttachSurface`: если до начала attach придёт `surfaceDestroyed`, attach откажется
     /// использовать уже уничтоженную `Surface`.

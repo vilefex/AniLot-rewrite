@@ -525,5 +525,5 @@ AniSkip, сохранение позиции, автопереход. Подро
 **Desktop:** видео рисует libmpv *в память* (render API `sw`), а AniLot выводит кадры **внутри своего окна** как обычное
 изображение GPUI — без нативного дочернего окна, без отдельного окна mpv на Wayland/macOS, без мерцания и артефактов.
 libmpv загружается во время работы: Linux — `sudo apt install libmpv2`; macOS — `brew install mpv`; Windows — `libmpv-2.dll`
-лежит рядом с `anilot.exe`. Шейдеры Anime4K (GLSL) требуют GPU-видеовыхода, поэтому в desktop-плеере недоступны.
+лежит рядом с `anilot.exe`. Шейдеры Anime4K (GLSL) на desktop работают через OpenGL-рендерер libmpv во внеэкранный буфер (невидимый контекст OpenGL); если контекст создать не удалось, плеер переходит на программный рендерер, и шейдеры недоступны. `ANILOT_SOFTWARE_VIDEO=1` принудительно включает программный путь.
 Сборка libmpv для Android/iOS: `scripts/build-mpv/` (версии зафиксированы в `versions.env`, LGPL-сборка).

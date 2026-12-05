@@ -468,6 +468,10 @@ fn refresh_video(e: &Engine) {
 
 /// GPU-бэкенд текущего видеовыхода (для таблицы совместимости шейдеров).
 pub(crate) fn gpu_backend(e: &Engine) -> GpuBackend {
+    // `vo=libmpv` с OpenGL-рендерером: у mpv нет `gpu-api`, но бэкенд известен — OpenGL.
+    if e.gl_video.load(std::sync::atomic::Ordering::Acquire) {
+        return GpuBackend::OpenGl;
+    }
     let api = lock(&e.core).snap.video.gpu_api.clone();
     let ctx = get(e, "current-gpu-context").unwrap_or_default();
     GpuBackend::detect(&api, &ctx)

@@ -29,8 +29,13 @@ pub struct InitOptions {
     /// Видео рисуется libmpv в память (`vo=libmpv`, render API `sw`) и показывается самим интерфейсом внутри
     /// окна приложения ([`PlayerController::video`]). Никаких нативных окон и поверхностей, поэтому нет
     /// «воздушного пространства» и артефактов, а Wayland и macOS работают так же, как Windows и X11.
-    /// Шейдеры Anime4K (GLSL) в этом режиме недоступны — их исполняет только GPU-видеовыход.
+    /// Шейдеры Anime4K (GLSL) работают только при [`InitOptions::gpu_video`] (и успешном создании контекста OpenGL).
     pub software_video: bool,
+    /// В режиме [`InitOptions::software_video`] пробовать GPU-рендерер: libmpv рисует через OpenGL во внеэкранный буфер
+    /// (невидимый контекст, см. [`crate::glctx`]), кадр читается в память. Это единственный путь, на котором работают
+    /// GLSL-шейдеры Anime4K. Не удалось создать контекст — тихо остаётся программный рендерер (шейдеры недоступны).
+    /// Переменная окружения `ANILOT_SOFTWARE_VIDEO=1` отключает GPU-путь.
+    pub gpu_video: bool,
     /// Каталог с GLSL-шейдерами Anime4K (ресурсы приложения).
     pub shader_dir: PathBuf,
     /// Дополнительные опции mpv (перекрывают базовые).
@@ -90,24 +95,62 @@ impl PlayerController {
         backend.initialize()?;
         events::register(backend.as_ref())?;
 
-        // Программный видеовыход создаётся сразу после initialize и до открытия файла.
+        // Видеовыход создаётся сразу после initialize и до открытия файла.
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut gl_video = false;
+        let mut video_thread: Option<JoinHandle<()>> = None;
         let video = if init.software_video {
             let out = VideoOutput::new();
             let wake_out = out.clone();
-            let renderer = match backend.create_sw_renderer(Arc::new(move || wake_out.signal())) {
-                Ok(r) => r,
-                Err(e) => {
-                    backend.shutdown();
-                    return Err(e);
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_out.signal());
+            let prefer_gpu = init.gpu_video && std::env::var_os("ANILOT_SOFTWARE_VIDEO").is_none();
+            if prefer_gpu {
+                // GPU-путь: контекст OpenGL привязывается к потоку отрисовки, поэтому рендерер создаётся ВНУТРИ потока.
+                let (tx, rx) = std::sync::mpsc::channel::<bool>();
+                let (b, w, o, st) = (backend.clone(), wake.clone(), out.clone(), stop.clone());
+                let spawned = std::thread::Builder::new().name("anilot-mpv-video".into()).spawn(move || match b.create_gl_renderer(w) {
+                    Ok(renderer) => {
+                        let _ = tx.send(true);
+                        swvideo::run(renderer, o, st);
+                    }
+                    Err(_) => {
+                        let _ = tx.send(false);
+                    }
+                });
+                if let Ok(handle) = spawned {
+                    if rx.recv().unwrap_or(false) {
+                        gl_video = true;
+                        video_thread = Some(handle);
+                    } else {
+                        let _ = handle.join(); // поток уже завершился: GPU-путь недоступен
+                    }
                 }
-            };
-            Some((out, renderer))
+            }
+            if video_thread.is_none() {
+                // Программный путь: кадры BGRA рисует сам libmpv на CPU.
+                let renderer = match backend.create_sw_renderer(wake) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        backend.shutdown();
+                        return Err(e);
+                    }
+                };
+                let (o, st) = (out.clone(), stop.clone());
+                match std::thread::Builder::new().name("anilot-mpv-video".into()).spawn(move || swvideo::run(renderer, o, st)) {
+                    Ok(handle) => video_thread = Some(handle),
+                    Err(e) => {
+                        backend.shutdown();
+                        return Err(PlayerError::Io(e.to_string()));
+                    }
+                }
+            }
+            Some(out)
         } else {
             None
         };
 
         let engine = Engine::new(backend, settings, store, platform, init.shader_dir.clone());
-        let stop = Arc::new(AtomicBool::new(false));
+        engine.gl_video.store(gl_video, Ordering::Release);
 
         let e2 = engine.clone();
         let queue = CommandQueue::spawn("anilot-mpv-commands", move |cmd| commands::run(&e2, cmd))
@@ -121,18 +164,8 @@ impl PlayerController {
             .map_err(|e| PlayerError::Io(e.to_string()))?;
 
         let mut threads = vec![queue.handle, ev];
-        let video_out = match video {
-            Some((out, renderer)) => {
-                let (o2, s2) = (out.clone(), stop.clone());
-                let handle = std::thread::Builder::new()
-                    .name("anilot-mpv-video".into())
-                    .spawn(move || swvideo::run(renderer, o2, s2))
-                    .map_err(|e| PlayerError::Io(e.to_string()))?;
-                threads.push(handle);
-                Some(out)
-            }
-            None => None,
-        };
+        threads.extend(video_thread);
+        let video_out = video;
 
         Ok(Self {
             inner: Arc::new(Inner {
@@ -166,6 +199,11 @@ impl PlayerController {
         } else {
             Err(PlayerError::Closed)
         }
+    }
+
+    /// `true` — видео рисует GPU-рендерер (OpenGL, шейдеры доступны); `false` — программный рендерер или нативная поверхность.
+    pub fn gpu_video(&self) -> bool {
+        self.inner.engine.gl_video.load(Ordering::Acquire)
     }
 
     /// Видео для интерфейса (только при [`InitOptions::software_video`]): размер области и готовые кадры.

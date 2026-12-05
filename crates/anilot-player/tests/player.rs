@@ -1310,6 +1310,39 @@ fn software_video_delivers_opaque_frames_and_follows_size() {
 }
 
 #[test]
+fn gpu_video_falls_back_to_software_when_opengl_is_unavailable() {
+    // Машина без OpenGL: контекст не создаётся — плеер остаётся на программном рендерере и продолжает показывать кадры.
+    let fake = Arc::new(FakeMpv::new());
+    let init = InitOptions { platform: Some(Platform::Linux), software_video: true, gpu_video: true, ..Default::default() };
+    let c = PlayerController::new(fake.clone(), PlayerSettings::default(), None, init).expect("controller");
+    assert!(!c.gpu_video(), "без OpenGL шейдеры недоступны");
+    let video = c.video().expect("видеовыход");
+    video.set_target_size(64, 36);
+    wait_frame(&video, 64, 36);
+    c.shutdown();
+    assert!(fake.is_closed());
+}
+
+#[test]
+fn gpu_video_uses_opengl_renderer_and_reports_opengl_backend_for_shaders() {
+    let fake = Arc::new(FakeMpv::new());
+    fake.set_gl_available(true);
+    let init = InitOptions { platform: Some(Platform::Linux), software_video: true, gpu_video: true, ..Default::default() };
+    let c = PlayerController::new(fake.clone(), PlayerSettings::default(), None, init).expect("controller");
+    assert!(c.gpu_video());
+    assert_eq!(fake.option("vo").as_deref(), Some("libmpv"));
+    let video = c.video().expect("видеовыход");
+    video.set_target_size(64, 36);
+    wait_frame(&video, 64, 36);
+    // Для таблицы совместимости шейдеров бэкенд известен — OpenGL, а не «не определён».
+    let id = c.shader_profiles().first().map(|p| p.id.clone()).expect("профили Anime4K");
+    assert_eq!(c.shader_compat(&id), Some(anilot_player::shaders::Compat::Supported));
+    assert!(!matches!(c.shader_compat(&id), Some(anilot_player::shaders::Compat::Unverified(_))));
+    c.shutdown();
+    assert!(fake.is_closed());
+}
+
+#[test]
 fn software_video_is_absent_by_default() {
     let (c, fake) = make(PlayerSettings::default(), None);
     assert!(c.video().is_none());

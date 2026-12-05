@@ -141,6 +141,11 @@ final class PlayerModel: ObservableObject {
     private var surfaceBusy = false
     private var attachFailed = false
     private var wantVideo = true
+    /// Приложение в фоне (видео отключено намеренно) — отдельно от временного отключения при повороте.
+    private var inBackground = false
+    /// Идёт «обновление» поверхности после поворота: видео отключается и подключается заново.
+    private var refreshingSurface = false
+    private var resizeTask: Task<Void, Never>?
     private let surfaceQueue = DispatchQueue(label: "dev.anilot.player.surface", qos: .userInitiated)
 
     init(_ request: PlayerLaunch, step: ((Int64, Int) async -> PlayerLaunch?)?, onWatched: ((Int64) -> Void)?) {
@@ -280,8 +285,29 @@ final class PlayerModel: ObservableObject {
 
     /// Фон: видеовыход отключается (звук продолжает играть, состояние паузы не меняется). Возврат: видео подключается снова.
     func scenePhaseChanged(_ background: Bool) {
-        wantVideo = !background
+        inBackground = background
+        wantVideo = !background && !refreshingSurface
         if !background { attachFailed = false }
+        syncSurface()
+    }
+
+    /// Размер вида изменился (поворот, split view). Контекст `moltenvk` в mpv читает `drawableSize` слоя ТОЛЬКО при реконфигурации
+    /// видеовыхода (обработчика изменения размера в нём нет — `control` возвращает VO_NOTIMPL), поэтому после поворота mpv продолжал
+    /// считать окно прежним и рисовал картинку со смещением («уезжала вниз»). Решение: после того как размер перестал меняться,
+    /// видеовыход пересоздаётся (`vid=no` → `vid=auto`, как при уходе в фон) — mpv заново читает размер слоя.
+    func surfaceResized() {
+        resizeTask?.cancel()
+        resizeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)   // дождаться конца анимации поворота
+            guard !Task.isCancelled, let self else { return }
+            self.refreshSurface()
+        }
+    }
+
+    private func refreshSurface() {
+        guard !closed, !inBackground, surfaceState == .attached else { return }
+        refreshingSurface = true
+        wantVideo = false
         syncSurface()
     }
 
@@ -326,6 +352,7 @@ final class PlayerModel: ObservableObject {
         surfaceBusy = false
         if closed { return }
         if ok { surfaceState = .attached } else {
+            if refreshingSurface { refreshingSurface = false; wantVideo = !inBackground }
             attachFailed = true       // без бесконечных повторов: следующая попытка — при возврате из фона / новом View
             surfaceState = surfaceState == .stuck ? .stuck : .none
             message = handle.surfaceError() ?? "Не удалось запустить libmpv"
@@ -337,6 +364,12 @@ final class PlayerModel: ObservableObject {
         surfaceBusy = false
         if closed { return }
         surfaceState = confirmed ? .detached : .stuck   // .stuck: слой остаётся у модели до close()
+        if refreshingSurface {
+            // Временное отключение после поворота закончилось: подключаем тот же слой снова (размер читается заново).
+            refreshingSurface = false
+            wantVideo = !inBackground
+            attachFailed = false
+        }
         syncSurface()
     }
 
@@ -345,6 +378,7 @@ final class PlayerModel: ObservableObject {
         guard !closed else { return }
         closed = true
         poller?.cancel()
+        resizeTask?.cancel()
         let h = handle
         // Замыкание САМО удерживает всё, что может использовать mpv: PlayerModel (и слабая ссылка `self`) может быть уничтожен
         // раньше, чем завершится `mpv_terminate_destroy`, и вместе с моделью исчез бы CAMetalLayer.
@@ -377,7 +411,10 @@ private final class LayerHold: @unchecked Sendable {
 final class MetalView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     var onReady: ((CAMetalLayer) -> Void)?
+    /// Размер вида изменился после первого подключения (поворот).
+    var onResize: (() -> Void)?
     private var configured = false
+    private var lastBounds = CGSize.zero
 
     private var metal: CAMetalLayer { layer as! CAMetalLayer }
 
@@ -390,6 +427,7 @@ final class MetalView: UIView {
             l.pixelFormat = .bgra8Unorm
             l.framebufferOnly = true
             l.presentsWithTransaction = false
+            l.contentsGravity = .resize
             // MoltenVK-бэкенд MPVKit рисует в SDR bgra8: режим EDR/HDR слоя не включаем, чтобы не получить несовпадение цветового пространства.
             if #available(iOS 16.0, *) { l.wantsExtendedDynamicRangeContent = false }
         }
@@ -400,6 +438,9 @@ final class MetalView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         updateDrawableSize()
+        let size = bounds.size
+        if lastBounds != .zero, lastBounds != size, size.width > 1, size.height > 1 { onResize?() }
+        if size.width > 1, size.height > 1 { lastBounds = size }
     }
 
     /// Размер drawable в пикселях: не нулевой (нулевой размер ломает swapchain MoltenVK при повороте/сворачивании) и в масштабе экрана окна.
@@ -427,6 +468,7 @@ struct MPVSurface: UIViewRepresentable {
             // Модель удерживает слой и подключает его в фоновой очереди (создание mpv и Vulkan — не на главном потоке).
             Task { @MainActor in coordinator.model?.viewReady(layer) }
         }
+        v.onResize = { Task { @MainActor in coordinator.model?.surfaceResized() } }
         return v
     }
 
@@ -448,7 +490,8 @@ struct PlayerScreen: View {
     @Environment(\.scenePhase) private var phase
     @State private var controls = true
     @State private var lastTouch = Date()
-    @State private var panel = ""
+    @State private var settingsOpen = false
+    @State private var settingsPage = ""
     @State private var seeking: Double?
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
@@ -457,6 +500,7 @@ struct PlayerScreen: View {
             Color.black.ignoresSafeArea()
             MPVSurface(model: model).ignoresSafeArea()
             gestureLayer
+            skipButton
             if model.snap.state == "Loading" || model.snap.state == "Buffering" { ProgressView().tint(.orange).scaleEffect(1.5) }
             if let err = model.message ?? model.snap.error {
                 Text(err).foregroundStyle(.red).padding(10).background(.black.opacity(0.8)).cornerRadius(8)
@@ -468,7 +512,7 @@ struct PlayerScreen: View {
         .onAppear { model.start() }
         .onDisappear { model.close() }
         .onReceive(timer) { _ in
-            if controls, model.snap.playing, panel.isEmpty, Date().timeIntervalSince(lastTouch) > 3.5 { withAnimation { controls = false } }
+            if controls, model.snap.playing, !settingsOpen, Date().timeIntervalSince(lastTouch) > 3.5 { withAnimation { controls = false } }
         }
         // Без GPU в фоне: видеовыход отключается и подтверждается (звук продолжает играть), при возврате тот же/новый слой
         // подключается снова. Пауза/воспроизведение не трогаются: выбор пользователя сохраняется.
@@ -510,102 +554,216 @@ struct PlayerScreen: View {
         return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%d:%02d", t / 60, t % 60)
     }
 
+    // MARK: Управление (как в обычных плеерах: минимум на экране, всё остальное — в «Настройках»)
+
     private var overlay: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button("‹ Назад") { dismiss() }
-                Text(model.current.title).lineLimit(1).font(.subheadline)
-                Spacer()
-                if model.snap.hwdec.isHardware == true { Text("HW \(model.snap.hwdec.active ?? "")").font(.caption2).foregroundStyle(.orange) }
-                else if model.snap.state != "Idle" && model.snap.state != "Loading" { Text("SW").font(.caption2).foregroundStyle(.gray) }
+        ZStack {
+            VStack(spacing: 0) {
+                topBar
+                Spacer(minLength: 0)
+                bottomBar
             }
-            .padding(10).background(.black.opacity(0.6))
-            Spacer()
-            if let seg = model.snap.skip.active {
-                HStack { Spacer()
-                    Button(seg.kind == "Opening" ? "Пропустить опенинг" : seg.kind == "Ending" ? "Пропустить эндинг" : "Пропустить рекап") {
-                        model.call { try $0.skipCurrent() }
-                    }.buttonStyle(.borderedProminent).tint(.orange).padding(12)
-                }
-            }
-            if !panel.isEmpty { panelView.padding(12).background(.black.opacity(0.9)) }
-            VStack(spacing: 6) {
-                Slider(value: Binding(get: { seeking ?? model.snap.progress }, set: { seeking = $0; poke() }), in: 0...1) { editing in
-                    if !editing, let f = seeking { let t = f * model.snap.duration; model.call { try $0.seek(secs: t, mode: "default") }; seeking = nil }
-                }.tint(.orange)
-                HStack {
-                    Text("\(fmt(model.snap.position)) / \(fmt(model.snap.duration))").font(.caption)
-                    if model.snap.state == "Buffering" { Text("буфер \(Int(model.snap.bufferingPercent))%").font(.caption).foregroundStyle(.gray) }
-                    Spacer()
-                    Button("◂|") { model.call { try $0.frameStep(forward: false) }; poke() }
-                    Button("|▸") { model.call { try $0.frameStep(forward: true) }; poke() }
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        Button("‹ Серия") { Task { await model.stepEpisode(-1) }; poke() }
-                        Button("−10") { model.call { try $0.seekRelative(delta: -10, mode: "default") }; poke() }
-                        Button(model.snap.playing ? "❚❚" : "▶") { model.call { try $0.togglePause() }; poke() }.buttonStyle(.borderedProminent).tint(.orange)
-                        Button("+10") { model.call { try $0.seekRelative(delta: 10, mode: "default") }; poke() }
-                        Button("Серия ›") { Task { await model.stepEpisode(1) }; poke() }
-                        ForEach([("speed", "\(model.snap.speed)×"), ("audio", "Аудио"), ("subs", "Субтитры"), ("quality", "Качество"), ("shaders", "Шейдеры"), ("info", "Инфо")], id: \.0) { id, label in
-                            Button(label) { panel = panel == id ? "" : id; poke() }.buttonStyle(.bordered).tint(panel == id ? .orange : .gray)
-                        }
-                    }
-                }
-            }
-            .padding(12).background(.black.opacity(0.7))
+            if !(model.snap.state == "Loading" || model.snap.state == "Buffering") { centerControls }
+            if settingsOpen { settingsOverlay }
         }
         .foregroundStyle(.white)
     }
 
-    @ViewBuilder private var panelView: some View {
+    private var topBar: some View {
+        HStack(spacing: 14) {
+            Button { dismiss() } label: { Image(systemName: "chevron.left").font(.title3.weight(.semibold)).frame(width: 36, height: 36) }
+            Text(model.current.title).lineLimit(1).font(.subheadline.weight(.medium))
+            Spacer()
+            Button {
+                poke()
+                withAnimation(.easeOut(duration: 0.2)) { settingsPage = ""; settingsOpen.toggle() }
+            } label: { Image(systemName: "gearshape.fill").font(.title3).frame(width: 36, height: 36) }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 8)
+        .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .top))
+    }
+
+    private var centerControls: some View {
+        HStack(spacing: 34) {
+            Button { Task { await model.stepEpisode(-1) }; poke() } label: { Image(systemName: "backward.end.fill").font(.title2) }
+            Button { model.call { try $0.seekRelative(delta: -10, mode: "default") }; poke() } label: { Image(systemName: "gobackward.10").font(.title) }
+            Button { model.call { try $0.togglePause() }; poke() } label: {
+                Image(systemName: model.snap.playing ? "pause.fill" : "play.fill").font(.system(size: 40)).frame(width: 64, height: 64)
+            }
+            Button { model.call { try $0.seekRelative(delta: 10, mode: "default") }; poke() } label: { Image(systemName: "goforward.10").font(.title) }
+            Button { Task { await model.stepEpisode(1) }; poke() } label: { Image(systemName: "forward.end.fill").font(.title2) }
+        }
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 2) {
+            Slider(value: Binding(get: { seeking ?? model.snap.progress }, set: { seeking = $0; poke() }), in: 0...1) { editing in
+                if !editing, let f = seeking { let t = f * model.snap.duration; model.call { try $0.seek(secs: t, mode: "default") }; seeking = nil }
+            }.tint(.orange)
+            HStack {
+                Text(fmt(model.snap.position))
+                Spacer()
+                if model.snap.state == "Buffering" { Text("буфер \(Int(model.snap.bufferingPercent))%").foregroundStyle(.gray) }
+                Spacer()
+                Text(fmt(model.snap.duration))
+            }
+            .font(.caption.monospacedDigit())
+        }
+        .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 6)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom))
+    }
+
+    /// «Пропустить опенинг» — поверх видео, даже когда остальное управление скрыто.
+    @ViewBuilder private var skipButton: some View {
+        if let seg = model.snap.skip.active, !settingsOpen {
+            VStack { Spacer()
+                HStack { Spacer()
+                    Button(seg.kind == "Opening" ? "Пропустить опенинг" : seg.kind == "Ending" ? "Пропустить эндинг" : "Пропустить рекап") {
+                        model.call { try $0.skipCurrent() }
+                    }.buttonStyle(.borderedProminent).tint(.orange)
+                }
+                .padding(.trailing, 20).padding(.bottom, controls ? 84 : 28)
+            }
+        }
+    }
+
+    // MARK: Панель «Настройки»
+
+    private var settingsOverlay: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .trailing) {
+                Color.black.opacity(0.35).ignoresSafeArea()
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.2)) { settingsOpen = false } }
+                settingsPanel
+                    .frame(width: min(max(geo.size.width * 0.6, 280), 360))
+                    .transition(.move(edge: .trailing))
+            }
+        }
+    }
+
+    private var settingsTitle: String {
+        switch settingsPage {
+        case "speed": return "Скорость"
+        case "audio": return "Аудио"
+        case "subs": return "Субтитры"
+        case "quality": return "Качество"
+        case "shaders": return "Шейдеры"
+        case "info": return "Информация"
+        default: return "Настройки"
+        }
+    }
+
+    private var settingsPanel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                if !settingsPage.isEmpty {
+                    Button { settingsPage = "" } label: { Image(systemName: "chevron.left").frame(width: 32, height: 32) }
+                }
+                Text(settingsTitle).font(.headline)
+                Spacer()
+                Button { withAnimation(.easeOut(duration: 0.2)) { settingsOpen = false } } label: { Image(systemName: "xmark").frame(width: 32, height: 32) }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            Divider().overlay(Color.white.opacity(0.15))
+            ScrollView { VStack(spacing: 0) { settingsContent }.padding(.bottom, 12) }
+        }
+        .foregroundStyle(.white)
+        .background(Color(white: 0.08).opacity(0.97).ignoresSafeArea())
+    }
+
+    private func menuRow(_ title: String, _ value: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(value).foregroundStyle(.gray).lineLimit(1)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.gray)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 13).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func optionRow(_ label: String, _ selected: Bool, _ action: @escaping () -> Void) -> some View {
+        Button { action(); poke() } label: {
+            HStack {
+                Text(label).multilineTextAlignment(.leading)
+                Spacer()
+                if selected { Image(systemName: "checkmark").foregroundStyle(.orange) }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func trackName(_ tracks: [PTrack], _ id: Int64?) -> String {
+        guard let id, let t = tracks.first(where: { $0.id == id }) else { return "Выкл" }
+        return name(t)
+    }
+
+    @ViewBuilder private var settingsContent: some View {
         let s = model.snap
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                switch panel {
-                case "speed":
-                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { v in
-                        Button("\(v)×") { model.call { try $0.setSpeed(v: v) } }.buttonStyle(.bordered).tint(s.speed == v ? .orange : .gray)
-                    }
-                case "audio":
-                    ForEach(s.audioTracks) { t in
-                        Button(name(t)) { let id = t.id; model.call { try $0.selectAudio(id: id) } }.buttonStyle(.bordered).tint(s.activeAudio == t.id ? .orange : .gray)
-                    }
-                case "subs":
-                    Button("Выкл") { model.call { try $0.selectSubtitle(id: nil) } }.buttonStyle(.bordered).tint(s.activeSubtitle == nil ? .orange : .gray)
-                    ForEach(s.subtitleTracks) { t in
-                        Button(name(t) + ((t.codec == "ass" || t.codec == "ssa") ? " · ASS" : "")) { let id = t.id; model.call { try $0.selectSubtitle(id: id) } }
-                            .buttonStyle(.bordered).tint(s.activeSubtitle == t.id ? .orange : .gray)
-                    }
-                    Button("−0.5с") { let d = s.subDelay - 0.5; model.call { try $0.setSubtitleDelay(secs: d) } }.buttonStyle(.bordered)
-                    Button("+0.5с") { let d = s.subDelay + 0.5; model.call { try $0.setSubtitleDelay(secs: d) } }.buttonStyle(.bordered)
-                case "quality":
-                    ForEach(s.qualityVariants, id: \.label) { q in
-                        Button(q.label.allSatisfy(\.isNumber) ? "\(q.label)p" : q.label) { let l = q.label; model.call { try $0.selectQuality(label: l) } }
-                            .buttonStyle(.bordered).tint(s.activeQuality == q.label ? .orange : .gray)
-                    }
-                    if s.videoTracks.count > 1 {
-                        Button("HLS: авто") { model.call { try $0.selectVideoTrack(id: nil) } }.buttonStyle(.bordered)
-                        ForEach(s.videoTracks) { t in
-                            Button((t.height ?? 0) > 0 ? "\(t.height ?? 0)p" : "Видео \(t.id)") { let id = t.id; model.call { try $0.selectVideoTrack(id: id) } }
-                                .buttonStyle(.bordered).tint(s.activeVideo == t.id ? .orange : .gray)
-                        }
-                    }
-                case "shaders":
-                    Button("Выкл") { model.call { try $0.setShaderProfile(id: nil) } }.buttonStyle(.bordered).tint(s.shaderProfile == nil ? .orange : .gray)
-                    ForEach(model.profiles) { p in
-                        Button(p.name.replacingOccurrences(of: "Anime4K · ", with: "")) { let id = p.id; model.call { try $0.setShaderProfile(id: id) } }
-                            .buttonStyle(.bordered).tint(s.shaderProfile == p.id ? .orange : .gray)
-                    }
-                    if let e = s.shaderErrors.first { Text(e).font(.caption).foregroundStyle(.red) }
-                default:
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Видео: \(s.video.width ?? 0)×\(s.video.height ?? 0) \(s.video.codec ?? "")").font(.caption)
-                        Text("Видеовыход: \(s.video.vo ?? "") \(s.video.gpuApi ?? "")").font(.caption)
-                        Text("Декодирование: " + (s.hwdec.isHardware == true ? "аппаратное (\(s.hwdec.active ?? ""))" : "программное" + (s.hwdec.fallbackReason.map { " — \($0)" } ?? ""))).font(.caption)
-                    }
+        switch settingsPage {
+        case "speed":
+            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { v in
+                optionRow(String(format: "%g×", v), abs(s.speed - v) < 0.01) { model.call { try $0.setSpeed(v: v) } }
+            }
+        case "audio":
+            if s.audioTracks.isEmpty { Text("Дорожки появятся после загрузки").foregroundStyle(.gray).padding(16) }
+            ForEach(s.audioTracks) { t in
+                optionRow(name(t), s.activeAudio == t.id) { let id = t.id; model.call { try $0.selectAudio(id: id) } }
+            }
+        case "subs":
+            optionRow("Выкл", s.activeSubtitle == nil) { model.call { try $0.selectSubtitle(id: nil) } }
+            ForEach(s.subtitleTracks) { t in
+                optionRow(name(t) + ((t.codec == "ass" || t.codec == "ssa") ? " · ASS" : ""), s.activeSubtitle == t.id) { let id = t.id; model.call { try $0.selectSubtitle(id: id) } }
+            }
+            HStack {
+                Text(String(format: "Задержка %+.1f с", s.subDelay))
+                Spacer()
+                Button("−0.5") { let d = s.subDelay - 0.5; model.call { try $0.setSubtitleDelay(secs: d) } }.buttonStyle(.bordered).tint(.gray)
+                Button("+0.5") { let d = s.subDelay + 0.5; model.call { try $0.setSubtitleDelay(secs: d) } }.buttonStyle(.bordered).tint(.gray)
+            }.padding(.horizontal, 16).padding(.vertical, 8)
+        case "quality":
+            ForEach(s.qualityVariants, id: \.label) { q in
+                optionRow(q.label.allSatisfy(\.isNumber) ? "\(q.label)p" : q.label, s.activeQuality == q.label) { let l = q.label; model.call { try $0.selectQuality(label: l) } }
+            }
+            if s.videoTracks.count > 1 {
+                optionRow("HLS: авто", s.activeVideo == nil) { model.call { try $0.selectVideoTrack(id: nil) } }
+                ForEach(s.videoTracks) { t in
+                    optionRow((t.height ?? 0) > 0 ? "\(t.height ?? 0)p" : "Видео \(t.id)", s.activeVideo == t.id) { let id = t.id; model.call { try $0.selectVideoTrack(id: id) } }
                 }
             }
+            if s.qualityVariants.isEmpty && s.videoTracks.count <= 1 { Text("Других вариантов качества нет").foregroundStyle(.gray).padding(16) }
+        case "shaders":
+            optionRow("Выкл", s.shaderProfile == nil) { model.call { try $0.setShaderProfile(id: nil) } }
+            ForEach(model.profiles) { p in
+                optionRow(p.name.replacingOccurrences(of: "Anime4K · ", with: ""), s.shaderProfile == p.id) { let id = p.id; model.call { try $0.setShaderProfile(id: id) } }
+            }
+            if model.profiles.contains(where: { $0.id == s.shaderProfile && $0.weight == "Heavy" }) {
+                Text("Тяжёлый профиль: на телефоне возможны пропуски кадров — выберите «Fast».").font(.caption).foregroundStyle(.orange).padding(16)
+            }
+            if let e = s.shaderErrors.first { Text(e).font(.caption).foregroundStyle(.red).padding(16) }
+        case "info":
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Видео: \(s.video.width ?? 0)×\(s.video.height ?? 0) \(s.video.codec ?? "")")
+                Text("Видеовыход: \(s.video.vo ?? "") \(s.video.gpuApi ?? "")")
+                Text("Декодирование: " + (s.hwdec.isHardware == true ? "аппаратное (\(s.hwdec.active ?? ""))" : "программное" + (s.hwdec.fallbackReason.map { " — \($0)" } ?? "")))
+            }
+            .font(.footnote).frame(maxWidth: .infinity, alignment: .leading).padding(16)
+        default:
+            menuRow("Скорость", String(format: "%g×", s.speed)) { settingsPage = "speed" }
+            menuRow("Аудио", trackName(s.audioTracks, s.activeAudio)) { settingsPage = "audio" }
+            menuRow("Субтитры", trackName(s.subtitleTracks, s.activeSubtitle)) { settingsPage = "subs" }
+            menuRow("Качество", s.activeQuality.isEmpty ? "Авто" : (s.activeQuality.allSatisfy(\.isNumber) ? "\(s.activeQuality)p" : s.activeQuality)) { settingsPage = "quality" }
+            menuRow("Шейдеры", model.profiles.first(where: { $0.id == s.shaderProfile })?.name.replacingOccurrences(of: "Anime4K · ", with: "") ?? "Выкл") { settingsPage = "shaders" }
+            HStack {
+                Text("Покадрово")
+                Spacer()
+                Button { model.call { try $0.frameStep(forward: false) }; poke() } label: { Image(systemName: "backward.frame.fill") }.buttonStyle(.bordered).tint(.gray)
+                Button { model.call { try $0.frameStep(forward: true) }; poke() } label: { Image(systemName: "forward.frame.fill") }.buttonStyle(.bordered).tint(.gray)
+            }.padding(.horizontal, 16).padding(.vertical, 8)
+            menuRow("Информация", s.hwdec.isHardware == true ? "HW" : "SW") { settingsPage = "info" }
         }
     }
 }

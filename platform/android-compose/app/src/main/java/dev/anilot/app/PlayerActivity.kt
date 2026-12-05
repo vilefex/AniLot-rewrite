@@ -165,7 +165,15 @@ class PlayerActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         val first = PlayerLaunch.take()
-        if (first == null || !PlayerNative.available) { finish(); return }
+        if (first == null) { finish(); return }
+        if (!PlayerNative.available) {
+            // Раньше экран просто закрывался без объяснений. Теперь причина попадает в logcat/Toast, а серия открывается во внешнем плеере.
+            android.util.Log.e("AniLot", "Встроенный плеер недоступен: ${PlayerNative.loadError}")
+            android.widget.Toast.makeText(this, "Встроенный плеер недоступен (${PlayerNative.loadError ?: "libmpv"}) — открываю во внешнем", android.widget.Toast.LENGTH_LONG).show()
+            openExternal(first.request)
+            finish(); return
+        }
+        PlayerNative.setAppContext(applicationContext)
         first.request.let { watched.register(it.releaseId, first.onWatched) }
         session.value = first
         // Один PlayerHandle на экран: поворот не пересоздаёт активность (configChanges), состояние сохраняется.
@@ -206,6 +214,11 @@ class PlayerActivity : ComponentActivity() {
         super.onResume()
         // Пользователь мог выключить PiP в системных настройках, пока приложение было свёрнуто.
         handle?.setPipSupported(pipPossible())
+    }
+
+    /** Открывает серию во внешнем плеере (mpv → системный выбор). Ссылки и заголовки не логируются. */
+    fun openExternal(req: PlayerLaunchRequest) {
+        runCatching { Players.launch(this, req.media, req.url, req.title, "Mpv") }
     }
 
     fun enterPip() {
@@ -390,113 +403,22 @@ private fun PlayerScreen(h: PlayerHandle, ls: PlayerLaunch.Session, activity: Pl
         }
         if (snap.state == "Loading" || snap.state == "Buffering") CircularProgressIndicator(Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.primary)
         val err = message ?: snap.error
-        if (err != null && !pip) Text(err, color = Color(0xFFFF6B6B), modifier = Modifier.align(Alignment.Center).background(Color(0xCC000000)).padding(12.dp))
+        if (err != null && !pip) Column(
+            Modifier.align(Alignment.Center).padding(24.dp).background(Color(0xCC000000)).padding(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(err, color = Color(0xFFFF6B6B))
+            // Запасной путь: если встроенный плеер не заработал, серию можно открыть во внешнем (mpv / VLC / системный выбор).
+            Button(onClick = { activity.openExternal(current) }) { Text("Открыть во внешнем плеере") }
+        }
 
-        if (controls && !pip) Controls(h, snap, current, profiles, panel, { panel = if (panel == it) "" else it }, seeking, { seeking = it }, ::poke, activity, scope) { delta ->
+        if (controls && !pip) Controls(h, snap, current, profiles, panel, { panel = it; poke() }, seeking, { seeking = it }, ::poke, activity, scope) { delta ->
             scope.launch { stepEpisode(delta) }
         }
     }
 }
 
-@Composable
-private fun Controls(
-    h: PlayerHandle, s: PSnapshot, req: PlayerLaunchRequest, profiles: List<PShaderProfile>, panel: String, togglePanel: (String) -> Unit,
-    seeking: Float?, setSeeking: (Float?) -> Unit, poke: () -> Unit, activity: PlayerActivity,
-    scope: kotlinx.coroutines.CoroutineScope, stepEpisode: (Int) -> Unit,
-) {
-    fun io(block: () -> Unit) { poke(); scope.launch(Dispatchers.IO) { runCatching(block) } }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().background(Color(0x99000000)).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { activity.finish() }) { Text("‹ Назад") }
-            Text(req.title, Modifier.weight(1f), maxLines = 1, fontSize = 14.sp)
-            if (s.hwdec.isHardware) Text("HW ${s.hwdec.active}", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-            else if (s.state != "Idle" && s.state != "Loading") Text("SW", fontSize = 11.sp, color = Color.Gray)
-            if (s.pip.supported) TextButton(onClick = { activity.enterPip() }) { Text("PiP") }
-        }
-        Spacer(Modifier.weight(1f))
-        s.skip.active?.let { seg ->
-            Button(onClick = { io { h.skipCurrent() } }, modifier = Modifier.align(Alignment.End).padding(12.dp)) {
-                Text(when (seg.kind) { "Opening" -> "Пропустить опенинг"; "Ending" -> "Пропустить эндинг"; else -> "Пропустить рекап" })
-            }
-        }
-        if (panel.isNotEmpty()) Panel(h, s, profiles, panel, ::io)
-        Column(Modifier.fillMaxWidth().background(Color(0xB3000000)).padding(horizontal = 12.dp, vertical = 6.dp)) {
-            val value = seeking ?: s.progress
-            Slider(
-                value = value, onValueChange = { setSeeking(it); poke() },
-                onValueChangeFinished = { seeking?.let { f -> io { h.seek(f * s.duration, "default") } }; setSeeking(null) },
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${fmt(s.position)} / ${fmt(s.duration)}", fontSize = 12.sp)
-                if (s.state == "Buffering") Text("  буфер ${s.bufferingPercent.toInt()}%", fontSize = 12.sp, color = Color.Gray)
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { io { h.frameStep(false) } }) { Text("◂|") }
-                TextButton(onClick = { io { h.frameStep(true) } }) { Text("|▸") }
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { poke(); stepEpisode(-1) }) { Text("‹ Серия") }
-                TextButton(onClick = { io { h.seekRelative(-10.0, "default") } }) { Text("−10") }
-                Button(onClick = { io { h.togglePause() } }) { Text(if (s.playing) "❚❚" else "▶") }
-                TextButton(onClick = { io { h.seekRelative(10.0, "default") } }) { Text("+10") }
-                TextButton(onClick = { poke(); stepEpisode(1) }) { Text("Серия ›") }
-                for ((id, label) in listOf("speed" to "${s.speed}×", "audio" to "Аудио", "subs" to "Субтитры", "quality" to "Качество", "shaders" to "Шейдеры", "info" to "Инфо")) {
-                    FilterChip(selected = panel == id, onClick = { poke(); togglePanel(id) }, label = { Text(label, fontSize = 12.sp) }, modifier = Modifier.padding(horizontal = 2.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Panel(h: PlayerHandle, s: PSnapshot, profiles: List<PShaderProfile>, panel: String, io: (() -> Unit) -> Unit) {
-    Column(Modifier.fillMaxWidth().background(Color(0xE6101010)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        fun name(t: PTrack) = listOf(t.title, t.lang).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "Дорожка ${t.id}" }
-        when (panel) {
-            "speed" -> Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(0.5, 0.75, 1.0, 1.25, 1.5, 2.0).forEach { v -> FilterChip(selected = s.speed == v, onClick = { io { h.setSpeed(v) } }, label = { Text("$v×") }) }
-            }
-            "audio" -> Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                s.audioTracks.forEach { t -> FilterChip(selected = s.activeAudio == t.id, onClick = { io { h.selectAudio(t.id) } }, label = { Text(name(t)) }) }
-                if (s.audioTracks.isEmpty()) Text("Дорожки появятся после загрузки", color = Color.Gray)
-            }
-            "subs" -> {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = s.activeSubtitle == null, onClick = { io { h.selectSubtitle(null) } }, label = { Text("Выкл") })
-                    s.subtitleTracks.forEach { t -> FilterChip(selected = s.activeSubtitle == t.id, onClick = { io { h.selectSubtitle(t.id) } }, label = { Text(name(t) + if (t.codec == "ass" || t.codec == "ssa") " · ASS" else "") }) }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Задержка ${"%+.1f".format(s.subDelay)}с")
-                    OutlinedButton(onClick = { io { h.setSubtitleDelay(s.subDelay - 0.5) } }) { Text("−0.5") }
-                    OutlinedButton(onClick = { io { h.setSubtitleDelay(s.subDelay + 0.5) } }) { Text("+0.5") }
-                    OutlinedButton(onClick = { io { h.setSubtitleScale(0.9) } }) { Text("A−") }
-                    OutlinedButton(onClick = { io { h.setSubtitleScale(1.2) } }) { Text("A+") }
-                }
-            }
-            "quality" -> Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                s.qualityVariants.forEach { q -> FilterChip(selected = s.activeQuality == q.label, onClick = { io { h.selectQuality(q.label) } }, label = { Text(if (q.label.all { it.isDigit() }) "${q.label}p" else q.label) }) }
-                if (s.videoTracks.size > 1) {
-                    FilterChip(selected = false, onClick = { io { h.selectVideoTrack(null) } }, label = { Text("HLS: авто") })
-                    s.videoTracks.forEach { t -> FilterChip(selected = s.activeVideo == t.id, onClick = { io { h.selectVideoTrack(t.id) } }, label = { Text(if (t.height > 0) "${t.height}p" else "Видео ${t.id}") }) }
-                }
-            }
-            "shaders" -> {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = s.shaderProfile == null, onClick = { io { h.setShaderProfile(null) } }, label = { Text("Выкл") })
-                    profiles.forEach { p -> FilterChip(selected = s.shaderProfile == p.id, onClick = { io { h.setShaderProfile(p.id) } }, label = { Text(p.name.removePrefix("Anime4K · ")) }) }
-                }
-                if (profiles.any { it.id == s.shaderProfile && it.weight == "Heavy" }) Text("Тяжёлый профиль: на телефоне возможны пропуски кадров — выберите «Fast».", fontSize = 12.sp, color = Color(0xFFFFB066))
-                s.shaderErrors.take(3).forEach { Text(it, fontSize = 12.sp, color = Color(0xFFFF6B6B)) }
-            }
-            "info" -> {
-                Text("Видео: ${s.video.width}×${s.video.height} ${s.video.codec} ${"%.2f".format(s.video.fps)} к/с", fontSize = 12.sp)
-                Text("Видеовыход: ${s.video.vo} ${s.video.gpuApi}", fontSize = 12.sp)
-                Text("Декодирование: " + if (s.hwdec.isHardware) "аппаратное (${s.hwdec.active})" else "программное" + (s.hwdec.fallbackReason?.let { " — $it" } ?: ""), fontSize = 12.sp)
-            }
-        }
-    }
-}
-
-private fun fmt(sec: Double): String {
+internal fun fmt(sec: Double): String {
     val t = sec.coerceAtLeast(0.0).toLong()
     return if (t >= 3600) "%d:%02d:%02d".format(t / 3600, t / 60 % 60, t % 60) else "%d:%02d".format(t / 60, t % 60)
 }

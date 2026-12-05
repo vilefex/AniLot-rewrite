@@ -9,6 +9,8 @@ use std::time::Duration;
 
 #[derive(Default)]
 struct State {
+    /// OpenGL-рендерер «доступен» (по умолчанию нет — как машина без GPU/драйвера).
+    gl_available: bool,
     options: HashMap<String, String>,
     props: HashMap<String, String>,
     lists: HashMap<String, Vec<String>>,
@@ -37,6 +39,11 @@ pub struct FakeMpv {
 impl FakeMpv {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Включает OpenGL-рендерер ([`MpvBackend::create_gl_renderer`]); без этого создание GPU-видеовыхода отказывает.
+    pub fn set_gl_available(&self, on: bool) {
+        self.st.lock().unwrap().gl_available = on;
     }
 
     pub fn push(&self, ev: RawEvent) {
@@ -191,6 +198,13 @@ impl SwRenderer for FakeSw {
 }
 
 impl MpvBackend for FakeMpv {
+    fn create_gl_renderer(&self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Result<Box<dyn SwRenderer>> {
+        if !self.st.lock().unwrap().gl_available {
+            return Err(PlayerError::Mpv("OpenGL: нет контекста (тест)".into()));
+        }
+        wake();
+        Ok(Box::new(FakeSw { pending: std::sync::atomic::AtomicBool::new(true) }))
+    }
     fn create_sw_renderer(&self, wake: std::sync::Arc<dyn Fn() + Send + Sync>) -> Result<Box<dyn SwRenderer>> {
         wake();
         Ok(Box::new(FakeSw { pending: std::sync::atomic::AtomicBool::new(true) }))

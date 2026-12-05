@@ -10,8 +10,11 @@
 //! * Интерфейс не опрашивает libmpv: события приходят из потока `MpvEventLoop`, GPUI забирает их
 //!   из очереди 10 раз в секунду; кадры проверяются ~60 раз в секунду; создание и закрытие mpv
 //!   выполняются в фоновых потоках.
-//! * Шейдеры Anime4K (GLSL) исполняет только GPU-видеовыход libmpv, а встроенное видео — программное,
-//!   поэтому они здесь недоступны.
+//! * Шейдеры Anime4K (GLSL) исполняет GPU-рендерер libmpv: при возможности видео рисуется через OpenGL во внеэкранный
+//!   буфер (невидимый контекст), кадр читается в память и показывается тем же путём. Если создать контекст OpenGL
+//!   не удалось, плеер работает на программном рендерере, а шейдеры недоступны (панель «Шейдеры» об этом сообщает).
+//! * Полный экран: окно переходит в системный полноэкранный режим, а экран видео перестраивается — только картинка
+//!   на всё окно и панель управления поверх неё, которая прячется через 3 секунды без движения мыши.
 
 use crate::app::*;
 use crate::backend::format_time;
@@ -24,13 +27,13 @@ use anilot_player::{
     CoreStore, EpisodeInfo, ExternalSubtitle, HwDecodeMode, InitOptions, OnError, PlaybackState, PlayerController, PlayerEvent,
     PlayerSession, PlayerSettings, PlayerSnapshot, PositionKey, SeekPrecision, StreamHeaders,
 };
-use gpui::{canvas, div, prelude::*, px, relative, AnyElement, Bounds, Context, Corners, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, RenderImage, Window};
+use gpui::{canvas, div, prelude::*, px, relative, AnyElement, Bounds, Context, Corners, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, RenderImage, Window};
 use image::{Frame, RgbaImage};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Состояние видео-области: источник кадров, текущая картинка и желаемый размер.
 #[derive(Default)]
@@ -124,6 +127,39 @@ pub struct EmbeddedPlayer {
     track: Track,
     fallback: Fallback,
     title: String,
+    /// Окно сейчас в полноэкранном режиме (синхронизируется с окном при каждой отрисовке).
+    fullscreen: bool,
+    /// Последнее движение мыши / нажатие клавиши (автоскрытие панели в полном экране).
+    last_activity: Instant,
+    ui_shown: bool,
+    /// Видео рисует GPU-рендерер (OpenGL): шейдеры доступны.
+    gpu: bool,
+}
+
+/// Область видео: размер в физических пикселях сообщается libmpv, фокус забирается для клавиатуры, кадр рисуется как картинка.
+fn video_canvas(slot: Rc<RefCell<VideoSlot>>, focus: FocusHandle) -> impl IntoElement + gpui::Styled {
+    let slot_paint = slot.clone();
+    canvas(
+        move |bounds, window, _| {
+            update_video_size(&slot, bounds, window);
+            if !focus.is_focused(window) {
+                window.focus(&focus);
+            }
+            bounds
+        },
+        move |_, bounds, window, _| paint_video(&slot_paint, bounds, window),
+    )
+}
+
+impl EmbeddedPlayer {
+    /// Синхронизация с окном: при входе в полный экран панель показывается и отсчёт автоскрытия начинается заново.
+    pub(crate) fn set_fullscreen(&mut self, on: bool) {
+        if self.fullscreen != on {
+            self.fullscreen = on;
+            self.last_activity = Instant::now();
+            self.ui_shown = true;
+        }
+    }
 }
 
 fn shader_dir() -> std::path::PathBuf {
@@ -205,6 +241,10 @@ impl AniLotApp {
             track,
             fallback: Fallback { media, url, title: title.clone(), start, speed, subs, markers },
             title,
+            fullscreen: false,
+            last_activity: Instant::now(),
+            ui_shown: true,
+            gpu: false,
         });
         if !matches!(self.stack.last(), Some(Screen::Video)) {
             self.stack.push(Screen::Video);
@@ -248,14 +288,12 @@ impl AniLotApp {
             let settings = {
                 let mut s = PlayerSettings::load(&self.backend.storage, &self.settings);
                 s.speed = emb.fallback.speed as f64;
-                // GLSL-шейдеры исполняет только GPU-видеовыход; встроенное видео программное.
-                s.shaders_enabled = false;
-                s.shader_profile = None;
-                s.custom_shaders.clear();
                 s
             };
             let store: Arc<dyn anilot_player::PlayerStore> = Arc::new(CoreStore::new(self.backend.storage.clone()));
-            let init = InitOptions { software_video: true, shader_dir: shader_dir(), ..Default::default() };
+            // `gpu_video`: libmpv рисует через OpenGL (невидимый контекст) — так работают GLSL-шейдеры Anime4K.
+            // Нет OpenGL — остаётся программный рендерер (без шейдеров).
+            let init = InitOptions { software_video: true, gpu_video: true, shader_dir: shader_dir(), ..Default::default() };
             // dlopen libmpv + mpv_create/initialize могут занять сотни миллисекунд — не в потоке интерфейса.
             let task = cx.background_spawn(async move { PlayerController::with_libmpv(settings, Some(store), init) });
             cx.spawn(async move |this, cx| {
@@ -277,6 +315,11 @@ impl AniLotApp {
                                 emb.slot.borrow_mut().video = Some(v);
                             }
                             emb.events = Some(ctl.subscribe());
+                            emb.gpu = ctl.gpu_video();
+                            if !emb.gpu {
+                                // Программный рендерер GLSL не исполняет: не оставляем в mpv заведомо неработающие шейдеры.
+                                let _ = ctl.clear_shaders();
+                            }
                             if let Some(s) = emb.session.take() {
                                 if let Err(e) = ctl.open(s) {
                                     emb.error = Some(e.to_string());
@@ -311,6 +354,13 @@ impl AniLotApp {
                     PlayerEvent::EndReached { .. } => ended = true,
                     PlayerEvent::CommandFailed { .. } | PlayerEvent::ShaderError { .. } | PlayerEvent::Skipped { .. } | PlayerEvent::WatchedThreshold { .. } | PlayerEvent::Closed => {}
                 }
+            }
+        }
+        if emb.fullscreen {
+            let visible = emb.last_activity.elapsed() < Duration::from_secs(3);
+            if visible != emb.ui_shown {
+                emb.ui_shown = visible;
+                changed = true;
             }
         }
         if ended && !emb.finished {
@@ -363,9 +413,215 @@ impl AniLotApp {
         }
     }
 
+    /// Движение мыши / клавиша: панель в полном экране снова видна. `true` — до этого она была скрыта (нужна перерисовка).
+    fn touch_player_ui(&mut self) -> bool {
+        let Some(e) = &mut self.embedded else { return false };
+        e.last_activity = Instant::now();
+        !std::mem::replace(&mut e.ui_shown, true)
+    }
+
+    fn handle_player_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let shift = ev.keystroke.modifiers.shift;
+        self.touch_player_ui();
+        match ev.keystroke.key.as_str() {
+            "space" => self.ctl_do(|c| c.toggle_pause()),
+            "left" => self.ctl_do(|c| c.seek_by(if shift { -1.0 } else { -5.0 }, SeekPrecision::Default)),
+            "right" => self.ctl_do(|c| c.seek_by(if shift { 1.0 } else { 5.0 }, SeekPrecision::Default)),
+            "," => self.ctl_do(|c| c.frame_back_step()),
+            "." => self.ctl_do(|c| c.frame_step()),
+            "f" | "f11" => window.toggle_fullscreen(),
+            "escape" => {
+                if window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            }
+            "m" => {
+                let m = self.embedded.as_ref().map(|e| e.snap.muted).unwrap_or(false);
+                self.ctl_do(|c| c.set_muted(!m));
+            }
+            "up" | "down" => {
+                let v = self.embedded.as_ref().map(|e| e.snap.volume).unwrap_or(100.0);
+                let nv = v + if ev.keystroke.key == "up" { 5.0 } else { -5.0 };
+                self.ctl_do(|c| c.set_volume(nv));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Таймлайн: заполненная часть, зона буфера и клик для перемотки.
+    fn timeline_bar(&mut self, snap: &PlayerSnapshot, timeline: Rc<Cell<Option<Bounds<Pixels>>>>, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let frac = snap.progress() as f32;
+        let buffered = if snap.duration > 0.0 { ((snap.position + snap.buffered_ahead) / snap.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let tl = timeline.clone();
+        let tl_probe = canvas(move |b, _, _| tl.set(Some(b)), |_, _, _, _| {}).absolute().size_full();
+        let tl_click = timeline;
+        div()
+            .id("timeline")
+            .relative()
+            .w_full()
+            .h(px(12.))
+            .rounded_full()
+            .bg(p.surface2)
+            .overflow_hidden()
+            .child(tl_probe)
+            .child(div().absolute().h_full().w(relative(buffered)).bg(p.border))
+            .child(div().absolute().h_full().w(relative(frac)).bg(p.accent))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                let Some(b) = tl_click.get() else { return };
+                let w = f32::from(b.size.width);
+                if w <= 1.0 {
+                    return;
+                }
+                let f = (f32::from(ev.position.x - b.origin.x) / w).clamp(0.0, 1.0) as f64;
+                let dur = this.embedded.as_ref().map(|e| e.snap.duration).unwrap_or(0.0);
+                this.ctl_do(|c| c.seek_to(f * dur, SeekPrecision::Default));
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// Полный экран: видео на всё окно, панель управления поверх (прячется через 3 с без движения мыши).
+    fn render_video_fullscreen(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let Some(emb) = &self.embedded else { return self.loading_box(cx) };
+        let snap = emb.snap.clone();
+        let title = emb.title.clone();
+        let (slot, timeline, focus) = (emb.slot.clone(), emb.timeline.clone(), emb.focus.clone());
+        let error = emb.error.clone().or_else(|| snap.error.clone());
+        let panel = emb.panel;
+        let no_controller = emb.controller.is_none();
+        let show = emb.ui_shown || snap.state != PlaybackState::Playing || panel != Panel::None || error.is_some();
+        let white = gpui::rgb(0xFFFFFF);
+
+        let overlay = if let Some(e) = &error {
+            Some((e.clone(), true))
+        } else if snap.state == PlaybackState::Buffering {
+            Some((format!("Буферизация… {:.0}%", snap.buffering_percent), false))
+        } else if no_controller || matches!(snap.state, PlaybackState::Loading | PlaybackState::Seeking) {
+            Some(("Загрузка…".to_string(), false))
+        } else {
+            None
+        };
+
+        // Клик по видео — пауза / продолжить; двойной — выйти из полного экрана.
+        let video_layer = div()
+            .id("fs-video")
+            .absolute()
+            .size_full()
+            .child(video_canvas(slot, focus.clone()).absolute().size_full())
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                this.ctl_do(|c| c.toggle_pause());
+                if ev.click_count >= 2 {
+                    window.toggle_fullscreen();
+                }
+                cx.notify();
+            }));
+
+        let mut root = div()
+            .id("video-fs")
+            .track_focus(&focus)
+            .relative()
+            .size_full()
+            .bg(gpui::rgb(0x000000))
+            .overflow_hidden()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.handle_player_key(ev, window, cx)))
+            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
+                if this.touch_player_ui() {
+                    cx.notify();
+                }
+            }))
+            .child(video_layer);
+
+        if let Some((text, is_error)) = overlay {
+            root = root.child(
+                div().absolute().size_full().flex().items_center().justify_center().child(
+                    div().px_4().py_2().rounded_lg().bg(gpui::rgba(0x000000B0)).text_color(if is_error { p.danger } else { white.into() }).child(text),
+                ),
+            );
+        }
+
+        if show {
+            root = root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .px_4()
+                    .py_3()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .bg(gpui::rgba(0x000000B0))
+                    .text_color(white)
+                    .occlude()
+                    .child(theme::button("fs-exit", "‹ Выйти из полного экрана", &p, false).on_click(cx.listener(|_, _, window, cx| {
+                        window.toggle_fullscreen();
+                        cx.notify();
+                    })))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(title)),
+            );
+
+            let bar = self.timeline_bar(&snap, timeline, cx);
+            let playing = snap.state == PlaybackState::Playing;
+            let mut row = div().flex().flex_wrap().items_center().gap_2();
+            row = row
+                .child(theme::button("fs-prev", "‹ Серия", &p, false).on_click(cx.listener(|this, _, _, cx| this.step_episode(-1, cx))))
+                .child(theme::button("fs-back10", "−10с", &p, false).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.seek_by(-10.0, SeekPrecision::Default)))))
+                .child(theme::button("fs-play", if playing { "❚❚ Пауза" } else { "▶ Играть" }, &p, true).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.toggle_pause()))))
+                .child(theme::button("fs-fwd10", "+10с", &p, false).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.seek_by(10.0, SeekPrecision::Default)))))
+                .child(theme::button("fs-next", "Серия ›", &p, false).on_click(cx.listener(|this, _, _, cx| this.step_episode(1, cx))))
+                .child(div().text_sm().px_2().child(format!("{} / {}", format_time(snap.position), format_time(snap.duration))));
+            if let Some(seg) = &snap.skip.active {
+                row = row.child(theme::button("fs-skip", seg.kind.label(), &p, true).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.skip_current()))));
+            }
+            for (i, (label, target)) in [("Аудио", Panel::Audio), ("Субтитры", Panel::Subtitles), ("Качество", Panel::Quality), ("Шейдеры", Panel::Shaders), ("Инфо", Panel::Info)].into_iter().enumerate() {
+                row = row.child(theme::chip(("fs-tab", i), label, panel == target, &p).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(e) = &mut this.embedded {
+                        e.panel = if e.panel == target { Panel::None } else { target };
+                    }
+                    cx.notify();
+                })));
+            }
+            let mut bottom = div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .px_4()
+                .py_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .bg(gpui::rgba(0x000000C8))
+                .text_color(white)
+                .occlude()
+                .child(bar)
+                .child(row);
+            let panel_el = match panel {
+                Panel::None => None,
+                Panel::Audio => Some(self.panel_audio(&snap, cx)),
+                Panel::Subtitles => Some(self.panel_subtitles(&snap, cx)),
+                Panel::Quality => Some(self.panel_quality(&snap, cx)),
+                Panel::Shaders => Some(self.panel_shaders(&snap, cx)),
+                Panel::Info => Some(panel_info(&snap, &p)),
+            };
+            if let Some(el) = panel_el {
+                bottom = bottom.child(div().id("fs-panel").max_h(px(220.)).overflow_y_scroll().child(el));
+            }
+            root = root.child(bottom);
+        }
+        root.into_any_element()
+    }
+
     pub fn render_video(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let Some(emb) = &self.embedded else { return self.loading_box(cx) };
+        if emb.fullscreen {
+            return self.render_video_fullscreen(cx);
+        }
         let snap = emb.snap.clone();
         let title = emb.title.clone();
         let (slot, timeline, focus) = (emb.slot.clone(), emb.timeline.clone(), emb.focus.clone());
@@ -377,21 +633,7 @@ impl AniLotApp {
         let content_w = self.content_w.max(320.0);
         let video_h = (content_w * 9.0 / 16.0).min((self.view_h - 330.0).max(200.0)).max(200.0);
 
-        let slot_prepaint = slot.clone();
-        let slot_paint = slot.clone();
-        let focus_for_canvas = focus.clone();
-        let video_canvas = canvas(
-            move |bounds, window, _| {
-                update_video_size(&slot_prepaint, bounds, window);
-                if !focus_for_canvas.is_focused(window) {
-                    window.focus(&focus_for_canvas);
-                }
-                bounds
-            },
-            move |_, bounds, window, _| paint_video(&slot_paint, bounds, window),
-        )
-        .absolute()
-        .size_full();
+        let video_canvas = video_canvas(slot.clone(), focus.clone()).absolute().size_full();
 
         let state_label = match snap.state {
             PlaybackState::Idle => "",
@@ -447,62 +689,15 @@ impl AniLotApp {
         let mut col = div()
             .id("video-screen")
             .track_focus(&focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                let shift = ev.keystroke.modifiers.shift;
-                match ev.keystroke.key.as_str() {
-                    "space" => this.ctl_do(|c| c.toggle_pause()),
-                    "left" => this.ctl_do(|c| c.seek_by(if shift { -1.0 } else { -5.0 }, SeekPrecision::Default)),
-                    "right" => this.ctl_do(|c| c.seek_by(if shift { 1.0 } else { 5.0 }, SeekPrecision::Default)),
-                    "," => this.ctl_do(|c| c.frame_back_step()),
-                    "." => this.ctl_do(|c| c.frame_step()),
-                    "f" => window.toggle_fullscreen(),
-                    "m" => {
-                        let m = this.embedded.as_ref().map(|e| e.snap.muted).unwrap_or(false);
-                        this.ctl_do(|c| c.set_muted(!m));
-                    }
-                    "up" | "down" => {
-                        let v = this.embedded.as_ref().map(|e| e.snap.volume).unwrap_or(100.0);
-                        let nv = v + if ev.keystroke.key == "up" { 5.0 } else { -5.0 };
-                        this.ctl_do(|c| c.set_volume(nv));
-                    }
-                    _ => {}
-                }
-                cx.notify();
-            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.handle_player_key(ev, window, cx)))
             .flex()
             .flex_col()
             .gap_2()
             .child(self.back_header(&title, cx))
             .child(video);
 
-        // Таймлайн: заполненная часть, зона буфера и клик/перетаскивание для перемотки.
-        let frac = snap.progress() as f32;
-        let buffered = if snap.duration > 0.0 { ((snap.position + snap.buffered_ahead) / snap.duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
-        let tl = timeline.clone();
-        let tl_probe = canvas(move |b, _, _| tl.set(Some(b)), |_, _, _, _| {}).absolute().size_full();
-        let tl_click = timeline.clone();
-        let bar = div()
-            .id("timeline")
-            .relative()
-            .w_full()
-            .h(px(12.))
-            .rounded_full()
-            .bg(p.surface2)
-            .overflow_hidden()
-            .child(tl_probe)
-            .child(div().absolute().h_full().w(relative(buffered)).bg(p.border))
-            .child(div().absolute().h_full().w(relative(frac)).bg(p.accent))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                let Some(b) = tl_click.get() else { return };
-                let w = f32::from(b.size.width);
-                if w <= 1.0 {
-                    return;
-                }
-                let f = (f32::from(ev.position.x - b.origin.x) / w).clamp(0.0, 1.0) as f64;
-                let dur = this.embedded.as_ref().map(|e| e.snap.duration).unwrap_or(0.0);
-                this.ctl_do(|c| c.seek_to(f * dur, SeekPrecision::Default));
-                cx.notify();
-            }));
+        // Таймлайн: заполненная часть, зона буфера и клик для перемотки.
+        let bar = self.timeline_bar(&snap, timeline.clone(), cx);
         let status = if let Some(e) = &error { e.clone() } else if snap.state == PlaybackState::Buffering { format!("Буферизация… {:.0}%", snap.buffering_percent) } else { state_label.to_string() };
         col = col.child(bar).child(
             div().flex().justify_between().text_sm().text_color(p.muted)
@@ -660,14 +855,39 @@ impl AniLotApp {
         r.into_any_element()
     }
 
-    fn panel_shaders(&mut self, _snap: &PlayerSnapshot, cx: &mut Context<Self>) -> AnyElement {
+    fn panel_shaders(&mut self, snap: &PlayerSnapshot, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(theme::muted("Шейдеры (Anime4K) недоступны во встроенном плеере: видео рисуется программно прямо в окне приложения, а GLSL исполняет только GPU-видеовыход libmpv.", &p))
-            .into_any_element()
+        let Some(emb) = &self.embedded else { return div().into_any_element() };
+        if !emb.gpu {
+            let text = if emb.controller.is_none() {
+                "Плеер запускается…"
+            } else {
+                "Шейдеры недоступны: не удалось создать контекст OpenGL, видео рисуется программно. Обновите драйвер видеокарты или проверьте, что libmpv собрана с OpenGL."
+            };
+            return div().flex().flex_col().gap_2().child(theme::muted(text, &p)).into_any_element();
+        }
+        let profiles = emb.controller.as_ref().map(|c| c.shader_profiles()).unwrap_or_default();
+        let mut r = div().flex().flex_wrap().items_center().gap_2();
+        r = r.child(theme::chip("v-sh-off", "Выкл", snap.shader_profile.is_none(), &p).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.set_shader_profile(None)))));
+        for (i, pr) in profiles.iter().enumerate() {
+            let id = pr.id.clone();
+            let name = pr.name.replace("Anime4K · ", "");
+            r = r.child(theme::chip(("v-sh", i), name, snap.shader_profile.as_deref() == Some(pr.id.as_str()), &p).on_click(cx.listener(move |this, _, _, _| {
+                let id = id.clone();
+                this.ctl_do(|c| c.set_shader_profile(Some(id)));
+            })));
+        }
+        let mut col = div().flex().flex_col().gap_2().child(r);
+        if profiles.iter().any(|pr| Some(pr.id.as_str()) == snap.shader_profile.as_deref() && pr.weight == anilot_player::shaders::ShaderWeight::Heavy) {
+            col = col.child(theme::muted("Тяжёлый профиль (VL/UL): на слабой видеокарте возможны пропуски кадров — выберите «Fast».", &p));
+        }
+        if profiles.is_empty() {
+            col = col.child(theme::muted("Файлы шейдеров Anime4K не найдены рядом с приложением (каталог shaders).", &p));
+        }
+        for e in snap.shader_errors.iter().take(3) {
+            col = col.child(div().text_sm().text_color(p.danger).child(e.clone()));
+        }
+        col.into_any_element()
     }
 
     /// Раздел «Встроенный плеер» на экране настроек. Все переключатели реально меняют `PlayerSettings`.
@@ -689,7 +909,7 @@ impl AniLotApp {
         }
         col = col.child(hw);
 
-        col = col.child(theme::muted("Шейдеры Anime4K во встроенном плеере недоступны: видео рисуется программно внутри окна приложения.", &p));
+        col = col.child(theme::muted("Шейдеры Anime4K выбираются прямо в плеере (вкладка «Шейдеры»): они работают через OpenGL, если контекст удалось создать.", &p));
 
         col = col.child(theme::muted("Размер субтитров", &p));
         let mut sub = div().flex().flex_wrap().gap_2();

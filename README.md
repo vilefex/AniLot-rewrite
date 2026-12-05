@@ -513,5 +513,5 @@ status and **limitations** (Wayland/macOS windowing, iOS PiP) and [docs/THIRD_PA
 **Desktop:** the video is rendered by libmpv *into memory* (render API `sw`) and drawn **inside the AniLot window** as a regular
 GPUI image — no native child window, no separate mpv window on Wayland/macOS, no flicker/artifacts. libmpv is loaded at run time:
 Linux — `sudo apt install libmpv2`; macOS — `brew install mpv`; Windows — `libmpv-2.dll` ships next to `anilot.exe`.
-Anime4K (GLSL) shaders need a GPU video output and are therefore not available in the desktop player.
+On desktop, Anime4K (GLSL) shaders run through libmpv's OpenGL renderer drawing into an off-screen buffer (a hidden OpenGL context); if no context can be created the player falls back to software rendering and shaders are unavailable. `ANILOT_SOFTWARE_VIDEO=1` forces the software path.
 Android/iOS libmpv is built by `scripts/build-mpv/` (pinned versions in `versions.env`, LGPL build).
