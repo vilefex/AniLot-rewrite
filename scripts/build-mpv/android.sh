@@ -30,7 +30,7 @@ def replace_once(filename: str, old: str, new: str) -> None:
         raise SystemExit(f"ОШИБКА: ожидаемые флаги не найдены в {path}")
     path.write_text(source, encoding="utf-8")
 
-replace_once(sys.argv[1], "--enable-{gpl,version3}", "--disable-gpl --disable-version3")
+replace_once(sys.argv[1], "--enable-{gpl,version3}", "--disable-gpl --enable-version3")
 replace_once(sys.argv[2], "-Dlibmpv=true -Dcplayer=false", "-Dlibmpv=true -Dcplayer=false -Dgpl=false")
 PY
 # libmpv собирается этим NDK (сейчас r30); его libc++_shared.so должна идти в APK,
@@ -76,5 +76,5 @@ done
 # FFmpeg для MediaCodec ищется через libavcodec.so рядом с libmpv.so.
 test -f "$OUT/libavcodec.so" || { echo "ОШИБКА: libavcodec.so не попала в jniLibs" >&2; exit 1; }
 verify_elf_deps "$OUT"
-assert_lgpl "$OUT"
+ALLOW_VERSION3=1 assert_lgpl "$OUT"
 touch "$DONE"
