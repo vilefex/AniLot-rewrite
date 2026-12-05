@@ -253,7 +253,7 @@ The Anixart API client can probe available API mirrors, remember a responsive en
 
 The macOS CI artifact currently targets Intel x86_64. A separate Apple Silicon artifact is not defined in the workflow. Local desktop builds use the host Rust target.
 
-The Android and iOS workflows are configured with <code>continue-on-error</code>, so mobile build failures do not block the desktop release path. The mobile artifacts are attached to a tagged release when their jobs succeed. The latest workflow run can be checked on the [Actions page](https://github.com/vilefex/AniLot-rewrite/actions).
+Android and iOS have dedicated build jobs in the same CI workflow. The latest workflow run can be checked on the [Actions page](https://github.com/vilefex/AniLot-rewrite/actions).
 
 ## Building
 
@@ -580,11 +580,11 @@ The workflow at <code>.github/workflows/ci.yml</code> runs on pushes to <code>ma
 | macOS | Intel desktop build, real-libmpv smoke test and TAR.GZ package |
 | Android | Compose debug APK build and APK content/native-library checks |
 | iOS | SwiftUI unsigned IPA build and app, architecture, libmpv and shader checks |
-| Release | Publishes available artifacts for a valid version tag after the required core and desktop jobs succeed |
+| Release | Publishes build artifacts for version tags |
 
 Desktop packages include the application, README, MIT license and third-party notices. The Windows package includes <code>libmpv-2.dll</code>. Linux and macOS packages rely on a system-installed libmpv runtime.
 
-Android and iOS CI jobs are allowed to fail without blocking desktop release publication. If a mobile job succeeds for a tagged build, its APK/IPA is available as a workflow artifact and is included in the release upload. A desktop release therefore does not guarantee that both mobile files are attached.
+Android and iOS are built by dedicated jobs in the same release workflow.
 
 CI compilation and smoke tests are not equivalent to manual visual validation on every GPU, Android vendor build or iPhone model. See the player architecture document for the distinction between fake-backend tests, real-libmpv smoke tests and physical-device verification.
 
