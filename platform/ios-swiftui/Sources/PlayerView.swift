@@ -377,7 +377,7 @@ final class PlayerModel: ObservableObject {
         syncSurface()
     }
 
-    /// Идемпотентно. Слои освобождаются только после того, как Rust завершил `close()` (потоки остановлены, mpv уничтожен).
+    /// Идемпотентно. Слои освобождаются только после того, как Rust завершил `shutdownPlayer()` (потоки остановлены, mpv уничтожен).
     func close() {
         guard !closed else { return }
         closed = true
@@ -386,9 +386,9 @@ final class PlayerModel: ObservableObject {
         // Замыкание САМО удерживает всё, что может использовать mpv: PlayerModel (и слабая ссылка `self`) может быть уничтожен
         // раньше, чем завершится `mpv_terminate_destroy`, и вместе с моделью исчез бы CAMetalLayer.
         let held = LayerHold(([layer, nextLayer].compactMap { $0 }) + retainedLayers)
-        // Остановка потоков и mpv_terminate_destroy — вне главного потока; `close()` ждёт уже идущие attach/detach.
+        // Остановка потоков и mpv_terminate_destroy — вне главного потока; `shutdownPlayer()` ждёт уже идущие attach/detach.
         Task.detached { [weak self] in
-            h.close()
+            h.shutdownPlayer()
             withExtendedLifetime(held) {}   // слои живы до этой точки: mpv уже уничтожен (`held` захвачен замыканием, а не `self`)
             await MainActor.run {
                 self?.layer = nil
