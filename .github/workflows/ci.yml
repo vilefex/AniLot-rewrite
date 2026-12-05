@@ -159,7 +159,9 @@ jobs:
             for f in anilot.exe libmpv-2.dll shaders/Anime4K_Clamp_Highlights.glsl LICENSE THIRD_PARTY.md; do
               echo "$LIST" | grep -q -x -- "$f" || { echo "В архиве нет $f" >&2; exit 1; }
             done
-            echo "$LIST" | grep -q -E '^avcodec-[0-9]+\.dll$' || { echo "В архиве нет avcodec-*.dll" >&2; exit 1; }
+            for dll in avcodec.dll avdevice.dll avfilter.dll avformat.dll avutil.dll swresample.dll swscale.dll; do
+              echo "$LIST" | grep -q -i -x -- "$dll" || { echo "В архиве нет FFmpeg runtime DLL $dll" >&2; exit 1; }
+            done
             for dll in libshaderc_shared.dll libspirv-cross-c-shared.dll glslang.dll SPIRV.dll libglslang-default-resource-limits.dll libSPIRV-Tools.dll libSPIRV-Tools-shared.dll libSPIRV-Tools-opt.dll libSPIRV-Tools-link.dll libSPIRV-Tools-diff.dll libSPIRV-Tools-lint.dll libSPIRV-Tools-reduce.dll; do
               echo "$LIST" | grep -q -i -x -- "$dll" || { echo "В архиве нет runtime DLL $dll" >&2; exit 1; }
             done
