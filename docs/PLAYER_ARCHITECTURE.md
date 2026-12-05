@@ -13,11 +13,11 @@
 | Встроенная поверхность Windows (HWND), X11 | да | Linux-хост | — | — | нет |
 | Wayland, macOS | окно libmpv вместо встраивания | — | — | — | нет |
 | UniFFI-мост (`platform/ffi`): жизненный цикл поверхности, PiP-состояние, события | да | `cargo check` (в т. ч. `--features android`) | 25 тестов (`cargo test --manifest-path platform/ffi/Cargo.toml`) на `FakeMpv` и тестовом «токене поверхности» | — | нет |
-| Android: `PlayerActivity`, SurfaceView, JNI, PiP, жесты | да | **не компилировалось** (нет Android SDK/JDK в среде аудита) | JVM-тесты чистой логики (`app/src/test`) — **не запускались** | — | **нет** |
-| iOS: SwiftUI + `CAMetalLayer`, MPVKit | да | **не компилировалось** (нет Xcode) | тестов Swift нет (см. чек-лист) | — | **нет** |
+| Android: `PlayerActivity`, SurfaceView, JNI, PiP, жесты | да | да (GitHub Actions: APK собирается и проверяется; последний успешный запуск `main` — 05.12.2026) | JVM-тесты чистой логики (`app/src/test`) не входят в текущую команду CI | — | физическое устройство не проверено |
+| iOS: SwiftUI + `CAMetalLayer`, MPVKit | да | да (GitHub Actions: unsigned IPA собирается и проверяется; последний успешный запуск `main` — 05.12.2026) | тестов Swift нет (см. чек-лист) | — | физическое устройство не проверено |
 | iOS PiP | **не реализовано** | — | — | — | — |
 | Android PiP | реализовано в коде | не компилировалось | состояние PiP до создания контроллера — тест `pip_supported_set_before_controller_is_kept_and_applied` | — | **не проверено на устройстве** — «работает» заявлять нельзя |
-| Сборка libmpv, CI | скрипты исправлены | `bash -n`; `fetch-anime4k.sh` **выполнен** (SHA-256 и 12 файлов профилей проверены) | `assert_lgpl` проверен на синтетических данных | — | сборки libmpv (desktop/Android/iOS) в среде аудита **не запускались** |
+| Сборка libmpv, CI | скрипты и зафиксированные версии в `scripts/build-mpv/versions.env` | да: CI проверяет реальную libmpv на desktop, собирает Android media dependencies и iOS MPVKit/XCFramework, затем проверяет APK/IPA | `assert_lgpl` и проверки состава/символов в CI | smoke test выполняется с `vo=null`, без вывода на физический экран | реальная картинка на каждом GPU/устройстве не проверена |
 
 ## Desktop: видео внутри окна (программный видеовыход)
 
