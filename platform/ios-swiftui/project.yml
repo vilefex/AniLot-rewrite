@@ -1,7 +1,8 @@
 name: AniLot
-# Фреймворки libmpv (MPVKit, собираются scripts/build-mpv/ios.sh) подключает сгенерированный Frameworks/mpvkit.yml.
-include:
-  - path: Frameworks/mpvkit.yml
+# Локальный MPVKit Swift Package: локальные LGPL libmpv/FFmpeg + его pinned binary dependencies.
+packages:
+  MPVKit:
+    path: ../../build/mpv/src/MPVKit
 options:
   bundleIdPrefix: org.aateam
   deploymentTarget:
@@ -18,6 +19,9 @@ targets:
   AniLot:
     type: application
     platform: iOS
+    dependencies:
+      - package: MPVKit
+        product: MPVKit
     sources:
       - path: Sources
         excludes: ["Info.plist"]

@@ -57,7 +57,9 @@ restore_manifest
 trap - EXIT
 
 # 3. libmpv (MPVKit XCFramework, LGPL) и шейдеры Anime4K. SKIP_MPV_BUILD=1 — использовать готовые Frameworks/.
-if [ "${SKIP_MPV_BUILD:-0}" != "1" ]; then
+if [ "${SKIP_MPV_BUILD:-0}" != "1" ] ||
+   [ ! -f "$ROOT/build/mpv/src/MPVKit/Package.swift" ] ||
+   [ ! -d "$ROOT/build/mpv/src/MPVKit/dist/release/xcframework/Libmpv.xcframework" ]; then
   bash "$ROOT/scripts/build-mpv/ios.sh"
 fi
 bash "$ROOT/scripts/build-mpv/fetch-anime4k.sh" "$APP/Shaders"
