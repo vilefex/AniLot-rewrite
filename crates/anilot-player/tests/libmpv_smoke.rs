@@ -35,11 +35,22 @@ fn real_libmpv_plays_seeks_and_shuts_down() {
     let c = PlayerController::with_libmpv(PlayerSettings::default(), None, init)
         .expect("libmpv загружается и инициализируется");
     let rx = c.subscribe();
-    let session = PlayerSession::new(
-        "av://lavfi:testsrc=size=320x240:rate=25:duration=20",
-        "smoke",
+    // lavfi testsrc is a generated input, not a seekable media file. Use a checked-in
+    // MP4 fixture so this smoke test exercises absolute seeking on real media.
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("seek-smoke.mp4");
+    assert!(
+        fixture.is_file(),
+        "seekable MP4 fixture is missing: {}",
+        fixture.display()
     );
-    c.open(session).unwrap();
+    c.open(PlayerSession::local(
+        fixture.to_string_lossy().into_owned(),
+        "smoke",
+    ))
+    .unwrap();
     wait_for("Playing", 20, || {
         c.snapshot().state == PlaybackState::Playing
     });
