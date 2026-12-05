@@ -82,6 +82,22 @@ if [ "$OS" = linux ]; then
 fi
 make -j"$JOBS" && make install
 
+# MinGW FFmpeg installs runtime DLLs in bin/libav*/ and bin/libsw*/.
+# Windows loads dependent DLLs from the executable directory, so flatten
+# these runtime files into bin/ before packaging libmpv beside them.
+if [ "$OS" = windows ]; then
+  for dll in "$PREFIX"/bin/libav*/*.dll "$PREFIX"/bin/libsw*/*.dll; do
+    [ -f "$dll" ] || continue
+    cp -f "$dll" "$PREFIX/bin/$(basename "$dll")"
+  done
+  for name in avcodec avdevice avfilter avformat avutil swresample swscale; do
+    [ -s "$PREFIX/bin/$name.dll" ] || {
+      echo "ОШИБКА: FFmpeg runtime DLL $name.dll не найдена после make install" >&2
+      exit 1
+    }
+  done
+fi
+
 # 2. libass (ASS/SSA).
 msetup "$BUILD_ROOT/obj/libass-$OS" "$BUILD_ROOT/src/libass" --prefix="$PREFIX" --libdir=lib --default-library=shared --buildtype=release
 meson install -C "$BUILD_ROOT/obj/libass-$OS"
