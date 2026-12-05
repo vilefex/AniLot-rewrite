@@ -7,10 +7,10 @@
 //! Все вызовы проходят через `RwLock<Option<handle>>`: после `shutdown` дескриптор исчезает,
 //! и поздний вызов вернёт [`PlayerError::Closed`], а не обратится к освобождённой памяти.
 
-use crate::backend::{EndReason, MpvBackend, PropKind, PropValue, RawEvent};
+use crate::backend::{EndReason, MpvBackend, PropKind, PropValue, RawEvent, SwRenderer};
 use crate::error::{PlayerError, Result};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 type Handle = *mut c_void;
 
@@ -88,6 +88,31 @@ struct NodeList {
     keys: *mut *mut c_char,
 }
 
+#[repr(C)]
+struct RenderParam {
+    kind: c_int,
+    data: *mut c_void,
+}
+
+const RENDER_PARAM_API_TYPE: c_int = 1;
+const RENDER_PARAM_SW_SIZE: c_int = 17;
+const RENDER_PARAM_SW_FORMAT: c_int = 18;
+const RENDER_PARAM_SW_STRIDE: c_int = 19;
+const RENDER_PARAM_SW_POINTER: c_int = 20;
+
+type RenderCtx = *mut c_void;
+type UpdateCallback = unsafe extern "C" fn(*mut c_void);
+
+/// Функции `mpv_render_context_*`. Копируются в рендерер: он живёт в своём потоке и не должен ссылаться на `LibMpv`.
+#[derive(Clone, Copy)]
+struct RenderFns {
+    create: unsafe extern "C" fn(*mut RenderCtx, Handle, *mut RenderParam) -> c_int,
+    set_update_callback: unsafe extern "C" fn(RenderCtx, Option<UpdateCallback>, *mut c_void),
+    update: unsafe extern "C" fn(RenderCtx) -> u64,
+    render: unsafe extern "C" fn(RenderCtx, *mut RenderParam) -> c_int,
+    free: unsafe extern "C" fn(RenderCtx),
+}
+
 /// Таблица функций libmpv.
 struct Api {
     create: unsafe extern "C" fn() -> Handle,
@@ -106,6 +131,8 @@ struct Api {
     wait_event: unsafe extern "C" fn(Handle, c_double) -> *mut MpvEvent,
     wakeup: unsafe extern "C" fn(Handle),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
+    /// Render API (`mpv/render.h`): программный видеовыход.
+    render: RenderFns,
     /// Не выгружается никогда (`ManuallyDrop`): после `mpv_terminate_destroy` в процессе остаются потоки FFmpeg/аудио/GPU-драйвера
     /// и обработчики `atexit`, которые могут ещё выполнять код libmpv; `dlclose` в этот момент даёт неопределённое поведение.
     /// Повторная загрузка возвращает ту же отображённую копию, поэтому рост памяти не происходит.
@@ -138,6 +165,11 @@ mod linked {
         pub fn mpv_wait_event(h: Handle, t: c_double) -> *mut MpvEvent;
         pub fn mpv_wakeup(h: Handle);
         pub fn mpv_error_string(e: c_int) -> *const c_char;
+        pub fn mpv_render_context_create(res: *mut RenderCtx, h: Handle, p: *mut RenderParam) -> c_int;
+        pub fn mpv_render_context_set_update_callback(c: RenderCtx, cb: Option<UpdateCallback>, d: *mut c_void);
+        pub fn mpv_render_context_update(c: RenderCtx) -> u64;
+        pub fn mpv_render_context_render(c: RenderCtx, p: *mut RenderParam) -> c_int;
+        pub fn mpv_render_context_free(c: RenderCtx);
     }
 }
 
@@ -188,6 +220,13 @@ impl Api {
             wait_event: mpv_wait_event,
             wakeup: mpv_wakeup,
             error_string: mpv_error_string,
+            render: RenderFns {
+                create: mpv_render_context_create,
+                set_update_callback: mpv_render_context_set_update_callback,
+                update: mpv_render_context_update,
+                render: mpv_render_context_render,
+                free: mpv_render_context_free,
+            },
         })
     }
 
@@ -221,6 +260,13 @@ impl Api {
             wait_event: sym!(b"mpv_wait_event\0"),
             wakeup: sym!(b"mpv_wakeup\0"),
             error_string: sym!(b"mpv_error_string\0"),
+            render: RenderFns {
+                create: sym!(b"mpv_render_context_create\0"),
+                set_update_callback: sym!(b"mpv_render_context_set_update_callback\0"),
+                update: sym!(b"mpv_render_context_update\0"),
+                render: sym!(b"mpv_render_context_render\0"),
+                free: sym!(b"mpv_render_context_free\0"),
+            },
             _lib: std::mem::ManuallyDrop::new(lib),
         })
     }
@@ -273,6 +319,12 @@ pub fn search_dirs() -> Vec<std::path::PathBuf> {
             dirs.push(dir.join("../Frameworks"));
             dirs.push(dir.join("../Resources/lib"));
         }
+    }
+    // macOS: libmpv из Homebrew (`brew install mpv`); `/opt/homebrew/lib` (Apple Silicon) загрузчик dyld сам не просматривает.
+    #[cfg(target_vendor = "apple")]
+    {
+        dirs.push("/opt/homebrew/lib".into());
+        dirs.push("/usr/local/lib".into());
     }
     dirs
 }
@@ -473,6 +525,29 @@ impl MpvBackend for LibMpv {
         self.with(|h| self.check(unsafe { (self.api.command)(h, ptrs.as_ptr()) }))
     }
 
+    fn create_sw_renderer(&self, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Box<dyn SwRenderer>> {
+        let fns = self.api.render;
+        // Сигнал libmpv вызывается из его потоков: `Box<Arc<…>>` живёт, пока жив рендерер (освобождается в Drop после free контекста).
+        let wake_ptr = Box::into_raw(Box::new(wake)) as *mut c_void;
+        let release_wake = |p: *mut c_void| drop(unsafe { Box::from_raw(p as *mut Arc<dyn Fn() + Send + Sync>) });
+        let mut ctx: RenderCtx = std::ptr::null_mut();
+        let created = self.with(|h| {
+            let api_type = c"sw";
+            let mut params = [
+                RenderParam { kind: RENDER_PARAM_API_TYPE, data: api_type.as_ptr() as *mut c_void },
+                RenderParam { kind: 0, data: std::ptr::null_mut() },
+            ];
+            let code = unsafe { (fns.create)(&mut ctx, h, params.as_mut_ptr()) };
+            self.check(code)
+        });
+        if let Err(e) = created {
+            release_wake(wake_ptr);
+            return Err(e);
+        }
+        unsafe { (fns.set_update_callback)(ctx, Some(on_render_update), wake_ptr) };
+        Ok(Box::new(LibSwRenderer { fns, ctx, wake: wake_ptr }))
+    }
+
     fn observe(&self, id: u64, name: &str, kind: PropKind) -> Result<()> {
         let n = cstr(name)?;
         let format = match kind {
@@ -566,6 +641,61 @@ impl MpvBackend for LibMpv {
         let taken = self.inner.write().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(i) = taken {
             unsafe { (self.api.terminate_destroy)(i.handle) };
+        }
+    }
+}
+
+/// Вызывается libmpv из любого потока при появлении нового кадра. Обращаться к mpv отсюда нельзя.
+unsafe extern "C" fn on_render_update(data: *mut c_void) {
+    // `Arc<dyn Fn>` внутри `Box` — «тонкий» указатель, который помещается в `*mut c_void`.
+    let wake = unsafe { &*(data as *const Arc<dyn Fn() + Send + Sync>) };
+    wake();
+}
+
+/// Программный видеовыход: владеет `mpv_render_context`. Контекст обязан быть освобождён **до** `mpv_terminate_destroy`
+/// — `PlayerController::shutdown` дожидается потока, в котором живёт рендерер, и только потом уничтожает mpv.
+struct LibSwRenderer {
+    fns: RenderFns,
+    ctx: RenderCtx,
+    wake: *mut c_void,
+}
+
+unsafe impl Send for LibSwRenderer {}
+
+impl SwRenderer for LibSwRenderer {
+    fn update(&self) -> u64 {
+        unsafe { (self.fns.update)(self.ctx) }
+    }
+
+    fn render(&mut self, w: u32, h: u32, buf: &mut [u8]) -> Result<()> {
+        let stride = w as usize * 4;
+        if w == 0 || h == 0 || buf.len() < stride * h as usize {
+            return Err(PlayerError::InvalidArgument("буфер кадра меньше w*h*4".into()));
+        }
+        let mut size = [w as c_int, h as c_int];
+        let mut stride_arg: usize = stride;
+        let format = c"bgr0";
+        let mut params = [
+            RenderParam { kind: RENDER_PARAM_SW_SIZE, data: size.as_mut_ptr() as *mut c_void },
+            RenderParam { kind: RENDER_PARAM_SW_FORMAT, data: format.as_ptr() as *mut c_void },
+            RenderParam { kind: RENDER_PARAM_SW_STRIDE, data: &mut stride_arg as *mut usize as *mut c_void },
+            RenderParam { kind: RENDER_PARAM_SW_POINTER, data: buf.as_mut_ptr() as *mut c_void },
+            RenderParam { kind: 0, data: std::ptr::null_mut() },
+        ];
+        let code = unsafe { (self.fns.render)(self.ctx, params.as_mut_ptr()) };
+        if code < 0 {
+            return Err(PlayerError::Mpv(format!("mpv_render_context_render: {code}")));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LibSwRenderer {
+    fn drop(&mut self) {
+        unsafe {
+            (self.fns.set_update_callback)(self.ctx, None, std::ptr::null_mut());
+            (self.fns.free)(self.ctx);
+            drop(Box::from_raw(self.wake as *mut Arc<dyn Fn() + Send + Sync>));
         }
     }
 }

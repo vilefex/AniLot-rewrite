@@ -7,159 +7,137 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Новая отправка отменяет устаревший запуск той же ветки (но не релизные теги).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # Репозиторий, где проверяется обновление (owner/name). По умолчанию — текущий.
   ANILOT_UPDATE_REPO: ${{ github.repository }}
 
+# Как устроено видео. Desktop-плеер рисует кадры libmpv в память (render API `sw`) и выводит их внутри окна GPUI,
+# поэтому libmpv собирать из исходников не нужно: берётся готовая —
+#   Linux   — пакет libmpv2 (apt),             в архив не кладётся (динамическая загрузка из системы);
+#   macOS   — Homebrew `mpv`,                  в архив не кладётся;
+#   Windows — LGPL-сборка zhongfly/mpv-winbuild, libmpv-2.dll кладётся рядом с anilot.exe (sha256 проверяется).
+# Каждая платформа прогоняет тест на настоящей libmpv: видео реально рисуется в память (не чёрное, 25+ к/с).
+
 jobs:
   core:
-    name: core · тесты и libmpv (Linux)
-    runs-on: ubuntu-22.04
+    name: core · тесты, сборка интерфейса, libmpv (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: ". -> target" }
-      - name: Тесты anilot-core и плеера (программный бэкенд mpv)
+      - name: Зависимости (GPUI и libmpv)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmpv2 libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev pkg-config clang cmake
+      - name: Тесты anilot-core, плеера (программный бэкенд) и UniFFI-моста
         run: |
           cargo test -p anilot-core
           cargo test -p anilot-player --features testing
           cargo test --manifest-path platform/ffi/Cargo.toml
+      - name: Интерфейс (GPUI) собирается
+        run: cargo check -p anilot-app --all-targets
       - name: UniFFI-мост собирается (в том числе JNI-адаптер Android)
         run: |
           cargo check --manifest-path platform/ffi/Cargo.toml
           cargo check --manifest-path platform/ffi/Cargo.toml --features android
-      - name: Зависимости сборки libmpv
-        run: |
-          sudo apt-get update
-          # libgnutls28-dev: desktop.sh собирает FFmpeg с --enable-gnutls (HTTPS для HLS); без неё configure падает.
-          # meson ставится из pip: в Ubuntu 22.04 apt-версия 0.61 < 1.3.0, которую требует mpv v0.40.0 (libass — ≥ 0.64, libplacebo — ≥ 0.63).
-          sudo apt-get install -y ninja-build nasm pkg-config libfreetype-dev libfribidi-dev libharfbuzz-dev \
-            libva-dev libvdpau-dev libx11-dev libxext-dev libxrandr-dev libwayland-dev wayland-protocols libxkbcommon-dev \
-            libvulkan-dev libgl-dev libegl-dev libdrm-dev libasound2-dev libshaderc-dev glslang-dev python3-jinja2 \
-            libgnutls28-dev python3-pip
-          python3 -m pip install --user 'meson>=1.3.0,<2'
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/meson" --version
-      - name: Кэш libmpv
-        uses: actions/cache@v4
-        with:
-          path: build/mpv
-          key: libmpv-linux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
-      - name: Сборка libmpv (LGPL) на зафиксированных версиях
-        run: bash scripts/build-mpv/desktop.sh linux
-      - name: Проверка настоящей libmpv (воспроизведение, перемотка, завершение)
+      - name: Настоящая libmpv — воспроизведение, перемотка, кадры в память, завершение
         env:
-          ANILOT_LIBMPV_DIR: ${{ github.workspace }}/build/mpv/linux/lib
-          LD_LIBRARY_PATH: ${{ github.workspace }}/build/mpv/linux/lib
           ANILOT_LIBMPV_TEST: "1"
-        run: cargo test -p anilot-player --test libmpv_smoke -- --ignored --nocapture
+        run: cargo test -p anilot-player --test libmpv_smoke -- --ignored --nocapture --test-threads=1
 
   desktop:
     name: ${{ matrix.name }}
     needs: core
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows, os: windows-latest, mpv: windows, bin: anilot.exe, artifact: anilot-windows-x86_64 }
-          - { name: Linux,   os: ubuntu-22.04,   mpv: linux,   bin: anilot,     artifact: anilot-linux-x86_64 }
-          - { name: macOS,   os: macos-26-intel, mpv: macos,   bin: anilot,     artifact: anilot-macos-x86_64 }
+          - { name: Windows, os: windows-latest,  bin: anilot.exe, artifact: anilot-windows-x86_64 }
+          - { name: Linux,   os: ubuntu-24.04,    bin: anilot,     artifact: anilot-linux-x86_64 }
+          # macOS 15: в Xcode 26 (macos-26) компилятор Metal ставится отдельно, а GPUI собирает шейдеры через `xcrun metal`.
+          - { name: macOS,   os: macos-15-intel,  bin: anilot,     artifact: anilot-macos-x86_64 }
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Зависимости GPUI и libmpv (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev \
-            libx11-xcb-dev libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev pkg-config clang cmake \
-            ninja-build nasm libfreetype-dev libfribidi-dev libharfbuzz-dev libva-dev libvdpau-dev libx11-dev \
-            libxext-dev libxrandr-dev wayland-protocols libgl-dev libegl-dev libdrm-dev libshaderc-dev glslang-dev \
-            python3-jinja2 patchelf libgnutls28-dev python3-pip
-          # apt-версия meson в Ubuntu 22.04 (0.61) старше требуемой mpv v0.40.0 (≥ 1.3.0).
-          python3 -m pip install --user 'meson>=1.3.0,<2'
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Зависимости сборки libmpv (macOS)
+          sudo apt-get install -y --no-install-recommends libmpv2 libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev pkg-config clang cmake
+      - name: libmpv (macOS, Homebrew)
         if: runner.os == 'macOS'
-        run: brew install meson ninja nasm pkg-config freetype fribidi harfbuzz molten-vk vulkan-headers shaderc dylibbundler
-      - name: MSYS2 (Windows) — окружение сборки libmpv
+        run: |
+          brew install mpv
+          ls -l "$(brew --prefix)/lib"/libmpv*.dylib
+      - name: libmpv (Windows, LGPL-сборка с проверкой sha256)
         if: runner.os == 'Windows'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: true
-          path-type: inherit
-          install: >-
-            git make diffutils nasm
-            mingw-w64-x86_64-gcc mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-freetype mingw-w64-x86_64-fribidi mingw-w64-x86_64-harfbuzz
-            mingw-w64-x86_64-vulkan-headers mingw-w64-x86_64-vulkan-loader mingw-w64-x86_64-shaderc
-            mingw-w64-x86_64-python-jinja
-      - name: Кэш libmpv
-        uses: actions/cache@v4
-        with:
-          path: build/mpv
-          key: libmpv-${{ matrix.mpv }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
-      - name: Сборка libmpv (LGPL) — Windows
-        if: runner.os == 'Windows'
-        shell: msys2 {0}
-        run: bash scripts/build-mpv/desktop.sh windows
-      - name: Сборка libmpv (LGPL) — Linux / macOS
-        if: runner.os != 'Windows'
-        run: bash scripts/build-mpv/desktop.sh ${{ matrix.mpv }}
-      - name: Шейдеры Anime4K (SHA-256 проверяется)
-        run: bash scripts/build-mpv/fetch-anime4k.sh dist/shaders
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/mpv-win && cd build/mpv-win
+          gh release download --repo zhongfly/mpv-winbuild --pattern 'mpv-dev-lgpl-x86_64-2*.7z' --pattern sha256.txt
+          ARCHIVE="$(ls mpv-dev-lgpl-x86_64-2*.7z | head -n1)"
+          EXPECTED="$(grep -F "$ARCHIVE" sha256.txt | awk '{print tolower($1)}' | head -n1)"
+          ACTUAL="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          [ -n "$EXPECTED" ] && [ "$EXPECTED" = "$ACTUAL" ] || { echo "sha256 $ARCHIVE не совпадает ($EXPECTED / $ACTUAL)" >&2; exit 1; }
+          7z x -y "$ARCHIVE" >/dev/null
+          test -f libmpv-2.dll || { echo "В архиве нет libmpv-2.dll" >&2; ls; exit 1; }
+          echo "ANILOT_LIBMPV_DIR=$(pwd -W)" >> "$GITHUB_ENV"
+          echo "$ARCHIVE" > ../mpv-win-version.txt
+      - name: Настоящая libmpv — видео рисуется в память (не чёрное, 10+ к/с), перемотка, завершение
+        env:
+          ANILOT_LIBMPV_TEST: "1"
+        run: cargo test -p anilot-player --test libmpv_smoke -- --ignored --nocapture --test-threads=1
       - name: Сборка приложения
         run: cargo build --release -p anilot-app
-      - name: Упаковка (приложение + libmpv + зависимости + шейдеры + лицензии)
+      - name: Упаковка
         run: |
           mkdir -p dist
           cp "target/release/${{ matrix.bin }}" dist/
           cp README.md LICENSE docs/THIRD_PARTY.md dist/
-          case "${{ runner.os }}" in
-            Windows)
-              # libmpv и FFmpeg лежат рядом с anilot.exe; DLL рантайма MinGW — оттуда же.
-              cp build/mpv/windows/bin/*.dll dist/
-              for dll in libgcc_s_seh-1.dll libstdc++-6.dll libwinpthread-1.dll libfreetype-6.dll libfribidi-0.dll libharfbuzz-0.dll libbrotlidec.dll libbrotlicommon.dll libbz2-1.dll libpng16-16.dll zlib1.dll libglib-2.0-0.dll libgraphite2.dll libintl-8.dll libiconv-2.dll libpcre2-8-0.dll libshaderc_shared.dll vulkan-1.dll; do
-                if [ -f "/c/msys64/mingw64/bin/$dll" ]; then cp "/c/msys64/mingw64/bin/$dll" dist/; fi
-              done ;;
-            Linux)
-              mkdir -p dist/lib
-              cp -a build/mpv/linux/lib/*.so* dist/lib/
-              patchelf --set-rpath '$ORIGIN/lib' dist/anilot
-              for so in dist/lib/*.so*; do if [ ! -L "$so" ]; then patchelf --set-rpath '$ORIGIN' "$so"; fi; done ;;
-            macOS)
-              mkdir -p dist/lib
-              cp -a build/mpv/macos/lib/*.dylib dist/lib/
-              dylibbundler -of -b -x dist/lib/libmpv.2.dylib -d dist/lib -p @loader_path/ -cd
-              install_name_tool -add_rpath @executable_path/lib dist/anilot ;;
-          esac
-          if [ "${{ runner.os }}" = "Windows" ]; then 7z a "${{ matrix.artifact }}.zip" ./dist/* ; else tar -C dist -czf "${{ matrix.artifact }}.tar.gz" . ; fi
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            # libmpv — единственная библиотека, которую Windows не поставляет; сборка LGPL и самодостаточна (FFmpeg внутри DLL).
+            cp "$ANILOT_LIBMPV_DIR/libmpv-2.dll" dist/
+            7z a "${{ matrix.artifact }}.zip" ./dist/*
+          else
+            tar -C dist -czf "${{ matrix.artifact }}.tar.gz" .
+          fi
       - name: Проверка артефакта (реальные файлы внутри архива)
         run: |
           set -e
           if [ "${{ runner.os }}" = "Windows" ]; then
             LIST="$(7z l -ba ${{ matrix.artifact }}.zip | awk '{print $NF}' | tr '\\' '/')"
-            for f in anilot.exe libmpv-2.dll shaders/Anime4K_Clamp_Highlights.glsl LICENSE THIRD_PARTY.md; do
-              echo "$LIST" | grep -q -x -- "$f" || { echo "В архиве нет $f" >&2; exit 1; }
-            done
-            echo "$LIST" | grep -q -E '^avcodec-[0-9]+\.dll$' || { echo "В архиве нет avcodec-*.dll" >&2; exit 1; }
+            WANT="anilot.exe libmpv-2.dll LICENSE THIRD_PARTY.md"
           else
             LIST="$(tar -tzf ${{ matrix.artifact }}.tar.gz | sed 's|^\./||')"
-            MPV=$([ "${{ runner.os }}" = "macOS" ] && echo "lib/libmpv.2.dylib" || echo "lib/libmpv.so.2")
-            for f in anilot "$MPV" shaders/Anime4K_Clamp_Highlights.glsl LICENSE THIRD_PARTY.md; do
-              echo "$LIST" | grep -q -x -- "$f" || { echo "В архиве нет $f" >&2; exit 1; }
-            done
+            WANT="anilot LICENSE THIRD_PARTY.md"
+          fi
+          for f in $WANT; do
+            echo "$LIST" | grep -q -x -- "$f" || { echo "В архиве нет $f" >&2; exit 1; }
+          done
+          if [ "${{ runner.os }}" != "Windows" ]; then
             mkdir -p /tmp/check && tar -xzf ${{ matrix.artifact }}.tar.gz -C /tmp/check
             test -x /tmp/check/anilot
-            if [ "${{ runner.os }}" = "Linux" ]; then readelf -d /tmp/check/anilot | grep -q 'ORIGIN/lib'; fi
           fi
           ls -l ${{ matrix.artifact }}.*
       - uses: actions/upload-artifact@v4
@@ -171,9 +149,11 @@ jobs:
   android:
     name: Android · Jetpack Compose (APK)
     needs: core
+    # Мобильные сборки долгие и независимы от desktop: их сбой не должен блокировать релиз desktop-версий.
+    continue-on-error: true
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: aarch64-linux-android }
       - uses: Swatinem/rust-cache@v2
@@ -226,9 +206,11 @@ jobs:
   ios:
     name: iOS · SwiftUI (unsigned IPA)
     needs: core
-    runs-on: macos-26-intel
+    # Мобильные сборки долгие и независимы от desktop: их сбой не должен блокировать релиз desktop-версий.
+    continue-on-error: true
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: aarch64-apple-ios }
       - uses: Swatinem/rust-cache@v2
@@ -270,8 +252,8 @@ jobs:
   release:
     name: Публикация релиза
     needs: [core, desktop, android, ios]
-    # Релиз — только когда ВСЕ обязательные платформы собраны и проверены (без always(): частичных релизов нет).
-    if: ${{ startsWith(github.ref, 'refs/tags/v') && needs.core.result == 'success' && needs.desktop.result == 'success' && needs.android.result == 'success' && needs.ios.result == 'success' }}
+    # Релиз — когда собраны и проверены все desktop-платформы. Мобильные сборки (долгие, независимые) прикладываются, если они готовы.
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.core.result == 'success' && needs.desktop.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -281,10 +263,10 @@ jobs:
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Недопустимый тег: $GITHUB_REF_NAME" >&2; exit 1; }
       - uses: actions/download-artifact@v4
         with: { path: artifacts, merge-multiple: true }
-      - name: Все обязательные артефакты на месте и не пусты
+      - name: Обязательные артефакты на месте и не пусты
         run: |
           set -e
-          for f in anilot-windows-x86_64.zip anilot-linux-x86_64.tar.gz anilot-macos-x86_64.tar.gz app-debug.apk AniLot.ipa; do
+          for f in anilot-windows-x86_64.zip anilot-linux-x86_64.tar.gz anilot-macos-x86_64.tar.gz; do
             test -s "artifacts/$f" || { echo "Нет артефакта $f — релиз не публикуется" >&2; exit 1; }
           done
           ls -l artifacts

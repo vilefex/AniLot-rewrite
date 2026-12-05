@@ -522,4 +522,8 @@ AniLot сохраняет настройки, сессию, кэш и польз
 управление, шейдеры GLSL и профили Anime4K, аппаратное декодирование (D3D11VA / VA-API / NVDEC / VideoToolbox / MediaCodec),
 AniSkip, сохранение позиции, автопереход. Подробности, статус проверки и **ограничения** (Wayland/macOS, iOS PiP) —
 в [docs/PLAYER_ARCHITECTURE.md](docs/PLAYER_ARCHITECTURE.md); лицензии — в [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md).
-Сборка libmpv: `scripts/build-mpv/` (версии зафиксированы в `versions.env`, LGPL-сборка).
+**Desktop:** видео рисует libmpv *в память* (render API `sw`), а AniLot выводит кадры **внутри своего окна** как обычное
+изображение GPUI — без нативного дочернего окна, без отдельного окна mpv на Wayland/macOS, без мерцания и артефактов.
+libmpv загружается во время работы: Linux — `sudo apt install libmpv2`; macOS — `brew install mpv`; Windows — `libmpv-2.dll`
+лежит рядом с `anilot.exe`. Шейдеры Anime4K (GLSL) требуют GPU-видеовыхода, поэтому в desktop-плеере недоступны.
+Сборка libmpv для Android/iOS: `scripts/build-mpv/` (версии зафиксированы в `versions.env`, LGPL-сборка).

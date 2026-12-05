@@ -510,4 +510,8 @@ AniLot plays video in-app with a libmpv-based player (no WebView / HTML5 video);
 frame stepping, GLSL shaders and Anime4K profiles, hardware decoding (D3D11VA / VA-API / NVDEC / VideoToolbox / MediaCodec),
 AniSkip, position persistence and auto-next. See [docs/PLAYER_ARCHITECTURE.md](docs/PLAYER_ARCHITECTURE.md) for the verification
 status and **limitations** (Wayland/macOS windowing, iOS PiP) and [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) for licenses.
-libmpv is built by `scripts/build-mpv/` (pinned versions in `versions.env`, LGPL build).
+**Desktop:** the video is rendered by libmpv *into memory* (render API `sw`) and drawn **inside the AniLot window** as a regular
+GPUI image — no native child window, no separate mpv window on Wayland/macOS, no flicker/artifacts. libmpv is loaded at run time:
+Linux — `sudo apt install libmpv2`; macOS — `brew install mpv`; Windows — `libmpv-2.dll` ships next to `anilot.exe`.
+Anime4K (GLSL) shaders need a GPU video output and are therefore not available in the desktop player.
+Android/iOS libmpv is built by `scripts/build-mpv/` (pinned versions in `versions.env`, LGPL build).

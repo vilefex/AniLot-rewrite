@@ -47,3 +47,12 @@
 > Состояние: `fetch-anime4k.sh` и `assert_lgpl` (на синтетических данных) выполнены; сборки libmpv для Windows/Linux/macOS/Android/iOS в среде аудита **не запускались**
 > (нет MSYS2/Android SDK/Xcode, сборка FFmpeg не выполнялась). Первый запуск CI должен подтвердить сборку; список зависимостей, фактически
 > попавших в архивы, нужно сверить с этой таблицей вручную.
+
+## Desktop: откуда берётся libmpv (CI)
+
+Desktop-плеер рисует видео программно (render API libmpv), поэтому libmpv для desktop **не собирается из исходников** (`scripts/build-mpv/desktop.sh`
+больше не используется CI и оставлен как справка):
+
+* **Windows** — `libmpv-2.dll` из LGPL-сборки [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild) (`mpv-dev-lgpl-x86_64-*.7z`,
+  sha256 сверяется с `sha256.txt` релиза); кладётся рядом с `anilot.exe` как отдельная динамическая библиотека (LGPL).
+* **Linux** и **macOS** — библиотека ставится пользователем (`libmpv2` / `brew install mpv`) и **не распространяется** вместе с приложением.
