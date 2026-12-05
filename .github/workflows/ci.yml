@@ -150,7 +150,11 @@ jobs:
               dylibbundler -of -b -x dist/lib/libmpv.2.dylib -d dist/lib -p @loader_path/ -cd
               install_name_tool -add_rpath @executable_path/lib dist/anilot ;;
           esac
-          if [ "${{ runner.os }}" = "Windows" ]; then 7z a "${{ matrix.artifact }}.zip" ./dist/* ; else tar -C dist -czf "${{ matrix.artifact }}.tar.gz" . ; fi
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            (cd dist && 7z a "../${{ matrix.artifact }}.zip" *)
+          else
+            tar -C dist -czf "${{ matrix.artifact }}.tar.gz" .
+          fi
       - name: Проверка артефакта (реальные файлы внутри архива)
         run: |
           set -e
