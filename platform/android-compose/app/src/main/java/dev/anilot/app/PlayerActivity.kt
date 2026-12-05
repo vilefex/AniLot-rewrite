@@ -535,8 +535,8 @@ fun BuiltinPlayerSettings() {
         json = next
         scope.launch(Dispatchers.IO) { runCatching { Api.savePlayerSettingsJson(next.toString()) } }
     }
-    fun str(k: String) = cur[k]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
-    fun num(k: String) = cur[k]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toDoubleOrNull() }
+    fun str(k: String): String? = (cur[k] as? kotlinx.serialization.json.JsonPrimitive)?.content
+    fun num(k: String): Double? = (cur[k] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Аппаратное декодирование", fontSize = 14.sp)
         val hw = cur["hwdec"]
