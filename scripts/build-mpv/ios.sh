@@ -31,7 +31,7 @@ OUT="$SRC/release/xcframework"
 
 mkdir -p "$FW" && rm -rf "$FW"/*.xcframework
 cp -R "$OUT"/*.xcframework "$FW"/
-for need in Libmpv Libavcodec Libavformat Libavutil Libswresample Libswscale Libass; do
+for need in Libmpv Libavcodec Libavdevice Libavfilter Libavformat Libavutil Libswresample Libswscale Libass; do
   [ -d "$FW/$need.xcframework" ] || { echo "ОШИБКА: нет $need.xcframework среди собранных ($(ls "$FW" | tr '\n' ' '))" >&2; exit 1; }
 done
 # Срезы: должны быть устройство (ios-arm64) и симулятор.
