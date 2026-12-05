@@ -7,7 +7,7 @@
 | Компонент | Версия (коммит) | Лицензия в нашей сборке | Как подключён |
 |---|---|---|---|
 | [mpv](https://github.com/mpv-player/mpv) (`libmpv`) | v0.40.0 (`e48ac7c`) | LGPL-2.1+ при сборке `-Dgpl=false` (по умолчанию mpv — GPL-2.0+) | динамически (`dlopen`), iOS — статически |
-| [FFmpeg](https://github.com/FFmpeg/FFmpeg) | n7.1.1 (`db69d06`) | LGPL-2.1+ (`--disable-gpl --disable-nonfree --disable-version3`) | динамические библиотеки |
+| [FFmpeg](https://github.com/FFmpeg/FFmpeg) | n7.1.1 (`db69d06`) | LGPL-2.1+ на desktop; LGPL-3.0 на Android/iOS (`--enable-version3`, без GPL/nonfree) | динамические библиотеки; iOS — внутри MPVKit |
 | [libass](https://github.com/libass/libass) | 0.17.3 (`e46aede`) | ISC | динамически |
 | [libplacebo](https://github.com/haasn/libplacebo) | v7.349.0 (`1fd3c7b`) | LGPL-2.1+ | динамически |
 | [shaderc](https://github.com/google/shaderc) | Ubuntu 24.04 `libshaderc1` (2023.8-1build1) | Apache-2.0 | динамически; runtime-библиотека включается в Linux-архив |
@@ -35,7 +35,7 @@
 * **GPL не используется.** GPL-варианты (`MPVKit-GPL`, `--enable-gpl`, `--enable-nonfree`, mpv без `-Dgpl=false`,
   libsmbclient, x264 и т. п.) не подключаются. Проверки: (1) desktop — итоговые `config.h` FFmpeg (`CONFIG_GPL/NONFREE/VERSION3 = 0`) и `meson configure` mpv (`gpl false`);
   (2) `common.sh::assert_lgpl` ищет `--enable-gpl|nonfree|version3` в строке конфигурации собранного libavutil и **падает**, если libavutil или строка не найдены
-  (для iOS `version3` разрешён); (3) iOS: `ios.sh` отвергает любой XCFramework с `smb`/`gpl` в имени. Это проверка флагов FFmpeg и состава, но **не юридический аудит**
+  (для Android/iOS `version3` разрешён); (3) iOS: `ios.sh` отвергает любой XCFramework с `smb`/`gpl` в имени. Это проверка флагов FFmpeg и состава, но **не юридический аудит**
   лицензий каждой транзитивной зависимости (GnuTLS/nettle/gmp, libplacebo, shaderc, MoltenVK, lcms2 и др. из MPVKit — готовые бинарные артефакты MPVKit, а не собранные нами из исходников).
 * **MPVKit 0.40.0 по умолчанию собирает FFmpeg с `--enable-nonfree`** (Sources/BuildScripts/XCFrameworkBuild/main.swift). Такой бинарник нельзя распространять; `ios.sh` убирает флаг и проверяет результат.
   Артефакты MPVKit (OpenSSL/GnuTLS/MoltenVK и др.) скачиваются из релизов `mpvkit/*` — их контрольные суммы и лицензии нужно сверить вручную перед публикацией.
