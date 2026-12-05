@@ -215,7 +215,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    fun setSystemBarsHidden(hidden: Boolean) {
+    fun setSystemBarsHidden(on: Boolean) {
         val c = WindowInsetsControllerCompat(window, window.decorView)
         if (on) { c.hide(WindowInsetsCompat.Type.systemBars()); c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE }
         else c.show(WindowInsetsCompat.Type.systemBars())
