@@ -21,6 +21,32 @@ perl -0pi -e 's/"--enable-nonfree",\s*//' "$MAIN"
 if grep -q 'enable-nonfree' "$MAIN"; then echo "ОШИБКА: не удалось убрать --enable-nonfree из MPVKit" >&2; exit 1; fi
 grep -q 'enable-gpl' "$MAIN" || { echo "ОШИБКА: структура MPVKit изменилась — проверьте патч и лицензионные флаги" >&2; exit 1; }
 
+# MPVKit 0.40.0 builds FFmpeg XCFrameworks and libmpv XCFrameworks into the same
+# dist/release/xcframework directory. Its BaseBuild.createXCFramework() currently
+# deletes every existing XCFramework before each library is emitted, so the
+# subsequent libmpv build erases the FFmpeg frameworks it just produced.
+# Each individual framework is already replaced in buildXCFramework(); remove
+# only that unsafe global cleanup so the FFmpeg frameworks survive the mpv build.
+BASE="$SRC/Sources/BuildScripts/XCFrameworkBuild/base.swift"
+python3 - "$BASE" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+old = '        try? Utility.removeFiles(extensions: [".xcframework"], currentDirectoryURL: self.xcframeworkDirectoryURL)'
+if text.count(old) != 1:
+    raise SystemExit("Unexpected MPVKit XCFramework cleanup implementation; refusing an unverified patch")
+path.write_text(text.replace(
+    old,
+    "        // Keep XCFrameworks produced by earlier libraries; buildXCFramework replaces each named output."
+))
+PY
+if grep -Fq 'Utility.removeFiles(extensions: [".xcframework"], currentDirectoryURL: self.xcframeworkDirectoryURL)' "$BASE"; then
+  echo "ОШИБКА: небезопасная очистка XCFramework осталась в MPVKit" >&2
+  exit 1
+fi
+
 make build platform=ios            # LGPL: аргумент enable-gpl НЕ передаётся
 
 # Результат MPVKit — `dist/release/xcframework/*.xcframework` (BaseBuild.xcframeworkDirectoryURL),
