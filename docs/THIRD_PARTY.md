@@ -11,6 +11,8 @@
 | [libass](https://github.com/libass/libass) | 0.17.3 (`e46aede`) | ISC | динамически |
 | [libplacebo](https://github.com/haasn/libplacebo) | v7.349.0 (`1fd3c7b`) | LGPL-2.1+ | динамически |
 | [shaderc](https://github.com/google/shaderc) | Ubuntu 24.04 `libshaderc1` (2023.8-1build1) | Apache-2.0 | динамически; runtime-библиотека включается в Linux-архив |
+| [glslang](https://github.com/KhronosGroup/glslang) | MSYS2 `mingw-w64-x86_64-glslang` | BSD-3-Clause | Windows shaderc runtime; DLL включаются в архив |
+| [SPIRV-Tools](https://github.com/KhronosGroup/SPIRV-Tools) | MSYS2 `mingw-w64-x86_64-spirv-tools` | Apache-2.0 | Windows shaderc / SPIRV-Cross runtime; DLL включаются в архив |
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | MSYS2 `mingw-w64-x86_64-spirv-cross` | Apache-2.0 | Windows D3D11; runtime DLL включается в архив |
 | FreeType / FriBidi / HarfBuzz | версии пакетов сборочной среды (MSYS2 / apt / Homebrew) | FTL или GPL-2 (на выбор: берём FTL) / LGPL-2.1+ / MIT | динамически, копируются в архив |
 | [mpv-android](https://github.com/mpv-android/mpv-android) buildscripts | `1d3d90a` | скрипты — MIT; FFmpeg/mpv — LGPL-3.0 (GPL отключён, version3 включён для Mbed TLS 3) | Android arm64 |
@@ -23,7 +25,7 @@
 ## Обязательства при распространении
 
 * **Apache-2.0 (shaderc).** Используется Linux-сборкой libplacebo для компиляции SPIR-V; фактический SONAME определяется по `DT_NEEDED` собранной `libplacebo` и включается в desktop-архив.
-* **Apache-2.0 (SPIRV-Cross).** Нужен Windows backend D3D11 mpv; runtime `libspirv-cross-c-shared.dll` включается в Windows-архив.
+* **Windows Vulkan shader runtime.** `shaderc` зависит от `glslang` и `SPIRV-Tools`; вместе с `libshaderc_shared.dll` в архив включаются их runtime DLL. SPIRV-Cross нужен D3D11 backend mpv. Лицензии: shaderc / SPIRV-Tools / SPIRV-Cross — Apache-2.0; glslang — BSD-3-Clause.
 * **LGPL (mpv, FFmpeg, libplacebo, MPVKit).** Библиотеки поставляются как отдельные динамические файлы рядом с приложением
   (Windows/Linux/macOS/Android), поэтому пользователь может заменить их собственной сборкой. Исходный код зафиксированных
   версий и скрипты сборки лежат в этом репозитории (`scripts/build-mpv/`) и у апстрима. Текст лицензий должен
