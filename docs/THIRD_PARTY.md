@@ -14,7 +14,7 @@
 | [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) | MSYS2 `mingw-w64-x86_64-spirv-cross` | Apache-2.0 | Windows D3D11; runtime DLL включается в архив |
 | FreeType / FriBidi / HarfBuzz | версии пакетов сборочной среды (MSYS2 / apt / Homebrew) | FTL или GPL-2 (на выбор: берём FTL) / LGPL-2.1+ / MIT | динамически, копируются в архив |
 | [mpv-android](https://github.com/mpv-android/mpv-android) buildscripts | `1d3d90a` | скрипты — MIT; FFmpeg/mpv — LGPL-3.0 (GPL отключён, version3 включён для Mbed TLS 3) | Android arm64 |
-| [MPVKit](https://github.com/mpvkit/MPVKit) | 0.40.0 (`3279468`), **LGPL-вариант** (без `enable-gpl`, не `MPVKit-GPL`) с патчем сборки: убран `--enable-nonfree` | LGPL-3.0 (FFmpeg собирается с `--enable-version3`; mpv — `-Dgpl=false`) | iOS, статически |
+| [MPVKit](https://github.com/mpvkit/MPVKit) | 0.40.0 (`3279468`), **LGPL-вариант** (без `enable-gpl`, не `MPVKit-GPL`) с патчем сборки: убран `--enable-nonfree` | LGPL-3.0 (FFmpeg собирается с `--enable-version3`; mpv — `-Dgpl=false`) | iOS: Libmpv + FFmpeg dependency XCFrameworks, статически |
 | GnuTLS (Linux: системный `libgnutls28-dev`; iOS: GnuTLS + nettle + gmp из MPVKit) | версия пакета ОС / MPVKit | LGPL-2.1+ (GnuTLS), LGPL-3.0+/GPL-2.0+ двойная (nettle, gmp; берём LGPL) | TLS для HTTPS/HLS в FFmpeg (`--enable-gnutls`); Linux — динамически, iOS — статически |
 | [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | n12.2.72.0 (`c692783`) | MIT | только заголовки при сборке FFmpeg для Linux (NVDEC) |
 | [Anime4K](https://github.com/bloc97/Anime4K) GLSL | v4.0.1, SHA-256 `ef6b2b1e…08f88a9` | MIT | файлы `.glsl` в `shaders/`, текст лицензии рядом |
@@ -37,7 +37,7 @@
   (2) `common.sh::assert_lgpl` ищет `--enable-gpl|nonfree|version3` в строке конфигурации собранного libavutil и **падает**, если libavutil или строка не найдены
   (для Android/iOS `version3` разрешён); (3) iOS: `ios.sh` отвергает любой XCFramework с `smb`/`gpl` в имени. Это проверка флагов FFmpeg и состава, но **не юридический аудит**
   лицензий каждой транзитивной зависимости (GnuTLS/nettle/gmp, libplacebo, shaderc, MoltenVK, lcms2 и др. из MPVKit — готовые бинарные артефакты MPVKit, а не собранные нами из исходников).
-* **MPVKit 0.40.0 по умолчанию собирает FFmpeg с `--enable-nonfree`** (Sources/BuildScripts/XCFrameworkBuild/main.swift). Такой бинарник нельзя распространять; `ios.sh` убирает флаг и проверяет результат.
+* **MPVKit 0.40.0 по умолчанию собирает FFmpeg с `--enable-nonfree`** (Sources/BuildScripts/XCFrameworkBuild/main.swift). Такой бинарник нельзя распространять; `ios.sh` убирает флаг, распаковывает `Libav*.xcframework.zip` из `dist/release/` и проверяет FFmpeg-конфигурацию в `Libavutil`.
   Артефакты MPVKit (OpenSSL/GnuTLS/MoltenVK и др.) скачиваются из релизов `mpvkit/*` — их контрольные суммы и лицензии нужно сверить вручную перед публикацией.
 * **Android.** Зафиксированный mpv-android commit использует Mbed TLS 3.6.8, поэтому FFmpeg требует `--enable-version3`.
   `android.sh` оставляет `--disable-gpl`, включает `--enable-version3` (LGPL-3.0) и собирает mpv с `-Dgpl=false`.
