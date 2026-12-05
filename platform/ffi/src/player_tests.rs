@@ -274,7 +274,7 @@ fn rejected_vo_command_is_not_a_confirmation() {
 fn unconfirmed_surface_is_released_only_after_mpv_is_destroyed_on_close() {
     let rig = Rig::new(SurfaceKind::AndroidSurface);
     rig.h.attach_surface(1, rig.surface("A")).unwrap();
-    rig.h.close();
+    rig.h.shutdown_player();
     assert!(rig.fake().is_closed());
     assert_eq!(
         rig.log().len(),
@@ -449,8 +449,8 @@ fn close_is_idempotent_and_refuses_later_calls() {
     let rig = Rig::new(SurfaceKind::AndroidSurface);
     let id = rig.h.id();
     rig.h.attach_surface(1, rig.surface("A")).unwrap();
-    rig.h.close();
-    rig.h.close();
+    rig.h.shutdown_player();
+    rig.h.shutdown_player();
     assert!(rig.fake().is_closed());
     assert_eq!(rig.log().len(), 1);
     assert!(lookup(id).is_none(), "запись удалена из реестра");
@@ -480,7 +480,7 @@ fn close_during_slow_attach_waits_and_leaves_nothing_behind() {
     let attach = std::thread::spawn(move || h.attach_surface(1, token));
     wait_for("attach started", || rig.h.surface.try_lock().is_err());
     let started = Instant::now();
-    rig.h.close(); // ждёт завершения attach (блокировка жизненного цикла), затем уничтожает mpv
+    rig.h.shutdown_player(); // ждёт завершения attach (блокировка жизненного цикла), затем уничтожает mpv
     let attach_result = attach.join().unwrap();
     assert!(
         attach_result.is_err(),
@@ -530,7 +530,7 @@ fn drop_without_close_destroys_mpv_and_unregisters() {
 fn reopening_player_creates_independent_instance() {
     let first = Rig::new(SurfaceKind::AndroidSurface);
     first.h.attach_surface(1, first.surface("A")).unwrap();
-    first.h.close();
+    first.h.shutdown_player();
     let second = Rig::new(SurfaceKind::AndroidSurface);
     second.h.attach_surface(1, second.surface("B")).unwrap();
     assert!(first.fake().is_closed());
