@@ -23,19 +23,26 @@ grep -q 'enable-gpl' "$MAIN" || { echo "ОШИБКА: структура MPVKit 
 
 make build platform=ios            # LGPL: аргумент enable-gpl НЕ передаётся
 
-# В зафиксированном MPVKit 0.40.0 BaseBuild.xcframeworkDirectoryURL указывает на dist/release/xcframework.
-# Проверяем именно реальный каталог вывода, а не несуществующий release/ в корне checkout.
-OUT="$SRC/dist/release/xcframework"
-[ -d "$OUT" ] && ls "$OUT"/*.xcframework >/dev/null 2>&1 \
-  || { echo "ОШИБКА: XCFramework-ы не найдены в $OUT (структура вывода MPVKit изменилась?). Содержимое dist/release/:" >&2; ls -R "$SRC/dist/release" 2>&1 | head -30 >&2; exit 1; }
+# MPVKit 0.40.0 кладёт Libmpv в dist/release/xcframework, а отдельные
+# FFmpeg XCFramework-ы — в dist/release/*.xcframework.zip.
+OUT="$SRC/dist/release"
+MPV_OUT="$OUT/xcframework/Libmpv.xcframework"
+[ -d "$MPV_OUT" ] || { echo "ОШИБКА: нет $MPV_OUT. Содержимое dist/release/:" >&2; ls -R "$OUT" 2>&1 | head -60 >&2; exit 1; }
 
 mkdir -p "$FW" && rm -rf "$FW"/*.xcframework
-cp -R "$OUT"/*.xcframework "$FW"/
-for need in Libmpv Libavcodec Libavformat Libavutil Libswresample Libswscale Libass; do
-  [ -d "$FW/$need.xcframework" ] || { echo "ОШИБКА: нет $need.xcframework среди собранных ($(ls "$FW" | tr '\n' ' '))" >&2; exit 1; }
+cp -R "$MPV_OUT" "$FW/"
+found_archives=0
+for archive in "$OUT"/*.xcframework.zip; do
+  [ -f "$archive" ] || continue
+  found_archives=1
+  unzip -oq "$archive" -d "$FW"
+done
+[ "$found_archives" = 1 ] || { echo "ОШИБКА: MPVKit не создал отдельные dependency XCFramework ZIP-ы в $OUT" >&2; exit 1; }
+for need in Libmpv Libavcodec Libavdevice Libavfilter Libavformat Libavutil Libswresample Libswscale; do
+  [ -d "$FW/$need.xcframework" ] || { echo "ОШИБКА: нет $need.xcframework после распаковки MPVKit (содержимое: $(ls "$FW" | tr '\n' ' '))" >&2; exit 1; }
 done
 # Срезы: должны быть устройство (ios-arm64) и симулятор.
-for x in Libmpv Libavutil; do
+for x in Libmpv Libavcodec Libavutil; do
   grep -q 'ios-arm64' "$FW/$x.xcframework/Info.plist" || { echo "ОШИБКА: в $x.xcframework нет среза ios-arm64" >&2; exit 1; }
   grep -q 'simulator' "$FW/$x.xcframework/Info.plist" || echo "ПРЕДУПРЕЖДЕНИЕ: в $x.xcframework нет среза симулятора — сборка для Simulator невозможна"
 done
