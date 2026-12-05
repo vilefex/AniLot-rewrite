@@ -7,7 +7,7 @@
 <h1 align="center">AniLot</h1>
 
 <p align="center">
-  <strong>Unofficial cross-platform Anixart client built with Rust and GPUI</strong>
+  <strong>Unofficial cross-platform Anixart client built with Rust</strong>
 </p>
 
 <p align="center">
@@ -22,496 +22,610 @@
 </p>
 
 <p align="center">
+  <a href="#overview">Overview</a> ·
   <a href="#features">Features</a> ·
-  <a href="#supported-platforms">Platforms</a> ·
-  <a href="#building">Building</a> ·
+  <a href="#platforms">Platforms</a> ·
+  <a href="#building">Build</a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="#known-limitations">Limitations</a>
+  <a href="#testing-and-ci">Tests and CI</a>
 </p>
 
-AniLot brings together the Anixart catalog, personal lists, search, release schedules, voice-over and video-source selection, episode downloads, and Shikimori integration. The project is written in **Rust**, with a graphical interface powered by **[GPUI](https://gpui.rs)**. Shared application logic is separated into its own core crate, while platform-specific layers provide desktop and mobile support.
+AniLot is an unofficial client for the Anixart anime catalog. It combines discovery, personal lists, social features, episode downloads, Shikimori synchronization and an integrated video player in one application.
 
-> **Project status:** AniLot is under active development. Windows, Linux, macOS, Android, and iOS are represented in the project structure and build configurations. Desktop and mobile platforms have separate build instructions.
+The project uses a shared Rust core and a native UI on each platform:
 
-AniLot is an unofficial third-party client. It is not an official Anixart or Shikimori application and is not affiliated with the teams behind those services.
+- **Windows, Linux and macOS:** Rust + GPUI.
+- **Android:** Kotlin + Jetpack Compose.
+- **iOS:** Swift + SwiftUI.
+- **Shared application logic and playback:** Rust crates, with UniFFI connecting the mobile clients to Rust.
+
+> **Project status:** actively developed. The repository contains desktop and mobile applications, platform build scripts, tests and GitHub Actions workflows. A successful CI build does not replace testing on every physical device or GPU configuration; the remaining platform-specific caveats are listed below.
+
+AniLot is a third-party project. It is not an official Anixart or Shikimori application and is not affiliated with either service.
 
 ## Contents
 
+- [Overview](#overview)
 - [Features](#features)
-  - [Catalog and search](#catalog-and-search)
-  - [Account and lists](#account-and-lists)
+  - [Discovery, catalog and search](#discovery-catalog-and-search)
+  - [Accounts, lists and social features](#accounts-lists-and-social-features)
+  - [Built-in video player](#built-in-video-player)
   - [Video sources and subtitles](#video-sources-and-subtitles)
-  - [External players](#external-players)
   - [AniSkip](#aniskip)
   - [Shikimori synchronization](#shikimori-synchronization)
-  - [Downloads](#downloads)
-  - [Images and networking](#images-and-networking)
-  - [Interface and settings](#interface-and-settings)
-- [Supported platforms](#supported-platforms)
+  - [Episode downloads](#episode-downloads)
+  - [Images, networking and cache](#images-networking-and-cache)
+  - [Appearance and settings](#appearance-and-settings)
+- [Platforms](#platforms)
 - [Building](#building)
-- [Setting up Shikimori](#setting-up-shikimori)
-- [Environment variables and data](#environment-variables-and-data)
+  - [Desktop](#desktop)
+  - [Android](#android)
+  - [iOS](#ios)
+- [Shikimori setup](#shikimori-setup)
+- [Configuration and application data](#configuration-and-application-data)
 - [Architecture](#architecture)
 - [Testing and CI](#testing-and-ci)
 - [Known limitations](#known-limitations)
 - [Security and privacy](#security-and-privacy)
-- [License and third-party components](#license-and-third-party-components)
+- [License and third-party software](#license-and-third-party-software)
 
 ---
+
+## Overview
+
+AniLot has three UI applications over a shared domain layer. The desktop application calls the core and player crates directly. Android and iOS use native interfaces and access the same Rust functionality through the UniFFI bridge in <code>platform/ffi</code>. The mobile apps do not use the old GPUI Mobile prototype.
+
+The main components are:
+
+| Component | Responsibility |
+| --- | --- |
+| <code>anilot-core</code> | Anixart API, models, authentication, storage, stream resolution, downloads, image processing, AniSkip and Shikimori |
+| <code>anilot-player</code> | libmpv playback engine, playback state, commands, events, subtitles, quality selection, shaders and playback-position handling |
+| <code>anilot-app</code> | GPUI desktop application and desktop player UI |
+| <code>platform/ffi</code> | UniFFI API for native apps, plus native video-surface integration |
+| <code>platform/android-compose</code> | Android Jetpack Compose application |
+| <code>platform/ios-swiftui</code> | iOS SwiftUI application |
+
+The root Cargo workspace contains the three Rust crates under <code>crates/</code>. The UniFFI bridge has its own manifest and is built separately. Android and iOS are separate native projects.
 
 ## Features
 
-### Catalog and search
+### Discovery, catalog and search
 
-- Home feed with themed sections and "Interesting" banners.
-- Anixart recommendations, including personalized recommendations for signed-in users.
-- Catalog sections: ongoing, announced, finished, popular, movies, and OVA.
-- Episode release schedule.
-- Random release discovery.
-- Paginated catalog search.
-- Local search history.
-- Release pages with descriptions, posters, genres, release year, studio, rating, and available episodes.
-- Release screenshots displayed in a built-in image gallery.
-- Comments, ratings, favorites, and related videos when the corresponding data is available through the API.
+- Home screen with featured and discovery sections.
+- Recommendations, including personalized recommendations where the API provides them.
+- Catalog categories for ongoing, announced, completed, popular titles, movies and OVA.
+- Episode broadcast schedule and random-title discovery.
+- Paginated search and locally stored search history.
+- Release details with synopsis, poster, genres, studio, year, status, rating and episode information.
+- Release screenshots with an in-app image gallery.
+- Related and similar releases.
+- Release comments, ratings, favorites and video entries when available from the service.
 
-### Account and lists
+The exact catalog data and available sections depend on the upstream Anixart API.
 
-AniLot uses Anixart authentication. After signing in, personal account information and list operations become available:
+### Accounts, lists and social features
 
-| List | Purpose |
+AniLot uses Anixart accounts for personal actions. After signing in, the application supports:
+
+- Watching, planned, completed, on-hold and dropped list statuses.
+- Favorites and watch history.
+- Adding ratings and comments to releases.
+- Marking individual episodes or all episodes as watched.
+- Remembered accounts and session recovery when a saved session expires.
+- Profiles with statistics, lists, ratings, friends and friend requests.
+- The Anixart feed, including subscriptions and latest articles.
+- Channels, article pages, comments and article votes.
+
+On mobile, the bottom navigation is compact: less frequently used destinations such as Profile, Downloads and Settings are grouped under **More**.
+
+### Built-in video player
+
+The default player is AniLot's integrated **libmpv** player. It plays supported streams inside the application rather than opening a WebView or embedding a web player.
+
+The playback engine is implemented in <code>crates/anilot-player</code> and shared by the desktop and mobile applications:
+
+| Platform | Video output |
 | --- | --- |
-| Watching | Titles the user is currently watching |
-| Planned | Titles the user intends to watch |
-| Completed | Finished titles |
-| On hold | Titles temporarily put on hold |
-| Dropped | Titles the user has stopped watching |
+| Windows / Linux / macOS | libmpv frames are rendered inside the GPUI window |
+| Android | libmpv renders to a native <code>SurfaceView</code> managed by the Compose player activity |
+| iOS | libmpv renders through MPVKit to a <code>CAMetalLayer</code> hosted by SwiftUI |
 
-Favorites and watch history are also available. For releases, users can change list status, add or remove favorites, submit a rating, and mark episodes as watched.
+The player includes:
 
-The application can revalidate a saved session. On the sign-in screen, a previously saved account can be selected without entering its login again.
+- Play, pause, seek, relative seek and frame stepping.
+- Playback speed, volume and mute controls.
+- Audio, video and subtitle track selection.
+- External subtitle tracks and subtitle delay, size, language and display settings.
+- Stream quality selection when the source exposes multiple variants.
+- Playback position save and restore.
+- Automatic episode progression and watched-threshold handling.
+- Configurable retry behavior after playback errors.
+- AniSkip markers and automatic opening, ending and recap skipping.
+- Built-in GLSL shader profiles, including Anime4K, plus custom shader paths and profiles.
+- Hardware decoding where the platform and selected libmpv build support it.
+
+The desktop UI draws video frames inside the GPUI window. Its regular render path transfers decoded frames to memory and displays the resulting image in the video view. An optional OpenGL off-screen path enables GLSL shaders; when that context is unavailable, the player can fall back to the software video path. Hardware decoding on this desktop render path uses copy-based modes rather than zero-copy GPU interop.
+
+On Android, the player uses a native surface and includes Picture-in-Picture (PiP) handling in the application code. PiP behavior still needs physical-device validation across Android versions and vendor implementations. **iOS PiP is not implemented.**
+
+External players remain available as a fallback or user-selected option:
+
+| Platform | External options |
+| --- | --- |
+| Windows / Linux / macOS | mpv, VLC, system handler, copy link |
+| Android | mpv-android, VLC, system chooser, copy link |
+| iOS | VLC, Outplayer, nPlayer, system share/open options, copy link |
+
+External applications have different capabilities. In particular, AniLot cannot receive full playback state and position updates from every external player.
+
+More implementation and verification detail is available in [docs/PLAYER_ARCHITECTURE.md](docs/PLAYER_ARCHITECTURE.md).
 
 ### Video sources and subtitles
 
-For an episode, AniLot opens the source page and attempts to extract direct media-stream URLs. The code includes handlers for:
+AniLot resolves an episode's source page into direct media URLs and quality variants when the provider permits it. The current resolver code includes handlers for:
 
-- **Kodik** — page parsing and direct stream extraction;
-- **Libria / AniLiberty** — media URL extraction;
-- **Sibnet** — video URL extraction;
-- **Generic page parsing** — searching for streams on pages provided by other players and sources;
-- **MP4 / WebM and HLS** — recognizing direct media URLs and available quality variants.
+- **Kodik** — player-page parsing and stream extraction.
+- **Libria / AniLiberty** — API and player-page resolution, with multiple service endpoints.
+- **Sibnet** — embedded video URL extraction.
+- **Generic providers** — discovery of direct media URLs and common player configuration formats.
+- **Direct media and HLS** — MP4, WebM and HLS playlist URLs, including variant playlists where available.
 
-When a source provides multiple streams, the application displays the available variants. Users can choose a preferred quality: 1080p, 720p, 480p, 360p, or automatic selection. Some streams require additional HTTP headers, such as Referer.
+Some providers require HTTP headers such as <code>Referer</code> or <code>User-Agent</code>. AniLot carries the required headers into the integrated player and the supported external-player integrations.
 
-AniLot can discover external subtitle tracks in HTML pages and player configurations. The core supports parsing:
-
-- WebVTT (<code>.vtt</code>);
-- SubRip (<code>.srt</code>);
-- ASS / SSA (<code>.ass</code>, <code>.ssa</code>);
-- tracks declared through HTML <code>&lt;track&gt;</code> elements, PlayerJS, and JSON configurations.
-
-The availability of a particular stream, quality level, or subtitle track depends on the selected source and its current state.
-
-### External players
-
-In this implementation, GPUI provides the interface but does not include its own video decoder. Video playback is therefore handled by an external application.
-
-| Platform | Supported options |
-| --- | --- |
-| Windows / Linux / macOS | mpv, VLC, system application |
-| Android | mpv-android, VLC, system application |
-| iOS | VLC, Outplayer, nPlayer, system application |
-| All platforms | Copy the stream URL |
-
-**On desktop platforms, mpv** has additional integration through AniLot's bundled Lua script:
-
-- passes subtitles and required request headers;
-- passes AniSkip markers;
-- automatically skips marked intervals;
-- saves the playback position and duration to a state file;
-- returns the playback position to AniLot after playback ends.
-
-On Android, the application passes the URL, title, starting position, and available subtitles to mpv-android. Playback-progress integration differs from the desktop implementation.
-
-> The current implementation does not include a built-in player or Picture-in-Picture. AniSkip auto-skip and playback-position reporting are implemented for the desktop mpv workflow; they should not be considered universal features of every external player.
+Subtitle discovery covers HTML <code>&lt;track&gt;</code> elements and common PlayerJS / JSON player configurations. The subtitle parser supports SubRip (<code>.srt</code>), WebVTT (<code>.vtt</code>) and ASS/SSA (<code>.ass</code>, <code>.ssa</code>) tracks. Actual streams, subtitle languages and quality variants depend on each provider and can change without notice.
 
 ### AniSkip
 
-AniSkip looks up opening, ending, and recap intervals for the current anime.
+AniSkip supplies opening, ending and recap time ranges for supported anime episodes.
 
-Since Anixart and AniSkip use different identifiers, the application first matches the release to a Shikimori entry, obtains its MAL ID, and then queries the AniSkip API.
+Anixart release IDs are not AniSkip IDs. AniLot matches an Anixart release with a Shikimori entry, resolves its MyAnimeList (MAL) ID and then queries the AniSkip API. Matching considers titles, release year and episode count; ambiguous candidates are not selected arbitrarily. Resolved IDs and markers are cached locally.
 
-Title, release year, and episode count are considered during matching. Ambiguous matches are not selected arbitrarily.
-
-Retrieved markers are cached locally. Previously cached markers can be reused without another network request. On desktop, the intervals are passed to mpv for automatic skipping.
+The integrated player can use these markers for automatic skipping. External-player behavior depends on the player: desktop mpv has a bundled AniLot Lua integration, while other players may only accept a start position or may not expose playback events to AniLot.
 
 ### Shikimori synchronization
 
-Synchronization is implemented in both directions:
+AniLot supports importing and exporting list information between Anixart and Shikimori:
 
-- **Shikimori → Anixart:** import list statuses and, when enabled in settings, watch progress;
-- **Anixart → Shikimori:** export list statuses and watch progress using OAuth2.
+- **Import:** reads a public Shikimori list by nickname. Shikimori OAuth is not required for public-list import.
+- **Export:** uses Shikimori OAuth2 authorization and the configured Client ID / Client Secret.
+- **Progress:** watched-episode progress can be synchronized along with list statuses when the progress option is enabled.
+- **Matching:** title, year, episode count and MAL identifiers are used to reduce incorrect matches.
+- **Reporting:** the UI displays operation progress and provides a completion report.
 
-To import a public list, it is enough to enter a Shikimori nickname; Shikimori authentication is not required for this step. However, an Anixart account must be signed in before synchronization can run.
+An Anixart account must be signed in before synchronization can be started. Export requires a connected Shikimori account.
 
-To export a list, create a Shikimori OAuth application, provide its Client ID and Client Secret, and authorize the application. The interface displays the current step and progress percentage. The operation can be stopped, and a report is generated when it finishes.
+### Episode downloads
 
-Release matching uses MAL IDs and compares titles, release years, and episode counts. This reduces the risk of writing data to the wrong entry, but it cannot guarantee a match for every title.
+Episodes can be queued from the release page. The download manager provides:
 
-### Downloads
+- A background queue that does not block the UI.
+- Up to **two episode downloads at a time**.
+- Up to **four parallel workers** for HLS segments within a download.
+- Progress reporting, cancellation and retry of failed jobs.
+- Grouping of downloaded episodes by release title.
+- Local playback of downloaded files through the built-in or supported external player.
 
-Episodes can be added to the download queue from the episode list or the playback screen.
+The downloader supports direct MP4/WebM files and HLS playlists. Interrupted direct-file downloads can resume using HTTP <code>Range</code> requests when the server supports them. HLS segments are retried and assembled into a local file. AES-128 HLS encryption is decrypted during download. fMP4 playlists are saved with an MP4 extension; MPEG-TS playlists are saved as TS.
 
-- Background jobs do not block the interface.
-- Up to two episodes download at the same time; the remaining jobs wait in the queue. HLS segments inside one episode are fetched in parallel (4 workers).
-- The status and progress percentage are displayed.
-- Active downloads can be cancelled.
-- Failed downloads can be retried.
-- Completed files are grouped by anime title.
-- A downloaded episode can be opened in an external player.
+**DRM and HLS SAMPLE-AES are not supported.** A provider's URL may also expire or become unavailable while a download is in progress.
 
-Direct video files and HLS streams (including AES-128 encrypted ones) are supported. Downloads use a dedicated HTTP client without a global request timeout, resume interrupted transfers with HTTP `Range` and retry failed segments. HLS is decrypted on the fly and saved as a single `.ts` file (`.mp4` for fMP4 streams), so it opens in any player. Downloaded episodes open in the selected player (on Android through a `FileProvider`, so mpv-android, VLC and system players can read them).
+### Images, networking and cache
 
-### Images and networking
+Images use a separate request path so that a slow poster CDN does not unnecessarily block API requests or sign-in.
 
-Poster and screenshot loading is handled by a separate subsystem so that a slow image CDN does not block API requests or sign-in.
+The image-loading fallback sequence includes:
 
-The image-loading fallback chain includes:
+1. Converting legacy HTTP and protocol-relative image URLs to HTTPS.
+2. Trying an alternative request profile.
+3. Retrying an original HTTP URL when the HTTPS endpoint is not usable.
+4. Trying a configured image proxy and the built-in public proxy fallbacks when proxy fallback is enabled.
+5. Validating and decoding the response before caching it.
+6. Downscaling poster images before storing cached thumbnails.
 
-1. Upgrading HTTP and protocol-relative URLs to HTTPS.
-2. Retrying requests with an alternative request profile.
-3. Using an image proxy as a fallback when the CDN is unavailable.
-4. Validating response contents so that HTML error pages are not stored in the image cache.
-5. Downscaling large posters before storing thumbnails.
+The thumbnail downscaling limit is 560 pixels on the longest side. The image cache can be cleared from Settings. A custom proxy template can be supplied with the <code>{url}</code> placeholder.
 
-Thumbnails are limited to 560 pixels on their longest side. Images are cached locally. Settings include an alternative connection option, proxy fallback, and cache cleanup.
+The Anixart API client can probe available API mirrors, remember a responsive endpoint and try another endpoint after a connection failure. Separate HTTP agents are used for API requests, image requests and long-running downloads so their timeout policies do not interfere with each other.
 
-The API client can switch between available Anixart mirrors. A working address is remembered, and an unavailable mirror should not keep requests waiting for too long before trying another one.
+### Appearance and settings
 
-### Interface and settings
+- Dark and light themes.
+- Custom accent color; the default accent is orange.
+- Built-in or external player selection.
+- Preferred playback quality and playback speed.
+- Audio and subtitle preferences.
+- AniSkip, automatic skipping and automatic next episode.
+- Playback-position save/restore and watched-state options.
+- Network and image-proxy settings.
+- Cache cleanup.
+- Shikimori credentials and synchronization options.
+- Optional GitHub Release update checking.
 
-The application has seven tabs in the bottom bar (the schedule is reachable from Home):
+## Platforms
 
-- Home;
-- Feed (Anixart articles: subscriptions and latest, article pages with comments, channels);
-- Search;
-- Bookmarks;
-- Downloads;
-- Profile (your own profile; any user's profile opens from comments, articles and friend lists: stats, friends, lists, ratings, friend requests);
-- Settings.
-
-Available options include dark and light themes, a customizable accent color, external player selection, preferred video quality, playback speed, AniSkip settings, source and playback-position memory, network settings, cache management, and Shikimori configuration.
-
-The default visual style uses a dark theme with an orange accent. The accent color can be changed in settings.
-
----
-
-## Supported platforms
-
-| Platform | CI architecture | Repository status | Notes |
+| Platform | UI | Architecture / target | Current build output |
 | --- | --- | --- | --- |
-| Windows | x86_64 | Desktop build in CI | MSVC toolchain |
-| Linux | x86_64 | Desktop build in CI | GPUI dependencies and system libraries |
-| macOS | Intel / x86_64 | Desktop build in CI | Uses the <code>macos-26-intel</code> runner |
-| Android | ARM64 / <code>arm64-v8a</code> | APK build supported | minSdk 26 |
-| iOS | ARM64 | IPA build supported | Unsigned IPA, iOS 13.0 deployment target |
+| Windows | GPUI | x86_64 | Desktop ZIP with <code>anilot.exe</code> and <code>libmpv-2.dll</code> |
+| Linux | GPUI | x86_64 | Desktop TAR.GZ; system libmpv is required |
+| macOS | GPUI | Intel x86_64 CI artifact | Desktop TAR.GZ; Homebrew libmpv is required |
+| Android | Jetpack Compose | ARM64, <code>arm64-v8a</code>; min SDK 26 | Debug APK |
+| iOS | SwiftUI | ARM64; iOS 16.0+ | Unsigned IPA |
 
-A platform being included in CI means that it is present in the GitHub Actions configuration. It does not, by itself, guarantee testing on physical devices or stable operation of every feature.
+The macOS CI artifact currently targets Intel x86_64. A separate Apple Silicon artifact is not defined in the workflow. Local desktop builds use the host Rust target.
 
----
+The Android and iOS workflows are configured with <code>continue-on-error</code>, so mobile build failures do not block the desktop release path. The mobile artifacts are attached to a tagged release when their jobs succeed. The latest workflow run can be checked on the [Actions page](https://github.com/vilefex/AniLot-rewrite/actions).
 
 ## Building
 
 ### Requirements
 
-- Rust stable and Cargo;
-- Git;
-- build tools required by the target platform.
+- Rust stable toolchain and Cargo.
+- Git.
+- Platform-specific compiler, SDK and native dependencies.
+- Internet access for downloading Rust crates and pinned media dependencies.
 
-The root Cargo workspace contains <code>anilot-core</code> and <code>anilot-app</code>. The mobile wrapper in <code>platform/mobile</code> is intentionally maintained as a separate workspace.
+The root workspace contains <code>anilot-core</code>, <code>anilot-player</code> and <code>anilot-app</code>. The mobile UniFFI bridge and native projects are built separately.
 
-### Clone the repository
+Clone the repository:
 
-    git clone https://github.com/vilefex/AniLot-rewrite.git
-    cd AniLot-rewrite
+~~~bash
+git clone https://github.com/vilefex/AniLot-rewrite.git
+cd AniLot-rewrite
+~~~
 
-### Linux
+### Desktop
 
-On Ubuntu/Debian, install the GPUI system dependencies:
+#### Linux
 
-    sudo apt update
-    sudo apt install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev pkg-config clang cmake
+Install the system libraries used by GPUI and the runtime libmpv library. On Ubuntu 24.04, the CI dependency set is:
 
-Build and run the application:
+~~~bash
+sudo apt update
+sudo apt install -y \
+  libmpv2 libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+  libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev \
+  libasound2-dev libssl-dev pkg-config clang cmake
+~~~
 
-    cargo build --release -p anilot-app
-    cargo run --release -p anilot-app
+Build and run:
 
-### Windows
+~~~bash
+cargo build --release -p anilot-app
+cargo run --release -p anilot-app
+~~~
+
+The Linux release archive does not bundle libmpv. Install the matching shared libmpv runtime package from your distribution.
+
+#### Windows
 
 Install:
 
-- Rust stable;
-- Visual Studio Build Tools with the C++ / MSVC components;
+- Rust stable with the MSVC toolchain.
+- Visual Studio Build Tools with the C++ build tools.
 - Windows SDK.
 
-Then run the following command from the repository root:
+Build the application:
 
-    cargo build --release -p anilot-app
+~~~powershell
+cargo build --release -p anilot-app
+~~~
 
-The executable will be created at <code>target/release/anilot.exe</code>.
+The executable is <code>target/release/anilot.exe</code>. The application loads <code>libmpv-2.dll</code> dynamically. The CI ZIP includes this DLL next to the executable; a local build must also be provided with a compatible LGPL libmpv DLL.
 
-### macOS
+#### macOS
 
-Install the Xcode Command Line Tools:
+Install the Xcode Command Line Tools and libmpv:
 
-    xcode-select --install
+~~~bash
+xcode-select --install
+brew install mpv
+~~~
 
-Then build the application:
+Build and run:
 
-    cargo build --release -p anilot-app
+~~~bash
+cargo build --release -p anilot-app
+cargo run --release -p anilot-app
+~~~
 
-The current CI configuration builds the Intel (x86_64) version. A separate Apple Silicon CI artifact is not currently declared in the repository.
-
-### Core tests
-
-Run the automated tests for the core logic from the repository root:
-
-    cargo test -p anilot-core
-
-The repository also contains separate network tests marked as ignored. They make requests to real services and must be run explicitly:
-
-    cargo test -p anilot-core --test live -- --ignored --nocapture
-
-Their results depend on the availability of external services and Anixart's anonymous-access restrictions.
+The macOS CI archive is Intel x86_64 and does not bundle libmpv. Homebrew provides the runtime library for local use.
 
 ### Android
 
-Android SDK, Android NDK, JDK 17, Gradle 8.9, and <code>cargo-ndk</code> are required. CI uses Android NDK 26.1.10909125, Android Platform 34, and the <code>arm64-v8a</code> ABI.
+The active Android application is the **Jetpack Compose** project under <code>platform/android-compose</code>. It uses the Rust core through <code>platform/ffi</code> and includes the native libmpv player.
+
+Required tools:
+
+- Android SDK and Android NDK.
+- Android Platform 34 and Build Tools 34.0.0 (the versions used by CI).
+- Android NDK 26.1.10909125 (the version used by CI).
+- JDK 17.
+- Gradle 8.9.
+- Rust stable and the <code>aarch64-linux-android</code> target.
+- <code>cargo-ndk</code>, Ninja, NASM, Meson 1.3 or newer, Autoconf, Automake and Libtool.
 
 Install the Rust target and cargo-ndk:
 
-    rustup target add aarch64-linux-android
-    cargo install cargo-ndk --locked
+~~~bash
+rustup target add aarch64-linux-android
+cargo install cargo-ndk --locked
+~~~
 
-Set the NDK path (using the CI configuration as an example) and run the build script:
+Set the SDK/NDK environment variables and run the build script. Adjust the NDK version if your local installation differs:
 
-    export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
-    bash scripts/build-android.sh
+~~~bash
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
+bash scripts/build-android-compose.sh
+~~~
 
-The script builds the Rust library with <code>cargo-ndk</code>, places it in the Android project, and runs Gradle. The resulting APK is located at:
+The script generates Kotlin UniFFI bindings, builds the pinned Android libmpv dependencies and Anime4K shaders, compiles the Rust FFI library and runs Gradle.
 
-    platform/android/app/build/outputs/apk/debug/app-debug.apk
+Output:
 
-The current configuration produces a debug APK, not a signed production release.
+<code>platform/android-compose/app/build/outputs/apk/debug/app-debug.apk</code>
+
+This script produces a **debug APK**, not a signed Play Store release.
 
 ### iOS
 
-Building requires macOS, Xcode 15 or later, and XcodeGen:
+The active iOS application is the **SwiftUI** project under <code>platform/ios-swiftui</code>. It uses Rust through UniFFI and links the MPVKit/libmpv framework for playback.
 
-    rustup target add aarch64-apple-ios
-    brew install xcodegen
-    bash scripts/build-ios.sh
+Required tools:
 
-The script compiles the mobile Rust library, generates the Xcode project, and builds the application without code signing. The resulting file is:
+- macOS with Xcode 15 or later.
+- Xcode Command Line Tools.
+- Rust stable and the <code>aarch64-apple-ios</code> target.
+- XcodeGen.
+- CMake, Meson, Ninja, NASM and pkg-config for the media dependency build.
 
-    platform/ios/AniLot.ipa
+Install the Rust target and XcodeGen:
 
-The IPA is **unsigned**. Installing it normally on a device requires your own signing and provisioning setup. The project specifies iOS 13.0 as its minimum deployment target.
+~~~bash
+rustup target add aarch64-apple-ios
+brew install xcodegen cmake meson ninja nasm pkg-config
+~~~
 
----
+Run the build script:
 
-## Setting up Shikimori
+~~~bash
+bash scripts/build-ios-swiftui.sh
+~~~
 
-To export a list from Anixart to Shikimori, register an OAuth application:
+The script generates Swift UniFFI bindings, builds the Rust static library, builds the pinned MPVKit/libmpv dependency and shaders, generates the Xcode project and packages the application.
 
-1. Open the [Shikimori OAuth applications page](https://shikimori.io/oauth/applications). `shikimori.one` and `shiki.one` are blocked in Russia; the app probes the mirrors (`shikimori.io` first) and uses the first one that answers with JSON.
-2. Create an application.
-3. Set the Redirect URI — **the same one on every platform** (Windows, Linux, macOS, Android, iOS): <code>urn:ietf:wg:oauth:2.0:oob</code>. The Shikimori settings screen has a **Copy** button for it.
-4. Copy the Client ID and Client Secret into **Settings → Shikimori**.
-5. Click "Sign in with Shikimori" and complete OAuth authorization.
+Output:
 
-After signing in, Shikimori shows an authorization code on the page: copy it and paste it into AniLot (the same flow on every device).
+<code>platform/ios-swiftui/AniLot.ipa</code>
 
-**Importing a public list:** enter a Shikimori nickname and start the import. Shikimori OAuth authorization is not required to read a public list, but you must be signed in to Anixart.
+The generated IPA is **unsigned**. It must be signed with an appropriate certificate and provisioning profile before normal installation on a device. The active SwiftUI project sets iOS 16.0 as its deployment target.
 
-**Exporting a list:** requires a connected Shikimori account. The progress synchronization toggle controls whether the number of watched episodes is synchronized along with list statuses.
+## Shikimori setup
 
----
+To export Anixart list information to Shikimori:
 
-## Environment variables and data
+1. Create an OAuth application on the [Shikimori OAuth applications page](https://shikimori.io/oauth/applications).
+2. Set the redirect URI to <code>urn:ietf:wg:oauth:2.0:oob</code>. Use this exact URI in the Shikimori application settings.
+3. Copy the Shikimori Client ID and Client Secret into **Settings → Shikimori** in AniLot.
+4. Start the Shikimori sign-in flow.
+5. Copy the authorization code shown by Shikimori and paste it into AniLot.
+
+The same redirect URI is used by the desktop, Android and iOS clients.
+
+To **import a public list**, enter the Shikimori nickname and start the import; Shikimori OAuth is not required for public data. Anixart sign-in is still required.
+
+To **export a list**, complete Shikimori authorization first. The progress synchronization option controls whether watched episode counts are exported along with list statuses.
+
+## Configuration and application data
+
+### Environment variables
 
 | Variable | Purpose |
 | --- | --- |
-| <code>ANILOT_UPDATE_REPO</code> | GitHub repository in <code>owner/name</code> format used to check for new releases |
-| <code>ANILOT_IMAGE_PROXY</code> | Custom image-proxy template; the destination URL uses the <code>{url}</code> placeholder |
-| <code>ANILOT_DATA_DIR</code> | Overrides the application's data directory |
-| <code>ANILOT_SHIKIMORI_BASE</code> | Custom Shikimori mirror (e.g. `https://shikimori.io`), tried before the built-in list |
+| <code>ANILOT_UPDATE_REPO</code> | Build-time GitHub repository in <code>owner/name</code> format for checking the latest GitHub Release |
+| <code>ANILOT_IMAGE_PROXY</code> | Custom image proxy URL template; use <code>{url}</code> as the encoded source URL placeholder |
+| <code>ANILOT_DATA_DIR</code> | Overrides the application data directory |
+| <code>ANILOT_SHIKIMORI_BASE</code> | Shikimori mirror/base URL to try before built-in endpoints |
+| <code>ANILOT_LIBMPV_DIR</code> | Additional directory to search for the dynamically loaded libmpv library |
+| <code>ANILOT_SOFTWARE_VIDEO=1</code> | Forces the desktop software video rendering path instead of the optional OpenGL shader path |
 
-Example build with update checking enabled:
+Update checking is enabled at build time by setting <code>ANILOT_UPDATE_REPO</code>. For example:
 
-    ANILOT_UPDATE_REPO=vilefex/AniLot-rewrite cargo build --release -p anilot-app
+~~~bash
+ANILOT_UPDATE_REPO=vilefex/AniLot-rewrite cargo build --release -p anilot-app
+~~~
 
-In GitHub Actions, <code>ANILOT_UPDATE_REPO</code> is automatically set to the current repository.
+The CI workflow sets this variable to the repository being built. The update checker reports the latest GitHub Release and links to an appropriate asset; it does **not** download or install updates automatically. The Updates section is hidden when no update repository was configured at build time.
 
-The update checker only reports a new GitHub Release and provides a link to a suitable asset. **It does not automatically download or install updates.** The Updates section is hidden when no update repository was configured at build time.
+### Local data
 
-User settings, the session, and some application data are stored locally. The default locations are:
+Settings, account/session data, cached metadata, playback positions, download records and other local state are stored in the application data directory.
+
+Default locations:
 
 | System | Directory |
 | --- | --- |
 | Linux | <code>$XDG_DATA_HOME/anilot</code> or <code>~/.local/share/anilot</code> |
-| Windows | <code>%APPDATA%&#92;AniLot</code> |
+| Windows | <code>%APPDATA%\AniLot</code> |
 | macOS | <code>~/Library/Application Support/AniLot</code> |
-| Android / iOS | Data directory provided by the mobile host |
+| Android / iOS | Platform-specific private application data |
 
-On mobile platforms, the application uses the platform's private application-data directory.
-
----
+The primary storage file is <code>store.json</code>. The saved Anixart password encryption key is stored separately as <code>secret.key</code> in the same private application data directory.
 
 ## Architecture
 
-The project is organized into three layers:
+### Repository layout
 
-    AniLot-rewrite/
-    ├── crates/
-    │   ├── anilot-core/           # business logic and network integrations
-    │   │   └── src/
-    │   │       ├── anixart/       # Anixart API client and models
-    │   │       ├── sources.rs     # video-source parsing
-    │   │       ├── subtitles.rs   # subtitle discovery and parsing
-    │   │       ├── aniskip.rs     # opening / ending / recap markers
-    │   │       ├── shikimori.rs   # OAuth2 and list synchronization
-    │   │       ├── titlematch.rs  # release matching
-    │   │       ├── download.rs    # video downloads
-    │   │       ├── hls.rs         # HLS playlist parsing
-    │   │       ├── images.rs      # image loading and processing
-    │   │       ├── http.rs        # HTTP client
-    │   │       ├── settings.rs    # application settings
-    │   │       ├── storage.rs     # local JSON storage
-    │   │       └── update.rs      # GitHub Releases update checker
-    │   │
-    │   └── anilot-app/            # GPUI graphical interface
-    │       └── src/
-    │           ├── app.rs         # application state and tabs
-    │           ├── views.rs       # main screens
-    │           ├── release.rs     # release details and playback
-    │           ├── playback.rs    # external player launching
-    │           ├── downloads.rs   # download queue
-    │           ├── settings_ui.rs # settings and Shikimori UI
-    │           ├── backend.rs     # background requests and image cache
-    │           └── host.rs        # bridge to platform functions
-    │
-    ├── platform/
-    │   ├── android/               # Android project and native host
-    │   ├── ios/                   # XcodeGen project and iOS entry point
-    │   └── mobile/                # shared GPUI Mobile Rust wrapper
-    │
-    ├── scripts/                   # Android and iOS build scripts
-    ├── docs/                      # technical documentation
-    ├── assets/                    # shared resources
-    └── .github/workflows/         # CI and release publishing
+~~~text
+AniLot-rewrite/
+├── Cargo.toml
+├── Cargo.lock
+├── crates/
+│   ├── anilot-core/          # Anixart API, data models, network, storage and integrations
+│   ├── anilot-player/        # shared libmpv playback engine
+│   └── anilot-app/           # GPUI desktop application
+├── platform/
+│   ├── ffi/                  # UniFFI bridge and native player surface adapters
+│   ├── android-compose/      # Android Jetpack Compose application
+│   ├── ios-swiftui/          # iOS SwiftUI application
+│   ├── android/              # legacy GPUI Mobile prototype; not used by current CI
+│   ├── ios/                  # legacy GPUI Mobile prototype; not used by current CI
+│   └── mobile/               # legacy GPUI Mobile wrapper; not used by current CI
+├── scripts/
+│   ├── build-android-compose.sh
+│   ├── build-ios-swiftui.sh
+│   └── build-mpv/            # pinned libmpv, FFmpeg, MPVKit and Anime4K build scripts
+├── docs/
+│   ├── NATIVE_MOBILE.md
+│   ├── PLAYER_ARCHITECTURE.md
+│   ├── THIRD_PARTY.md
+│   └── RELEASE_PAGE.md
+├── assets/
+└── .github/workflows/ci.yml
+~~~
 
-### <code>anilot-core</code>
+The legacy <code>platform/android</code>, <code>platform/ios</code> and <code>platform/mobile</code> directories are remnants of an earlier GPUI Mobile implementation. The current Android and iOS applications are the Compose and SwiftUI projects listed above; the active workflow builds those projects instead.
 
-A Rust layer independent of the graphical interface. It is responsible for:
+### Rust core: <code>anilot-core</code>
 
-- HTTP requests and error handling;
-- Anixart API models and client;
-- video sources and HLS;
-- subtitles and AniSkip;
-- OAuth2 and Shikimori synchronization;
-- episode downloads;
-- settings, cache, and local storage;
-- update checking.
+The core is independent of the UI framework. Its modules cover:
 
-The core can be tested independently of GPUI and the mobile platforms.
+| Module | Responsibility |
+| --- | --- |
+| <code>anixart/</code> | Anixart API client, authentication, endpoint handling and response models |
+| <code>http.rs</code> | HTTP clients with separate timeout/retry behavior for API, image and download workloads |
+| <code>sources.rs</code> | Source-page parsing and direct stream resolution |
+| <code>hls.rs</code> | HLS playlist and quality-variant parsing |
+| <code>subtitles.rs</code> | Subtitle discovery and parsing |
+| <code>download.rs</code> | Download queue worker logic, resumable files and HLS assembly |
+| <code>images.rs</code> | Image URL normalization, fallback requests, validation, resizing and caching support |
+| <code>aniskip.rs</code> | Shikimori/MAL matching, AniSkip lookup and marker caching |
+| <code>shikimori.rs</code> | OAuth2 and list/progress synchronization |
+| <code>titlematch.rs</code> | Conservative matching of releases to Shikimori entries |
+| <code>crypto.rs</code> | AES-256-GCM encryption helpers for saved credentials |
+| <code>storage.rs</code> | Local JSON storage and batched atomic persistence |
+| <code>settings.rs</code> | Application preferences, list state and playback-related settings |
+| <code>update.rs</code> | GitHub Releases update lookup |
 
-### <code>anilot-app</code>
+### Player: <code>anilot-player</code>
 
-The GPUI application manages tabs, screens, navigation, release views, the download queue, and calls to platform-specific functions. Blocking network operations run in background tasks, and their results are passed back to the UI thread.
+This crate owns the shared playback state machine and libmpv integration. Its internal pieces include the public controller, serialized command queue, event loop, libmpv backend, session model, playback settings, shader profiles, state store, native desktop surfaces and in-memory video output.
 
-### <code>platform/mobile</code>
+On desktop, GPUI displays frames from the renderer in its own window. On Android and iOS, <code>platform/ffi</code> exposes a <code>PlayerHandle</code> and coordinates the lifetime of a native video surface. Android passes a <code>Surface</code> through JNI; iOS passes a <code>CAMetalLayer</code> through the C bridge. Native pointers are not passed as ordinary UniFFI values.
 
-The shared GPUI startup layer for Android and iOS. It connects the Rust application to the native environment, including the system keyboard, safe areas, URL opening, clipboard access, and other platform capabilities.
+### Native mobile bridge
 
-The mobile wrapper is a separate Cargo workspace. The version of <code>gpui-mobile</code> used here is built against <code>gpui-pre 0.3.12</code>, while the desktop application uses GPUI <code>0.2.2</code>. Keeping the mobile wrapper separate avoids mixing these two different UI dependency versions into the desktop build.
+<code>platform/ffi</code> exposes the core operations to Kotlin and Swift through generated UniFFI bindings. The generated bindings are produced during the platform build and are not committed to the repository.
 
-Implementation details and additional technical notes are available in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The exported engine methods are synchronous at the FFI boundary. The Android and iOS clients call network-heavy or blocking operations from background execution contexts rather than the UI thread.
 
----
+More details:
+
+- [Native mobile clients](docs/NATIVE_MOBILE.md)
+- [Player architecture and verification notes](docs/PLAYER_ARCHITECTURE.md)
+- [Release page layout](docs/RELEASE_PAGE.md)
+- [Third-party components and licenses](docs/THIRD_PARTY.md)
 
 ## Testing and CI
 
-GitHub Actions runs the workflow on pushes to <code>main</code> / <code>master</code>, pull requests, manual dispatches, and tags matching <code>v*</code>.
+### Local tests
 
-The current configuration includes:
+Run the core unit and integration tests:
 
-| Job | What it does |
+~~~bash
+cargo test -p anilot-core
+~~~
+
+Run player tests using the fake backend:
+
+~~~bash
+cargo test -p anilot-player --features testing
+~~~
+
+Run UniFFI bridge tests:
+
+~~~bash
+cargo test --manifest-path platform/ffi/Cargo.toml
+~~~
+
+Check the desktop app and the FFI bridge:
+
+~~~bash
+cargo check -p anilot-app --all-targets
+cargo check --manifest-path platform/ffi/Cargo.toml
+cargo check --manifest-path platform/ffi/Cargo.toml --features android
+~~~
+
+The real-libmpv smoke test requires an actual compatible libmpv installation. It runs in CI with the environment flag enabled:
+
+~~~bash
+ANILOT_LIBMPV_TEST=1 cargo test -p anilot-player --test libmpv_smoke -- --ignored --nocapture --test-threads=1
+~~~
+
+The core also contains ignored live network tests. They contact real external services and can fail because a provider is unavailable, has changed its API or restricts anonymous access. Run them explicitly only when you intend to make external requests:
+
+~~~bash
+cargo test -p anilot-core --test live -- --ignored --nocapture
+~~~
+
+### GitHub Actions
+
+The workflow at <code>.github/workflows/ci.yml</code> runs on pushes to <code>main</code>/<code>master</code>, pull requests, manual dispatches and version tags.
+
+| Job | Checks / output |
 | --- | --- |
-| Core | Runs <code>cargo test -p anilot-core</code> on Linux |
-| Windows | Builds the desktop binary and packages it as a ZIP |
-| Linux | Builds the desktop binary and packages it as a TAR.GZ |
-| macOS | Builds the Intel binary and packages it as a TAR.GZ |
-| Android | Attempts to build a debug APK |
-| iOS | Attempts to build an unsigned IPA |
-| Release | On a <code>v*</code> tag, publishes available artifacts and automatically generates release notes |
+| Core | Core, player and FFI tests; desktop app and FFI compile checks; real-libmpv smoke test on Linux |
+| Windows | Desktop build, real-libmpv smoke test and ZIP package |
+| Linux | Desktop build, real-libmpv smoke test and TAR.GZ package |
+| macOS | Intel desktop build, real-libmpv smoke test and TAR.GZ package |
+| Android | Compose debug APK build and APK content/native-library checks |
+| iOS | SwiftUI unsigned IPA build and app, architecture, libmpv and shader checks |
+| Release | Publishes available artifacts for a valid version tag after the required core and desktop jobs succeed |
 
-The Android and iOS jobs are marked <code>continue-on-error</code>: their failures do not block the desktop portion of a release. Therefore, a published desktop release does not necessarily include an APK or IPA.
+Desktop packages include the application, README, MIT license and third-party notices. The Windows package includes <code>libmpv-2.dll</code>. Linux and macOS packages rely on a system-installed libmpv runtime.
 
-Desktop build artifacts contain the executable, README, and license. The current workflow creates a ZIP for Windows and TAR.GZ archives for Linux and macOS.
+Android and iOS CI jobs are allowed to fail without blocking desktop release publication. If a mobile job succeeds for a tagged build, its APK/IPA is available as a workflow artifact and is included in the release upload. A desktop release therefore does not guarantee that both mobile files are attached.
 
----
+CI compilation and smoke tests are not equivalent to manual visual validation on every GPU, Android vendor build or iPhone model. See the player architecture document for the distinction between fake-backend tests, real-libmpv smoke tests and physical-device verification.
 
 ## Known limitations
 
-- **No built-in video player.** An external application is required for playback.
-- **No Picture-in-Picture.** This feature from the original iOS client is not implemented in the current GPUI version.
-- **AniSkip and playback position depend on the player.** Full auto-skip and playback-position reporting are implemented for mpv on desktop; other players have different capabilities.
-- **Only AES-128 HLS encryption can be downloaded.** SAMPLE-AES and DRM streams are rejected with a clear error.
-- **The Anixart API is unofficial.** Request paths and formats are based on public API research and may stop working if the service changes.
-- **Video sources can be unstable.** Providers may change their pages, signature parameters, URLs, headers, or stream availability.
-- **Android builds target ARM64 only.** Other ABIs are not included in the current configuration.
-- **The iOS IPA is unsigned.** You must sign it yourself before installation.
-- **Notifications and the torrent module are not fully supported.** These features are not implemented in the current version.
-- **The text field is single-line.** Basic editing, selection, paste, and IME composition are supported; positioning the cursor inside a line with the mouse is not currently supported.
-
----
+- Anixart's API is unofficial and may change without notice.
+- Provider pages and stream URLs can change, expire or require different headers; a working source today may stop resolving later.
+- Stream variants and subtitle availability depend on the selected provider.
+- DRM-protected streams and HLS SAMPLE-AES downloads are not supported.
+- Android builds currently target <code>arm64-v8a</code> only.
+- Android CI produces a debug APK; it is not a Play Store release package.
+- The iOS CI artifact is an unsigned IPA and requires signing before device installation.
+- Android PiP is implemented in the code but still needs validation on physical devices and different Android builds.
+- iOS PiP is not implemented.
+- Desktop Anime4K GLSL shaders require the optional OpenGL rendering context. If it cannot be created, playback can use the software rendering path without GLSL shaders.
+- The macOS CI artifact currently targets Intel x86_64; no separate Apple Silicon CI artifact is defined.
+- External players differ in their support for headers, subtitles, position reporting, watched-state events and automatic episode progression.
+- The mobile projects and dependency build scripts require the corresponding native SDKs; they cannot be built on every host OS.
 
 ## Security and privacy
 
-AniLot stores settings, session information, cache data, and user data locally in the application's data directory. Network requests are made to Anixart, Shikimori, AniSkip, and the selected video and image providers.
+AniLot stores application data locally and sends network requests to Anixart, Shikimori, AniSkip, GitHub (when update checking is enabled), and the selected image/video providers.
 
-**Important note about saved passwords:** Anixart passwords are encrypted with AES-256-GCM. The random key lives in a separate `secret.key` file (mode `0600`) next to `store.json`, so the storage file alone does not reveal passwords. This does not protect against malware that can read the whole application-data directory (the key is there too) — a system Keychain/Keystore would be needed for that. Passwords saved by older versions (Base64+XOR) are re-encrypted automatically on first launch. Shikimori Client ID, Client Secret, and authorization data are also stored locally. Do not publish the storage file, backups of the application-data directory, or diagnostic files if they may contain credentials or tokens.
+Saved Anixart passwords are encrypted using **AES-256-GCM**. Each stored value uses a fresh random nonce. The random encryption key is stored in a separate <code>secret.key</code> file next to <code>store.json</code>; on Unix, the key file is created with owner-only permissions where supported. Older password entries using the previous obfuscation format are migrated when they are read.
 
-Android includes integration with the system Autofill framework / password managers. On iOS, an unsigned build supports internal password storage; system integration with iCloud Passwords requires additional Associated Domains configuration and application signing.
+This is protection for credentials at rest, not protection against malware or another process that can read the entire application data directory: the key is stored in that same private directory. A system Keychain/Keystore integration would provide a stronger boundary. Shikimori OAuth credentials and tokens are also stored locally. Do not share <code>store.json</code>, <code>secret.key</code>, backups of the app data directory or diagnostic files that may contain account data.
 
----
+## License and third-party software
 
-## License and third-party components
+The AniLot source code is distributed under the **MIT License**. See [LICENSE](LICENSE).
 
-AniLot is distributed under the **MIT** license. The full license text is available in [LICENSE](LICENSE).
+The video engine and its dependencies have their own licenses and distribution requirements. The pinned media dependency versions, build options and notices are documented in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md). The build scripts aim to use LGPL-compatible mpv/FFmpeg builds; the iOS application statically links MPVKit, which has additional LGPL relinking and distribution considerations. Review the third-party notice before redistributing binaries.
 
-The project uses third-party libraries and components that have their own licenses. The interface icons come from [Lucide](https://lucide.dev) and are distributed under the ISC license. Copyright information is available in [crates/anilot-app/assets/icons/LICENSE.txt](crates/anilot-app/assets/icons/LICENSE.txt).
+The interface icons are from [Lucide](https://lucide.dev) and are distributed under the ISC license; see [the icon notice](crates/anilot-app/assets/icons/LICENSE.txt).
 
 Useful links:
 
 - [AniLot repository](https://github.com/vilefex/AniLot-rewrite)
-- [Issues — report a problem](https://github.com/vilefex/AniLot-rewrite/issues)
+- [Issues](https://github.com/vilefex/AniLot-rewrite/issues)
 - [Releases](https://github.com/vilefex/AniLot-rewrite/releases)
-- [Architecture documentation](docs/ARCHITECTURE.md)
+- [GitHub Actions](https://github.com/vilefex/AniLot-rewrite/actions)
 - [GPUI](https://gpui.rs)
-- [gpui-mobile](https://github.com/itsbalamurali/gpui-mobile)
-
-
-## Built-in player (libmpv)
-
-AniLot plays video in-app with a libmpv-based player (no WebView / HTML5 video); external players remain as a fallback
-(Settings → Player). Supports ASS/SSA (libass), HLS with quality selection, per-stream Referer/User-Agent headers, seeking and
-frame stepping, GLSL shaders and Anime4K profiles, hardware decoding (D3D11VA / VA-API / NVDEC / VideoToolbox / MediaCodec),
-AniSkip, position persistence and auto-next. See [docs/PLAYER_ARCHITECTURE.md](docs/PLAYER_ARCHITECTURE.md) for the verification
-status and **limitations** (Wayland/macOS windowing, iOS PiP) and [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) for licenses.
-**Desktop:** the video is rendered by libmpv *into memory* (render API `sw`) and drawn **inside the AniLot window** as a regular
-GPUI image — no native child window, no separate mpv window on Wayland/macOS, no flicker/artifacts. libmpv is loaded at run time:
-Linux — `sudo apt install libmpv2`; macOS — `brew install mpv`; Windows — `libmpv-2.dll` ships next to `anilot.exe`.
-On desktop, Anime4K (GLSL) shaders run through libmpv's OpenGL renderer drawing into an off-screen buffer (a hidden OpenGL context); if no context can be created the player falls back to software rendering and shaders are unavailable. `ANILOT_SOFTWARE_VIDEO=1` forces the software path.
-Android/iOS libmpv is built by `scripts/build-mpv/` (pinned versions in `versions.env`, LGPL build).
+- [Shikimori](https://shikimori.io)
+- [AniSkip](https://aniskip.com)

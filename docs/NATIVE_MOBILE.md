@@ -49,7 +49,8 @@ GPUI используется **только на desktop**. Мобильная 
 | Палитра, светлая/тёмная тема, любой акцент                 | `settings` / `set_setting`                                                        | `Ui.kt` (`Palette`)        | `Theme.swift` (`Palette`)   |
 | Главная: «Обзор», рекомендации, онгоинги, сегодня в эфире, обсуждаемое, «сейчас смотрят», кнопки «Все» | `interesting`, `discover_*`, `schedule`, `catalog` | `Screens.kt`               | `SocialViews.swift`         |
 | Очередь загрузок (2 параллельно, прогресс, отмена, повтор), список скачанного, удаление, воспроизведение офлайн | `download_*`, `downloads`, `downloaded_path`, `download_remove` | `Downloads.kt` | `DownloadsView.swift`       |
-| AniSkip                                                    | `aniskip`                                                                         | `ReleaseScreen.kt`, `Players.kt` | `ReleaseView.swift`   |
+| Встроенный плеер (libmpv)                                  | `PlayerHandle` и методы управления сессией                                       | `PlayerActivity.kt`, `PlayerNative.kt` | `PlayerView.swift` |
+| AniSkip                                                    | `aniskip`                                                                         | `ReleaseScreen.kt`, `PlayerActivity.kt` | `ReleaseView.swift`, `PlayerView.swift` |
 | Shikimori: OAuth, импорт и экспорт с прогрессом и отчётом   | `shiki_*`                                                                         | `SettingsScreens.kt`       | `SettingsViews.swift`       |
 | Друзья, заявки, профиль любого пользователя, оценки, списки | `friends`, `friend_request`, `profile_list`, `profile_votes`                      | `Social.kt`                | `SocialViews.swift`         |
 | Каналы: подписки, рекомендации, страница канала, голоса и комментарии статей | `channel*`, `article_vote`, `article_comments`                | `Social.kt`                | `SocialViews.swift`         |
@@ -58,9 +59,8 @@ GPUI используется **только на desktop**. Мобильная 
 
 ### Различия, которые остаются из-за платформ
 
-* Внешние плееры не сообщают приложению позицию и конец серии. Поэтому AniSkip на телефоне — это метки в окне выбора качества
-  и (Android: mpv-android, VLC) старт сразу после опенинга; полноценный автопропуск и позиция остаются фичей mpv на desktop.
-  Отметка «просмотрено» ставится при запуске серии.
+* Встроенный плеер на Android и iOS использует общий `anilot-player` через `PlayerHandle`: он получает метки AniSkip и поддерживает автопропуск, сохранение/восстановление позиции, порог отметки «просмотрено» и автоматический переход к следующей серии. Эти возможности не следует путать с ограничениями внешних плееров.
+  При выборе внешнего плеера приложение не получает от каждого из них позицию и событие окончания серии; доступность пропуска, автоперехода и отметки просмотра поэтому зависит от конкретного приложения. Desktop mpv дополнительно использует Lua-интеграцию AniLot.
 * Телефоны (iOS и Android): в нижней панели помещается пять вкладок, поэтому «Профиль», «Загрузки» и «Настройки»
   собраны во вкладке «Ещё». На desktop (GPUI) — боковая панель со всеми вкладками.
 * Разбор источников (`resolve`, Shikimori, AniSkip, проверка обновлений) идёт через отдельный агент `http_slow`
