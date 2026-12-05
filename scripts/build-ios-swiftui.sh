@@ -16,7 +16,34 @@ cargo run --profile uniffi --features bindgen --bin uniffi-bindgen -- generate \
 mv -f "$APP/Generated/ffi/anilot_ffi.swift" "$APP/Generated/anilot_ffi.swift"
 mv -f "$APP/Generated/ffi/anilot_ffiFFI.modulemap" "$APP/Generated/ffi/module.modulemap"
 
-# 2. Статическая библиотека для устройства (и, по желанию, симулятора)
+# 2. Статическая библиотека для устройства (и, по желанию, симулятора).
+# Cargo.toml also declares cdylib for Android. On iOS only the static archive is used:
+# its mpv_* references must remain unresolved until Xcode links MPVKit's XCFrameworks.
+# Temporarily omit cdylib so rustc does not try to create an intermediate dylib before
+# the static MPVKit frameworks are linked into the final app.
+MANIFEST="$FFI/Cargo.toml"
+MANIFEST_BACKUP="$(mktemp)"
+cp "$MANIFEST" "$MANIFEST_BACKUP"
+restore_manifest() {
+  cp "$MANIFEST_BACKUP" "$MANIFEST"
+  rm -f "$MANIFEST_BACKUP"
+}
+trap restore_manifest EXIT
+python3 - "$MANIFEST" <<'PY'
+from pathlib import Path
+import sys
+
+manifest = Path(sys.argv[1])
+text = manifest.read_text()
+old = 'crate-type = ["cdylib", "staticlib", "lib"]'
+new = 'crate-type = ["staticlib", "lib"]'
+if text.count(old) != 1:
+    raise SystemExit("Unexpected FFI crate-type declaration; refusing an unverified iOS build patch")
+manifest.write_text(text.replace(old, new, 1))
+PY
+
+# Keep native dependencies on the same deployment target as Xcode (project.yml: iOS 16.0).
+export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-16.0}"
 cargo build --release --target aarch64-apple-ios
 mkdir -p "$APP/Libs/iphoneos"
 cp "target/aarch64-apple-ios/release/libanilot_ffi.a" "$APP/Libs/iphoneos/"
@@ -26,6 +53,8 @@ if [ "${WITH_SIM:-0}" = "1" ]; then
   mkdir -p "$APP/Libs/iphonesimulator"
   cp "target/aarch64-apple-ios-sim/release/libanilot_ffi.a" "$APP/Libs/iphonesimulator/"
 fi
+restore_manifest
+trap - EXIT
 
 # 3. libmpv (MPVKit XCFramework, LGPL) и шейдеры Anime4K. SKIP_MPV_BUILD=1 — использовать готовые Frameworks/.
 if [ "${SKIP_MPV_BUILD:-0}" != "1" ]; then

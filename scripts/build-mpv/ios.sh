@@ -47,7 +47,25 @@ if ls "$FW" | grep -i -E 'smb|gpl' >/dev/null; then echo "ОШИБКА: в Frame
 # Файл для XcodeGen (`include: Frameworks/mpvkit.yml`).
 {
   echo "targets:"; echo "  AniLot:"; echo "    dependencies:"
-  for x in "$FW"/*.xcframework; do echo "      - framework: Frameworks/$(basename "$x")"; echo "        embed: false"; done
+  emit_framework() {
+    local name="$1"
+    [ -d "$FW/$name.xcframework" ] || return 0
+    echo "      - framework: Frameworks/$name.xcframework"
+    echo "        embed: false"
+  }
+  # libmpv references FFmpeg; link it first, followed by the FFmpeg libraries it uses.
+  for name in Libmpv Libavdevice Libavfilter Libavformat Libavcodec Libswresample Libswscale Libavutil; do
+    emit_framework "$name"
+  done
+  # Then link the remaining MPVKit dependencies without relying on glob/alphabetical order.
+  for x in "$FW"/*.xcframework; do
+    [ -d "$x" ] || continue
+    name="$(basename "$x" .xcframework)"
+    case "$name" in
+      Libmpv|Libavdevice|Libavfilter|Libavformat|Libavcodec|Libswresample|Libswscale|Libavutil) continue ;;
+    esac
+    emit_framework "$name"
+  done
   for s in Metal QuartzCore VideoToolbox AudioToolbox CoreAudio CoreVideo CoreMedia AVFoundation Security CoreFoundation; do echo "      - sdk: $s.framework"; done
   for l in libc++.tbd libbz2.tbd libz.tbd libiconv.tbd libxml2.tbd; do echo "      - sdk: $l"; done
 } > "$FW/mpvkit.yml"
