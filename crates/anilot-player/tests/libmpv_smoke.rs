@@ -35,23 +35,34 @@ fn real_libmpv_plays_seeks_and_shuts_down() {
     let c = PlayerController::with_libmpv(PlayerSettings::default(), None, init)
         .expect("libmpv загружается и инициализируется");
     let rx = c.subscribe();
-    let session = PlayerSession::new(
-        "av://lavfi:testsrc=size=320x240:rate=25:duration=20",
-        "smoke",
+    // lavfi testsrc is a generated input, not a seekable media file. Use a checked-in
+    // MP4 fixture so this smoke test exercises absolute seeking on real media.
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("seek-smoke.mp4");
+    assert!(
+        fixture.is_file(),
+        "seekable MP4 fixture is missing: {}",
+        fixture.display()
     );
-    c.open(session).unwrap();
+    c.open(PlayerSession::local(
+        fixture.to_string_lossy().into_owned(),
+        "smoke",
+    ))
+    .unwrap();
     wait_for("Playing", 20, || {
         c.snapshot().state == PlaybackState::Playing
     });
     wait_for("position advances", 10, || c.snapshot().position > 0.5);
-    assert_eq!(c.snapshot().video.width, 320);
+    assert_eq!(c.snapshot().video.width, 16);
     assert!(!c.snapshot().video_tracks.is_empty());
 
     c.pause().unwrap();
     wait_for("Paused", 10, || c.snapshot().state == PlaybackState::Paused);
-    c.seek_to(10.0, SeekPrecision::Exact).unwrap();
+    c.seek_to(2.0, SeekPrecision::Exact).unwrap();
     wait_for("seek landed", 10, || {
-        (c.snapshot().position - 10.0).abs() < 1.0
+        (c.snapshot().position - 2.0).abs() < 0.5
     });
     c.frame_step().unwrap();
     c.set_speed(1.5).unwrap();

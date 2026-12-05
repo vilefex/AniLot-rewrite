@@ -351,7 +351,7 @@ final class PlayerModel: ObservableObject {
         let held = LayerHold(([layer, nextLayer].compactMap { $0 }) + retainedLayers)
         // Остановка потоков и mpv_terminate_destroy — вне главного потока; `close()` ждёт уже идущие attach/detach.
         Task.detached { [weak self] in
-            h.close()
+            h.shutdown()
             withExtendedLifetime(held) {}   // слои живы до этой точки: mpv уже уничтожен (`held` захвачен замыканием, а не `self`)
             await MainActor.run {
                 self?.layer = nil

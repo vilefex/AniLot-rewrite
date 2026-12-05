@@ -15,6 +15,35 @@ SRC="$BUILD_ROOT/src/mpv-android/buildscripts"
 cd "$SRC"
 # Загрузка зависимостей по их собственным зафиксированным версиям (include/depinfo.sh) и сборка только arm64.
 ./download.sh
+
+# The pinned mpv-android scripts enable GPL in both FFmpeg and mpv by default.
+# AniLot distributes the LGPL build: keep --enable-version3 for Mbed TLS 3,
+# but remove --enable-gpl and disable mpv's GPL-only components.
+FFMPEG_SCRIPT="$SRC/scripts/ffmpeg.sh"
+MPV_SCRIPT="$SRC/scripts/mpv.sh"
+python3 - "$FFMPEG_SCRIPT" "$MPV_SCRIPT" <<'PY'
+from pathlib import Path
+import sys
+
+ffmpeg_path, mpv_path = map(Path, sys.argv[1:])
+ffmpeg = ffmpeg_path.read_text()
+old_ffmpeg = "--disable-static --enable-shared --enable-{gpl,version3}"
+new_ffmpeg = "--disable-static --enable-shared --enable-version3"
+if ffmpeg.count(old_ffmpeg) != 1:
+    raise SystemExit("Unexpected mpv-android FFmpeg flags; refusing an unverified LGPL patch")
+ffmpeg_path.write_text(ffmpeg.replace(old_ffmpeg, new_ffmpeg, 1))
+
+mpv = mpv_path.read_text()
+old_mpv = "-Dlibmpv=true -Dcplayer=false"
+new_mpv = "-Dlibmpv=true -Dcplayer=false -Dgpl=false"
+if mpv.count(old_mpv) != 1:
+    raise SystemExit("Unexpected mpv-android mpv Meson flags; refusing an unverified LGPL patch")
+mpv_path.write_text(mpv.replace(old_mpv, new_mpv, 1))
+PY
+grep -Fq -- '--enable-version3' "$FFMPEG_SCRIPT"
+! grep -Fq -- '--enable-{gpl,version3}' "$FFMPEG_SCRIPT"
+grep -Fq -- '-Dgpl=false' "$MPV_SCRIPT"
+
 ./buildall.sh --arch arm64 mpv
 PREFIX="$SRC/prefix/arm64"
 rm -rf "$OUT"; mkdir -p "$OUT"
@@ -46,5 +75,6 @@ done
 # FFmpeg для MediaCodec ищется через libavcodec.so рядом с libmpv.so.
 test -f "$OUT/libavcodec.so" || { echo "ОШИБКА: libavcodec.so не попала в jniLibs" >&2; exit 1; }
 verify_elf_deps "$OUT"
-assert_lgpl "$OUT"
+# --enable-version3 is required by Mbed TLS 3 and makes this an LGPL-3.0 build, not GPL.
+ALLOW_VERSION3=1 assert_lgpl "$OUT"
 touch "$DONE"
