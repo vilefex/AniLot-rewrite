@@ -534,6 +534,12 @@ impl AniLotApp {
             }))
             .child(video_layer);
 
+        // Панель спрятана — прячем и курсор: иначе он остаётся висеть на чёрном экране.
+        // Любое движение мыши (`on_mouse_move` выше) возвращает и панель, и курсор.
+        if !show {
+            root.style().mouse_cursor = Some(gpui::CursorStyle::None);
+        }
+
         if let Some((text, is_error)) = overlay {
             root = root.child(
                 div().absolute().size_full().flex().items_center().justify_center().child(

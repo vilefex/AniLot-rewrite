@@ -34,7 +34,7 @@
 | Collaps | <code>collaps.*</code>, <code>bhcesh</code>, <code>delivembed</code> | HLS/DASH/seasons из конфигурации embed плеера |
 | Kinescope | <code>kinescope.io</code> | hls_link из embed metadata с fallback master playlist |
 | Aksor | <code>player.aksor.tv</code> | API видео; media redirect принимается только для ожидаемого <code>tut-video.net</code> домена |
-| CVH / CDNVideoHub | YummyAnime player / CDNVideoHub | <code>plapi.cdnvideohub.com</code>; нужны подходящие Origin/Referer |
+| CVH / CDNVideoHub | YummyAnime player / CDNVideoHub | <code>plapi.cdnvideohub.com</code>; API требует Origin/Referer <code>ru.yummyani.me</code>, а сам поток (okcdn) с Origin отвечает 400, поэтому плееру отдаётся только User-Agent |
 | AnimeLib | <code>api.cdnlibs.org</code>, <code>api.imglib.info</code> | API episodes и прямые cdnlibs video files с site headers |
 | AnimeVost / SameBand | Внутренний <code>anilot-ext://</code> URL | Внешние результаты переводятся в internal source URI |
 
@@ -47,7 +47,7 @@
 | AnimeLib | API search по оригинальному/локальному названию; scoring точности и года, штраф за spin-off | Озвучки/субтитры, эпизоды и варианты качества (upstream может отдавать до 2160p) |
 | AnimeVost | Поиск по названию и году; неоднозначные результаты не выбираются | Варианты 480p/720p, проверка media signature для проблемных файлов |
 | SameBand | Поиск сайта → карточка → iframe/player → playlist | HLS варианты качества |
-| YummyAnime | Shikimori ID через title matching → API YummyAnime | Группы источников CVH и Aksor |
+| YummyAnime | Shikimori ID через title matching (запасной путь — единственное совпадение в поиске <code>api.yani.tv</code>) | CVH берётся напрямую из плейлиста <code>plapi.cdnvideohub.com</code> (около 20 КБ, `anime_id` = Shikimori ID); Aksor — из списка видео <code>api.yani.tv</code> (около 1 МБ, грузится отдельным потоком и не задерживает CVH) |
 
 Сопоставление выполняется консервативно. Если найдено несколько кандидатов или признаки сезона/года не подтверждают совпадение, resolver предпочитает не показывать сомнительный внешний вариант.
 
@@ -58,7 +58,7 @@ External discovery выполняется параллельно с официа
 - Aliases AniLibria/AniLiberty и Studio Band/SameBand могут нормализоваться к одному ключу.
 - Если matching dubber не найден, создаётся отдельная озвучка с synthetic ID.
 - Внешний источник получает synthetic ID; диапазоны и индексы определяются константами в <code>external.rs</code>. Не используйте эти ID как постоянные идентификаторы Anixart.
-- Каталог кэшируется примерно на 10 минут; пустой результат — примерно на 1 минуту. Discovery ограничено примерно 12 секундами.
+- Каталог кэшируется примерно на 10 минут; пустой результат — примерно на 1 минуту. Discovery ограничено примерно 14 секундами.
 - Ошибка одного external provider не должна ломать официальный список Anixart. Если Anixart недоступен, но external discovery вернул пригодные результаты, они могут быть показаны отдельно.
 - Watched marks и история для synthetic external IDs не отправляются Anixart, поскольку сервер не знает эти идентификаторы. Локальная playback position сохраняется.
 

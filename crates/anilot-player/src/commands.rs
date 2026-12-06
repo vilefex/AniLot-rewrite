@@ -471,7 +471,14 @@ fn open_inner(e: &Arc<Engine>, mut s: PlayerSession, reset_retries: bool) -> Res
     }
     // Заголовки уходят в mpv как список (без экранирования) и нигде не логируются.
     be.set_property("referrer", s.headers.get("referer").unwrap_or(""))?;
-    be.set_property("user-agent", s.headers.get("user-agent").unwrap_or(""))?;
+    // Пустой User-Agent libmpv отправляет как есть, и часть CDN (Libria за Cloudflare) отвечает на него 500,
+    // поэтому без заголовка от источника подставляем браузерный.
+    let user_agent = s
+        .headers
+        .get("user-agent")
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or(anilot_core::http::BROWSER_USER_AGENT);
+    be.set_property("user-agent", user_agent)?;
     be.set_property_list("http-header-fields", &s.headers.extra())?;
 
     if settings.shaders_enabled {

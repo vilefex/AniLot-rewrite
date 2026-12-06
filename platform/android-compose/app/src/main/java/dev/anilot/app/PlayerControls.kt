@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
@@ -144,8 +145,11 @@ private fun SettingsPanel(
         "speed" -> "Скорость"; "audio" -> "Аудио"; "subs" -> "Субтитры"; "quality" -> "Качество"
         "shaders" -> "Шейдеры"; "info" -> "Информация"; else -> "Настройки"
     }
+    // Ширина как в iOS: 60% экрана, но не уже 280 и не шире 360 dp. Прежняя цепочка `widthIn(max).fillMaxWidth(0.55f)
+    // .widthIn(min)` считала долю от уже ограниченных 360 dp (≈200 dp) и в итоге всегда давала узкие 260 dp.
+    val panelWidth = (LocalConfiguration.current.screenWidthDp * 0.6f).coerceIn(280f, 360f).dp
     Column(
-        modifier.fillMaxHeight().widthIn(max = 360.dp).fillMaxWidth(0.55f).widthIn(min = 260.dp)
+        modifier.fillMaxHeight().width(panelWidth)
             .background(PanelBg).safeDrawingPadding()
             // Нажатия по самой панели не должны закрывать её (скрим лежит под ней).
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},

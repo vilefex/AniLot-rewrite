@@ -527,6 +527,11 @@ struct PlayerScreen: View {
     @Environment(\.scenePhase) private var phase
     @State private var controls = true
     @State private var lastTouch = Date()
+    // Тапы разбираем сами: пара `onTapGesture(count: 2)` + `onTapGesture` заставляет SwiftUI ждать, не будет ли второго
+    // касания, и панель появлялась с задержкой в пару секунд.
+    @State private var lastTapAt = Date.distantPast
+    @State private var lastTapSide = -1
+    @State private var pendingHide: DispatchWorkItem?
     @State private var settingsOpen = false
     @State private var settingsPage = ""
     @State private var seeking: Double?
@@ -558,15 +563,34 @@ struct PlayerScreen: View {
 
     private func poke() { controls = true; lastTouch = Date() }
 
+    /// Один тап: скрытая панель появляется сразу, видимая — прячется после окна двойного тапа (0,3 с), чтобы двойной тап
+    /// (±10 с) не мигал панелью. Второй тап в той же половине экрана — перемотка.
+    private func handleTap(side: Int) {
+        let now = Date()
+        if side == lastTapSide, now.timeIntervalSince(lastTapAt) < 0.3 {
+            pendingHide?.cancel(); pendingHide = nil
+            lastTapAt = .distantPast; lastTapSide = -1
+            model.call { try $0.seekRelative(delta: side == 0 ? -10 : 10, mode: "default") }
+            poke()
+            return
+        }
+        lastTapAt = now; lastTapSide = side
+        pendingHide?.cancel(); pendingHide = nil
+        if !controls {
+            withAnimation(.easeOut(duration: 0.15)) { poke() }
+            return
+        }
+        let work = DispatchWorkItem { withAnimation { controls = false } }
+        pendingHide = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
     /// Жесты: тап — показать/скрыть, двойной тап — ±10 с, вертикальный свайп справа — громкость, слева — яркость.
     private var gestureLayer: some View {
         HStack(spacing: 0) {
             ForEach(0..<2, id: \.self) { side in
                 Color.clear.contentShape(Rectangle())
-                    .onTapGesture(count: 2) {
-                        model.call { try $0.seekRelative(delta: side == 0 ? -10 : 10, mode: "default") }; poke()
-                    }
-                    .onTapGesture { withAnimation { controls ? (controls = false) : poke() } }
+                    .onTapGesture { handleTap(side: side) }
                     .gesture(DragGesture(minimumDistance: 12).onChanged { v in
                         let d = -Double(v.translation.height) / 4000
                         if side == 1 {

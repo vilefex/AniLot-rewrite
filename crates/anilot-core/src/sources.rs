@@ -87,12 +87,22 @@ pub fn resolve(http: &Http, page_url: &str) -> Result<ResolvedMedia> {
     } else {
         resolve_generic(http, &url)?
     };
+    ensure_user_agent(&mut media);
     expand_master_playlists(http, &mut media);
     sort_variants(&mut media.variants);
     if media.variants.is_empty() {
         return Err(Error::msg("источник не отдал ни одного потока"));
     }
     Ok(media)
+}
+
+/// У потока всегда должен быть `User-Agent`. Иначе встроенный плеер (libmpv) отправляет пустой заголовок, и CDN за
+/// Cloudflare (сегменты Libria / AniLiberty — `cache.libria.fun`) отвечает 500: плейлист открывается, видео — нет.
+fn ensure_user_agent(media: &mut ResolvedMedia) {
+    if !media.headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("user-agent") && !v.trim().is_empty()) {
+        media.headers.retain(|(k, _)| !k.eq_ignore_ascii_case("user-agent"));
+        media.headers.push(("User-Agent".into(), crate::http::BROWSER_USER_AGENT.into()));
+    }
 }
 
 pub fn is_media_url(url: &str) -> bool {
@@ -592,6 +602,22 @@ fn resolve_generic(http: &Http, url: &str) -> Result<ResolvedMedia> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_always_gets_user_agent() {
+        let mut m = ResolvedMedia::default();
+        ensure_user_agent(&mut m);
+        assert_eq!(m.headers, vec![("User-Agent".to_string(), crate::http::BROWSER_USER_AGENT.to_string())]);
+
+        let mut own = ResolvedMedia { headers: vec![("user-agent".into(), "Custom/1".into())], ..Default::default() };
+        ensure_user_agent(&mut own);
+        assert_eq!(own.headers, vec![("user-agent".to_string(), "Custom/1".to_string())]);
+
+        let mut empty = ResolvedMedia { headers: vec![("User-Agent".into(), " ".into())], ..Default::default() };
+        ensure_user_agent(&mut empty);
+        assert_eq!(empty.headers.len(), 1);
+        assert_eq!(empty.headers[0].1, crate::http::BROWSER_USER_AGENT);
+    }
 
     #[test]
     fn kodik_decoding_roundtrip() {

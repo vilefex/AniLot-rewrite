@@ -48,7 +48,9 @@ pub mod index {
 const YUMMY_PROVIDERS: [(&str, i64, &str); 2] =
     [("Aksor", index::AKSOR, "player.aksor.tv"), ("CVH", index::CVH, "ru.yummyani.me")];
 
-const DISCOVERY_DEADLINE: Duration = Duration::from_secs(12);
+const DISCOVERY_DEADLINE: Duration = Duration::from_secs(14);
+/// Крайний срок YummyAnime внутри общего ожидания: CVH и Aksor отдаём то, что успело загрузиться.
+const YUMMY_DEADLINE: Duration = Duration::from_secs(12);
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 const CACHE_TTL_EMPTY: Duration = Duration::from_secs(60);
 const ANIMELIB_EAGER_LIMIT: usize = 24;
@@ -683,13 +685,136 @@ pub fn yummy_sources(videos: &Value) -> Vec<ExtSource> {
     catalog.sources
 }
 
-fn yummy_inner(http: &Http, q: &Query) -> Result<Vec<ExtSource>> {
-    let Some(shiki) = shikimori_id(http, q) else { return Ok(Vec::new()) };
-    let title = if q.title_ru.is_empty() { q.title() } else { &q.title_ru };
-    let search = fetch_json(http, &format!("https://api.yani.tv/search?limit=20&offset=0&q={}", enc(title)), &ua())?;
-    let Some(id) = yummy_find(&search, shiki) else { return Ok(Vec::new()) };
-    let videos = fetch_json(http, &format!("https://api.yani.tv/anime/{id}/videos"), &ua())?;
-    Ok(yummy_sources(&videos))
+/// Плейлист CDNVideoHub: `anime_id` в нём — это Shikimori ID. Отдаёт только то, что нужно CVH (около 20 КБ),
+/// без списка видео YummyAnime (на длинных тайтлах он весит больше мегабайта).
+const CVH_PLAYLIST_API: &str = "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist";
+
+/// Серии CVH прямо из плейлиста CDNVideoHub: по озвучкам (`voiceStudio`) и номерам серий.
+/// Ссылка имеет тот же вид, что у iframe YummyAnime, поэтому её понимает [`crate::providers`].
+pub fn cvh_sources(playlist: &Value, anime_id: i64) -> Vec<ExtSource> {
+    let mut catalog = Catalog::default();
+    for item in playlist.get("items").and_then(Value::as_array).into_iter().flatten() {
+        if item.get("vkId").map_or(true, Value::is_null) {
+            continue;
+        }
+        let Some(episode) = item.get("episode").and_then(num).filter(|n| *n >= 0 && *n <= i32::MAX as i64) else { continue };
+        let voice = item.get("voiceStudio").and_then(Value::as_str).unwrap_or_default().trim();
+        if voice.is_empty() {
+            continue;
+        }
+        let subtitles = item.get("voiceType").and_then(Value::as_str).is_some_and(|t| t.to_lowercase().contains("субтитр"));
+        let key = translation_key(voice, subtitles);
+        let mut url = format!(
+            "https://ru.yummyani.me/iframeCVH.html?dubbing_code={}&anime_id={anime_id}&episode={episode}",
+            enc(voice)
+        );
+        if let Some(season) = item.get("season").and_then(num) {
+            url.push_str(&format!("&season={season}"));
+        }
+        catalog.add(ExtSource {
+            index: index::CVH,
+            name: "CVH (YummyAnime)".into(),
+            dub_name: translation_name(voice),
+            is_sub: key.starts_with("sub:"),
+            dub_key: key,
+            episodes: vec![ExtEpisode { position: episode as i32, name: format!("Серия {episode}"), url }],
+        });
+    }
+    catalog.sources
+}
+
+/// Запасной поиск, когда Shikimori недоступен: единственное совпадение названия (и года) в поиске YummyAnime.
+/// Возвращает `(anime_id YummyAnime, Shikimori ID)`.
+pub fn yummy_find_by_title(search: &Value, q: &Query) -> Option<(i64, i64)> {
+    let mut hits = search
+        .get("response")?
+        .as_array()?
+        .iter()
+        .filter(|i| {
+            i.get("title").and_then(Value::as_str).is_some_and(|t| q.matches_title(t))
+                && (q.year <= 0 || i.get("year").and_then(num).map_or(true, |y| y == q.year as i64))
+        })
+        .filter_map(|i| Some((i.get("anime_id").and_then(num)?, i.pointer("/remote_ids/shikimori_id").and_then(num)?)))
+        .filter(|(yani, shiki)| *yani > 0 && *shiki > 0);
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
+}
+
+fn yummy_inner(_http: &Http, q: &Query) -> Result<Vec<ExtSource>> {
+    let started = Instant::now();
+    // Общий агент (7 с на запрос) для YummyAnime мал: список видео тянет больше мегабайта, а на мобильной сети
+    // он обрывался, и CVH с Aksor молча пропадали. Поиск идёт коротким агентом, списки — длинным.
+    let search_http = Http::with_timeouts(4, 10);
+    let title = if q.title_ru.is_empty() { q.title().to_string() } else { q.title_ru.clone() };
+    let search_url = format!("https://api.yani.tv/search?limit=20&offset=0&q={}", enc(&title));
+
+    // Shikimori и поиск YummyAnime независимы — идём параллельно.
+    let (shiki, search) = std::thread::scope(|s| {
+        let shiki = s.spawn(|| shikimori_id(&search_http, q));
+        let search = s.spawn(|| fetch_json(&search_http, &search_url, &ua()).ok());
+        (shiki.join().ok().flatten(), search.join().ok().flatten())
+    });
+    let (yani_id, shiki_id) = match (shiki, &search) {
+        (Some(id), Some(s)) => (yummy_find(s, id), Some(id)),
+        (Some(id), None) => (None, Some(id)),
+        (None, Some(s)) => match yummy_find_by_title(s, q) {
+            Some((yani, shiki)) => (Some(yani), Some(shiki)),
+            None => (None, None),
+        },
+        (None, None) => (None, None),
+    };
+    if yani_id.is_none() && shiki_id.is_none() {
+        return Ok(Vec::new());
+    }
+
+    // CVH — из маленького плейлиста CDNVideoHub, Aksor и запасной CVH — из большого списка YummyAnime.
+    // Запросы идут отдельными потоками: медленный список не должен задерживать CVH.
+    let long_http = Http::with_timeouts(6, 25);
+    let (tx, rx) = mpsc::channel::<(bool, Vec<ExtSource>)>();
+    let mut pending = 0;
+    if let Some(id) = shiki_id {
+        pending += 1;
+        let (http, tx) = (long_http.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let origin = "https://ru.yummyani.me";
+            let headers: Pairs = vec![
+                ("User-Agent".into(), BROWSER_USER_AGENT.into()),
+                ("Origin".into(), origin.into()),
+                ("Referer".into(), format!("{origin}/")),
+            ];
+            let url = format!("{CVH_PLAYLIST_API}?pub=1&aggr=mali&id={id}");
+            let sources = fetch_json(&http, &url, &headers).map(|v| cvh_sources(&v, id)).unwrap_or_default();
+            let _ = tx.send((true, sources));
+        });
+    }
+    if let Some(id) = yani_id {
+        pending += 1;
+        let (http, tx) = (long_http.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let sources = fetch_json(&http, &format!("https://api.yani.tv/anime/{id}/videos"), &ua())
+                .map(|v| yummy_sources(&v))
+                .unwrap_or_default();
+            let _ = tx.send((false, sources));
+        });
+    }
+    drop(tx);
+
+    let deadline = started + YUMMY_DEADLINE;
+    let (mut cvh, mut yani) = (Vec::new(), Vec::new());
+    while pending > 0 {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((true, s)) => cvh = s,
+            Ok((false, s)) => yani = s,
+            Err(_) => break,
+        }
+        pending -= 1;
+        // CVH уже есть, а список YummyAnime ещё грузится — Aksor подождёт не дольше крайнего срока.
+    }
+    if !cvh.is_empty() {
+        yani.retain(|s| s.index != index::CVH);
+    }
+    cvh.extend(yani);
+    Ok(cvh)
 }
 
 // ───────────────────────── AnimeLib ─────────────────────────
@@ -1058,6 +1183,41 @@ mod tests {
         assert_eq!(aksor.dub_key, "voice:aniliberty");
         assert_eq!(aksor.name, "Aksor (YummyAnime)");
         assert!(src.iter().any(|s| s.index == index::CVH && s.dub_key == "voice:dreamcast"));
+    }
+
+    #[test]
+    fn cvh_sources_come_straight_from_playlist() {
+        let playlist = json!({"items": [
+            {"vkId": "11", "voiceStudio": "AniLibria", "voiceType": "Неизвестный", "season": 1, "episode": 1},
+            {"vkId": "12", "voiceStudio": "AniLibria", "voiceType": "Неизвестный", "season": 1, "episode": 2},
+            {"vkId": "13", "voiceStudio": "Dream Cast", "voiceType": "Многоголосый", "season": 1, "episode": 1},
+            {"vkId": null, "voiceStudio": "Dream Cast", "season": 1, "episode": 2},
+            {"vkId": "14", "voiceType": "Субтитры", "season": 1, "episode": 1}
+        ]});
+        let src = cvh_sources(&playlist, 52991);
+        assert_eq!(src.len(), 2);
+        let libria = src.iter().find(|s| s.dub_key == "voice:aniliberty").unwrap();
+        assert_eq!(libria.index, index::CVH);
+        assert_eq!(libria.episodes.len(), 2);
+        assert_eq!(
+            libria.episodes[0].url,
+            "https://ru.yummyani.me/iframeCVH.html?dubbing_code=AniLibria&anime_id=52991&episode=1&season=1"
+        );
+        let dream = src.iter().find(|s| s.dub_key == "voice:dreamcast").unwrap();
+        assert_eq!(dream.episodes.len(), 1);
+        assert!(dream.episodes[0].url.contains("dubbing_code=Dream+Cast"));
+    }
+
+    #[test]
+    fn yummy_title_fallback_requires_single_match() {
+        let search = json!({"response": [
+            {"anime_id": "1", "title": "Фрирен", "year": "2023", "remote_ids": {"shikimori_id": 10}},
+            {"anime_id": "2", "title": "Фрирен 2", "year": "2026", "remote_ids": {"shikimori_id": 20}}
+        ]});
+        let q = Query { title_ru: "Фрирен".into(), title_orig: String::new(), year: 2023 };
+        assert_eq!(yummy_find_by_title(&search, &q), Some((1, 10)));
+        let wrong_year = Query { year: 2020, ..q.clone() };
+        assert_eq!(yummy_find_by_title(&search, &wrong_year), None);
     }
 
     #[test]
