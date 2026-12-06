@@ -1,123 +1,190 @@
 # Нативные мобильные клиенты
 
-| Платформа | UI              | Каталог                  | Ядро                                   |
-| --------- | --------------- | ------------------------ | -------------------------------------- |
-| Windows / Linux / macOS | GPUI | `crates/anilot-app`  | `anilot-core` напрямую               |
-| Android   | Jetpack Compose | `platform/android-compose` | `anilot-core` → `platform/ffi` (UniFFI → Kotlin) |
-| iOS       | SwiftUI         | `platform/ios-swiftui`   | `anilot-core` → `platform/ffi` (UniFFI → Swift)  |
+Документ описывает активные мобильные приложения из main: Android на Jetpack Compose и iOS на SwiftUI. Каталоги <code>platform/android</code>, <code>platform/ios</code> и <code>platform/mobile</code> оставлены в репозитории как legacy GPUI Mobile prototype; текущие сборки ими не пользуются.
 
-GPUI используется **только на desktop**. Мобильная обвязка (`gpui-mobile`, `gpui-pre`, `NativeActivity`) убрана.
+## Текущая схема
 
-## Мост `platform/ffi`
+| Платформа | UI | Проект | Доступ к общему Rust |
+| --- | --- | --- | --- |
+| Windows / Linux / macOS | GPUI | <code>crates/anilot-app</code> | Прямые зависимости <code>anilot-core</code> и <code>anilot-player</code> |
+| Android | Kotlin / Jetpack Compose | <code>platform/android-compose</code> | UniFFI → <code>platform/ffi</code> → Rust crates; JNI для native Surface |
+| iOS | Swift / SwiftUI | <code>platform/ios-swiftui</code> | UniFFI → <code>platform/ffi</code> → Rust crates; C bridge для CAMetalLayer |
 
-Один объект `Engine`. Методы блокирующие и возвращают JSON-строки; модели — это `serde`-структуры из `anilot-core`
-(`Release`, `Profile`, `Episode`, …). Ошибки приходят как исключение с текстом из `anilot_core::Error`.
-Вызывайте методы из фонового потока: `Dispatchers.IO` на Android, `Task.detached` на iOS.
+~~~text
+Compose / SwiftUI
+      │
+      │ UniFFI-generated Kotlin / Swift bindings
+      ▼
+platform/ffi: Engine + PlayerHandle
+      ├── anilot-core
+      └── anilot-player ── libmpv
+             ▲                    ▲
+             │                    │
+       JSON / models        JNI Surface (Android)
+                            CAMetalLayer pointer (iOS, C bridge)
+~~~
 
-Новый метод:
-1. добавьте функцию в `impl Engine` (`platform/ffi/src/lib.rs`) с `#[uniffi::export]`;
-2. добавьте модель в `Models.kt` / `Models.swift`;
-3. добавьте обёртку в `Api.kt` / `Api.swift`.
+GPUI используется только в desktop-клиенте. У мобильных приложений собственные навигация, жизненный цикл, компоновка и системные интеграции. Общий Rust core обеспечивает согласованную бизнес-логику, а не идентичную пиксельную вёрстку.
 
-Биндинги (`anilot_ffi.kt`, `anilot_ffi.swift`) генерируются скриптами сборки и в git не хранятся.
+## UniFFI bridge
 
-## Внешние плееры
+<code>platform/ffi</code> — отдельный Cargo workspace, чтобы зависимости FFI не включались в корневую desktop-сборку. Библиотека <code>anilot_ffi</code> собирается как cdylib, staticlib и Rust library. Основные файлы:
+- <code>lib.rs</code> — UniFFI Engine: сессия, Anixart, поиск, каталог, релизы, списки, оценки, история, аккаунт и базовые настройки;
+- <code>extra.rs</code> — загрузки, AniSkip, Shikimori, профили, друзья, каналы, статьи, обновления и дополнительные методы;
+- <code>jobs.rs</code> — управление загрузками и синхронизацией;
+- <code>player.rs</code> — PlayerHandle, команды libmpv, события и lifecycle native surface;
+- <code>native_surface.rs</code> — низкоуровневая JNI/C часть.
 
-* Android: mpv-android (`is.xyz.mpv`, заголовки, субтитры, заголовок окна), VLC, системный выбор, копирование ссылки.
-* iOS: VLC (`vlc-x-callback://`, запасной вариант `vlc://`), Outplayer, nPlayer, системный плеер, копирование ссылки.
-  Схемы открываются напрямую (`UIApplication.open` с обратным вызовом, без `canOpenURL`); если плеер не открылся —
-  ссылка копируется в буфер обмена и показывается сообщение. Заголовки (Referer) iOS-плееры через схемы не принимают.
+Модели передаются через UniFFI как поддерживаемые типы и JSON-сериализацию. Сырые Android/iOS pointers не передаются обычными UniFFI аргументами. Сгенерированные файлы Kotlin и Swift создаются build scripts и не коммитятся.
 
-## Идентификаторы и иконка
+**Граница FFI синхронная.** Сетевые, файловые и другие длительные методы нельзя вызывать на главном UI-потоке. В Android <code>Api.kt</code> переводит операции на <code>Dispatchers.IO</code>; Swift-клиент использует <code>Task.detached</code> для блокирующих вызовов и возвращает изменения UI state на MainActor. Новый метод следует прокладывать последовательно: Rust Engine → UniFFI export → generated binding → Kotlin/Swift API wrapper → экран и модель UI.
 
-Возвращены прежние значения (до перехода на Compose / SwiftUI), поэтому обновление ставится поверх старой версии:
+### Экспортируемые области
 
-| Платформа | Идентификатор         | Иконка                                                              |
-| --------- | --------------------- | ------------------------------------------------------------------- |
-| Android   | `org.aateam.anilot` (`applicationId`; пакет Kotlin-кода остался `dev.anilot.app`) | адаптивная иконка + PNG `mipmap-*` из `platform/android` |
-| iOS       | `org.aateam.AniLot`   | `Assets.xcassets/AppIcon.appiconset` (1024 px) из `platform/ios`      |
+| Область | Возможности |
+| --- | --- |
+| Аккаунт | Вход, сохранённые аккаунты, восстановление сессии, выход |
+| Каталог | Главная/обзор, интересное, рекомендации, онгоинги, каталог, поиск, история поиска, расписание |
+| Релиз | Карточка, комментарии, оценки, избранное, статусы списка, озвучки, источники и серии |
+| Социальная часть | Профили, списки и оценки пользователей, друзья/заявки, лента, статьи и каналы |
+| Просмотр | Разрешение stream URL, AniSkip, отметка серии просмотренной, переходы между сериями |
+| Загрузки | Очередь, отмена, повтор, завершённые задания, локальные файлы и очистка |
+| Shikimori | Авторизация, импорт/экспорт списков и синхронизация прогресса |
+| Настройки | Тема, акцент, плеер, сеть, кэш и проверка GitHub Release |
 
-Схема `anilot://shikimori` (возврат из OAuth) зарегистрирована в `AndroidManifest.xml` и `project.yml`.
+Наличие метода в FFI само по себе не означает, что каждая платформа показывает идентичный экран или одинаково использует каждую опцию. Сверяйте таблицу с соответствующим native UI при изменении пользовательского сценария.
 
-## Что перенесено с desktop
+## Android: Compose
 
-Всё, что есть в `crates/anilot-app`, доступно и на телефонах. Недостающая логика вынесена в мост
-(`platform/ffi/src/extra.rs`, `platform/ffi/src/jobs.rs`), интерфейс повторяет desktop по экранам и палитре (`theme.rs`).
+Активный проект: <code>platform/android-compose</code>.
 
-| Функция desktop                                            | Мост (`Engine`)                                                                  | Android                    | iOS                         |
-| ---------------------------------------------------------- | --------------------------------------------------------------------------------- | -------------------------- | --------------------------- |
-| Палитра, светлая/тёмная тема, любой акцент                 | `settings` / `set_setting`                                                        | `Ui.kt` (`Palette`)        | `Theme.swift` (`Palette`)   |
-| Главная: «Обзор», рекомендации, онгоинги, сегодня в эфире, обсуждаемое, «сейчас смотрят», кнопки «Все» | `interesting`, `discover_*`, `schedule`, `catalog` | `Screens.kt`               | `SocialViews.swift`         |
-| Очередь загрузок (2 параллельно, прогресс, отмена, повтор), список скачанного, удаление, воспроизведение офлайн | `download_*`, `downloads`, `downloaded_path`, `download_remove` | `Downloads.kt` | `DownloadsView.swift`       |
-| Встроенный плеер (libmpv)                                  | `PlayerHandle` и методы управления сессией                                       | `PlayerActivity.kt`, `PlayerNative.kt` | `PlayerView.swift` |
-| AniSkip                                                    | `aniskip`                                                                         | `ReleaseScreen.kt`, `PlayerActivity.kt` | `ReleaseView.swift`, `PlayerView.swift` |
-| Shikimori: OAuth, импорт и экспорт с прогрессом и отчётом   | `shiki_*`                                                                         | `SettingsScreens.kt`       | `SettingsViews.swift`       |
-| Друзья, заявки, профиль любого пользователя, оценки, списки | `friends`, `friend_request`, `profile_list`, `profile_votes`                      | `Social.kt`                | `SocialViews.swift`         |
-| Каналы: подписки, рекомендации, страница канала, голоса и комментарии статей | `channel*`, `article_vote`, `article_comments`                | `Social.kt`                | `SocialViews.swift`         |
-| Трейлеры и видео релиза, «все серии просмотрены»           | `release_videos`, `mark_all_watched`                                              | `Downloads.kt`, `ReleaseScreen.kt` | `DownloadsView.swift` |
-| Настройки: аккаунт, внешний вид, плеер, воспроизведение, сеть, данные, обновления, о приложении | `settings`, `check_update`, `image_cache_size` | `SettingsScreens.kt` | `SettingsViews.swift` |
+| Параметр | Значение |
+| --- | --- |
+| UI | Kotlin + Jetpack Compose |
+| applicationId | <code>org.aateam.anilot</code> |
+| Kotlin namespace | <code>dev.anilot.app</code> |
+| compile / target SDK | 34 / 34 |
+| min SDK | 26 |
+| ABI APK | Только <code>arm64-v8a</code> |
+| Java | 17 |
+| Android NDK в CI | 26.1.10909125 |
+| Gradle wrapper | 8.9 |
+| Результат CI | Debug APK |
 
-### Различия, которые остаются из-за платформ
+Точка входа — <code>MainActivity</code>; API wrapper — <code>Api.kt</code>; настройки — <code>SettingsScreens.kt</code>; социальные экраны — <code>Social.kt</code>; карточка релиза — <code>ReleaseScreen.kt</code>; загрузки — <code>Downloads.kt</code>.
 
-* Встроенный плеер на Android и iOS использует общий `anilot-player` через `PlayerHandle`: он получает метки AniSkip и поддерживает автопропуск, сохранение/восстановление позиции, порог отметки «просмотрено» и автоматический переход к следующей серии. Эти возможности не следует путать с ограничениями внешних плееров.
-  При выборе внешнего плеера приложение не получает от каждого из них позицию и событие окончания серии; доступность пропуска, автоперехода и отметки просмотра поэтому зависит от конкретного приложения. Desktop mpv дополнительно использует Lua-интеграцию AniLot.
-* Телефоны (iOS и Android): в нижней панели помещается пять вкладок, поэтому «Профиль», «Загрузки» и «Настройки»
-  собраны во вкладке «Ещё». На desktop (GPUI) — боковая панель со всеми вкладками.
-* Разбор источников (`resolve`, Shikimori, AniSkip, проверка обновлений) идёт через отдельный агент `http_slow`
-  (8 с на соединение, 45 с на запрос): обычный агент моста ограничен 3/8 с, и Libria/Kodik на мобильной сети обрывались.
-  Libria запрашивает API (три зеркала) и страницу плеера Anixart параллельно, побеждает первый удачный ответ.
-* iOS: скачанная серия открывается через системное меню «Поделиться» (VLC, Outplayer, nPlayer, «Сохранить в Файлы»),
-  Android отдаёт файл через `FileProvider`.
-* Проверка обновлений включается переменной `ANILOT_UPDATE_REPO` при сборке моста, как и на desktop.
+### Android player
 
-## Сборка
+<code>PlayerActivity</code> использует <code>SurfaceView</code> и Compose controls. <code>PlayerHandle</code> создаётся для экрана воспроизведения, а native Surface подключается через JNI. На Android libmpv/FFmpeg и транзитивные динамические библиотеки упаковываются в <code>jniLibs/arm64-v8a</code>. ABI и runtime зависимости должны совпадать; build script проверяет ELF dependencies и необходимые libc++ symbols.
 
-```
-bash scripts/build-android-compose.sh   # APK: platform/android-compose/app/build/outputs/apk/debug/app-debug.apk
-bash scripts/build-ios-swiftui.sh       # IPA без подписи: platform/ios-swiftui/AniLot.ipa
-```
+PiP реализован в коде Android-клиента: Activity обновляет состояние режима, а Rust PlayerHandle хранит и передаёт состояние контроллера. Это не считается подтверждённым на всех устройствах до проверки на физических телефонах. Поведение зависит от системного PiP, разрешений, версии Android и производителя.
 
-Минимальная версия iOS — 16.0 (нужна `NavigationStack`).
+### Сборка Android
 
+Требуются Android SDK, Android NDK, JDK 17, Rust stable, target <code>aarch64-linux-android</code>, <code>cargo-ndk</code>, Gradle 8.9, Meson, Ninja, NASM, pkg-config и инструменты media build scripts.
 
-## Встроенный плеер на Android и iOS
+~~~bash
+rustup target add aarch64-linux-android
+cargo install cargo-ndk --locked
 
-* Один `PlayerHandle` (UniFFI) = один экземпляр mpv на экран плеера. Указатели не проходят через UniFFI: Android — JNI
-  (`PlayerNative.nativeAttachSurface(id, Surface)`, глобальная ссылка живёт до `detach`), iOS — C-функции
-  `anilot_player_attach_surface(id, CAMetalLayer*)` из заголовка `AniLotPlayer-Bridging-Header.h`.
-* Android: `PlayerActivity` (SurfaceView + Compose-контролы, поворот без пересоздания, PiP, жесты). libmpv и FFmpeg лежат в
-  `jniLibs/arm64-v8a` (сборка `scripts/build-mpv/android.sh`); `System.loadLibrary("mpv")` → `anilot_ffi` (`JNI_OnLoad` передаёт JavaVM в FFmpeg для MediaCodec).
-* iOS: `PlayerView.swift` (UIViewRepresentable с `CAMetalLayer`), MPVKit 0.40.0 (LGPL) собирается `scripts/build-mpv/ios.sh`,
-  в Rust-библиотеке включается `static-link`. Рендеринг — Vulkan через MoltenVK (путь MPVKit), аппаратное декодирование — VideoToolbox.
-  **PiP на iOS не реализован** (причина — в PLAYER_ARCHITECTURE.md). Идентификаторы `org.aateam.anilot` / `org.aateam.AniLot` не менялись.
-* Сложные операции выполняются вне главного потока: Kotlin — `Dispatchers.IO` / отдельные потоки, Swift — `Task.detached`; состояние
-  интерфейса обновляется из очереди событий 10 раз в секунду.
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
+bash scripts/build-android-compose.sh
+~~~
 
-## Встроенный плеер: актуальный порядок работы с поверхностью (после аудита)
+Результат:
 
-Описание ниже заменяет любые более ранние утверждения в этом файле о `vo=null`/`vid=no`, глобальной таблице `GlobalRef` и `pause(); play()` при возврате из фона.
+~~~text
+platform/android-compose/app/build/outputs/apk/debug/app-debug.apk
+~~~
 
-* **Android.** `GlobalRef` на `Surface` принадлежит `PlayerHandle` (не глобальной таблице) и освобождается только после подтверждения движком, что VO отпустил поверхность, либо после `mpv_terminate_destroy`.
-  `surfaceCreated/Changed` идут в один фоновый поток, `surfaceDestroyed` синхронно ждёт подтверждения (`nativeDetachSurface` → `Boolean`). `PlayerLaunch.take()` отдаёт сессию Activity один раз;
-  `onNewIntent` подменяет сессию в живом экране. Состояние PiP хранится в `PlayerHandle` до создания контроллера; кнопка PiP — по `snapshot.pip.supported`.
-* **ABI Android — только `arm64-v8a`** (Gradle, `cargo ndk`, libmpv совпадают). Другие ABI не заявляются; `verify_elf_deps` проверяет `DT_NEEDED` упакованных `.so`.
-* **iOS.** `PlayerModel` удерживает `CAMetalLayer`; фон → подтверждённый `detach` (звук продолжает играть), возврат → `attach` без `pause/play`; пауза пользователя сохраняется. `close()` освобождает слой после завершения Rust-`close()`.
-  `CAMetalLayer.drawableSize` не бывает нулевым, EDR/HDR слоя выключен (MoltenVK рисует в SDR `bgra8`). **iOS PiP не реализован** (нет пути кадров в `AVPictureInPictureController`); это ограничение, а не скрытая функция.
-* **Серии/просмотр:** переход принимает номер играющей серии; «просмотрено» берёт номер серии из события; повтор для одной серии не отправляется.
-* **Не проверено на устройствах:** всё перечисленное выше (нет Android SDK/JDK/Xcode/устройств в среде аудита). Ручной чек-лист — в `docs/PLAYER_ARCHITECTURE.md`.
+Скрипт генерирует Kotlin UniFFI bindings, подключает Android media dependencies и Anime4K, собирает Rust FFI с JNI, проверяет нативные зависимости и запускает <code>assembleDebug</code>. Для повторного использования уже собранной медиазависимости поддерживается <code>SKIP_MPV_BUILD=1</code>; используйте его только если локальные артефакты соответствуют pinned версиям из <code>scripts/build-mpv/versions.env</code>.
 
-## Правки второго аудита (поверхность и сессии)
+## iOS: SwiftUI
 
-* **Неподтверждённое отпускание VO больше не оставляет «живую» мёртвую поверхность.** Таймаут, отказ `vo=null`/`vid=no` или ошибка чтения `current-vo` → экземпляр mpv уничтожается (`mpv_terminate_destroy`), затем освобождаются поверхности;
-  серия с позицией и паузой перезапускается при следующем `attach`. `nativeDetachSurface` / `anilot_player_detach_surface` возвращают `true` после этого (ранее возвращали `false` и оставляли `GlobalRef`/слой «до close()»).
-* Android: `nativeSurfaceSeq` (читается в `surfaceCreated` на главном потоке) + `nativeAttachSurface(id, surface, seq)` закрывают гонку «surfaceDestroyed между проверкой и attach». `PlayerScreen` привязывает `current`, `stepping` к `PlayerLaunch.Session`
-  (`remember(ls)`), `onNewIntent` синхронизирует состояние PiP, `WatchedTracker`/`AutoNextGuard` не дублируют отметки и автопереходы.
-* iOS: замена `CAMetalLayer` последовательная (`nextLayer`), слои удерживаются задачей `close()`, события с `session_id` защищены от дублей.
-* iOS PiP по-прежнему **не реализован**; Android PiP — реализован в коде, на устройстве не проверялся.
+Активный проект: <code>platform/ios-swiftui</code>.
 
-### Что нужно проверить вручную
+| Параметр | Значение |
+| --- | --- |
+| UI | Swift + SwiftUI |
+| Bundle ID | <code>org.aateam.AniLot</code> |
+| Deployment target | iOS 16.0 |
+| Swift | 5.9 |
+| Архитектура CI IPA | ARM64 |
+| Результат CI | Неподписанный IPA |
 
-* **Android (физическое устройство):** поворот (10×), «домой» → PiP → возврат, закрытие PiP крестиком, открытие другой серии из PiP (`onNewIntent`), блокировка экрана, быстрый вход-выход из плеера (нет двойного mpv, нет краша в `libmpv`),
-  автопереход 3 серии подряд, «просмотрено» именно для проигрываемой серии, время `surfaceDestroyed` (нет ANR), поведение аварийного пересоздания (искусственно: медленный `vo`).
-* **iPhone:** фон/блокировка/возврат (пауза пользователя сохраняется), поворот, смена размера `CAMetalLayer`, пересоздание SwiftUI-вью (замена слоя), закрытие экрана во время `close()`,
-  смена `wid` на лету в MPVKit (в коде используется `mpv_set_option("wid")` + `vid=auto`; если MPVKit не принимает — будет ошибка attach, а при её повторе — аварийное пересоздание mpv).
+SwiftUI app и route state находятся в <code>AniLotApp.swift</code>; API wrapper и session recovery — в <code>Api.swift</code> и соседних API файлах; player и CAMetalLayer lifecycle — в <code>PlayerView.swift</code>; настройки — в <code>SettingsViews.swift</code>; релиз — в <code>ReleaseView.swift</code>; социальные экраны — в <code>SocialViews.swift</code>.
+
+### iOS player
+
+SwiftUI video view предоставляет <code>CAMetalLayer</code>; Rust получает его через C bridge. Swift <code>PlayerModel</code> удерживает активный layer сильной ссылкой, пока native video output может его использовать. При уходе в фон видеодорожка отключается; аудио может продолжаться. При возвращении подключение восстанавливается без принудительной смены пользовательского состояния паузы.
+
+MPVKit 0.40.0 используется как локальный Swift Package/XCFramework и статически связывается с FFI для iOS. Рендеринг MPVKit идёт через Vulkan/MoltenVK. iOS PiP не реализован: текущая схема CAMetalLayer не предоставляет кадры в формате CMSampleBuffer, необходимом текущей интеграции с <code>AVPictureInPictureController</code>.
+
+### Сборка iOS
+
+Требуются macOS, Xcode 15+, Xcode Command Line Tools, Rust stable, target <code>aarch64-apple-ios</code>, XcodeGen, CMake, Meson, Ninja, NASM и pkg-config.
+
+~~~bash
+rustup target add aarch64-apple-ios
+brew install xcodegen cmake meson ninja nasm pkg-config
+bash scripts/build-ios-swiftui.sh
+~~~
+
+Результат:
+
+~~~text
+platform/ios-swiftui/AniLot.ipa
+~~~
+
+Скрипт генерирует Swift bindings, собирает Rust static library для устройства и simulator slice в соответствующем сценарии, собирает MPVKit/XCFramework и шейдеры, генерирует Xcode project через XcodeGen и упаковывает приложение. IPA из CI неподписан; для установки на устройство нужны соответствующая подпись и provisioning profile.
+
+## Управление native surface и потоками
+
+- Не освобождайте native Surface/CAMetalLayer, пока libmpv может его использовать.
+- Android Surface передаётся через JNI GlobalRef; iOS layer сохраняется на стороне Swift до подтверждённого detach/close.
+- Смена поверхности и её освобождение сериализованы в PlayerHandle.
+- Подтверждение освобождения основывается на фактическом состоянии видеовыхода <code>current-vo</code>, а не фиксированной задержке.
+- Если libmpv не подтверждает освобождение, приложение уничтожает экземпляр mpv до освобождения native object; при следующем attach сессия может быть поднята заново с сохранением позиции и паузы.
+- Android sequence counter защищает от гонки, когда <code>surfaceDestroyed</code> пришёл после создания Surface, но до начала attach.
+- Для iOS повторные события foreground/background синхронизируются; resize перенастраивает видеовыход на том же CAMetalLayer.
+
+Детальная модель мьютексов, аварийного reset, событий и тестов находится в [PLAYER_ARCHITECTURE.md](PLAYER_ARCHITECTURE.md).
+
+| Возможность | Android | iOS |
+| --- | --- | --- |
+| Встроенный libmpv | Да, SurfaceView | Да, CAMetalLayer / MPVKit |
+| Аппаратное декодирование | MediaCodec при поддержке сборки/устройства | VideoToolbox при поддержке сборки/устройства |
+| PiP | Реализован в коде, нужна проверка на устройстве | Не реализован |
+| Видео в фоне | Зависит от системного PiP; проверка обязательна | Видеовыход отключается; аудио может продолжаться |
+| Внешние плееры | mpv-android, VLC, системный обработчик | VLC, Outplayer, nPlayer, системное меню |
+| Скачанные файлы | Открытие через FileProvider | Системный share sheet / Files |
+
+Внешние плееры могут не принимать Referer, не возвращать позицию или событие окончания серии. Поэтому автопропуск, сохранение позиции и переход к следующей серии зависят от выбранного player integration.
+
+## Глубокие ссылки и системные интеграции
+
+- Обе платформы регистрируют схему AniLot для возврата из Shikimori OAuth и обработки кода авторизации.
+- Android открывает внешние URL и плееры через Intent; скачанные файлы выдаёт через FileProvider.
+- iOS использует UIApplication URL opening и системное меню «Поделиться» для локальных файлов.
+- Синхронные FFI вызовы и декодирование JSON выполняются в фоне, UI state обновляется на главном потоке.
+- Проверка обновлений открывает подходящий GitHub Release asset; приложение не устанавливает обновления автоматически.
+
+## Legacy-код
+
+Следующие пути не являются активными native-клиентами:
+- <code>platform/android</code> — старая GPUI Mobile/NativeActivity интеграция;
+- <code>platform/ios</code> — старый XcodeGen/GPUI Mobile host;
+- <code>platform/mobile</code> — старый Rust GPUI Mobile crate;
+- <code>scripts/build-android.sh</code>, <code>scripts/build-ios.sh</code> — прежние build scripts.
+
+Не добавляйте новые функции в legacy-пути, если задача специально не касается миграции/удаления legacy. Рабочие изменения мобильного интерфейса вносятся в Compose/SwiftUI проекты и <code>platform/ffi</code>.
+
+## Проверка перед выпуском
+
+CI подтверждает сборку APK/IPA, ABI и структурные проверки пакетов, но не заменяет ручной тест:
+- Android: запуск на физическом arm64 устройстве, вход/восстановление сессии, HTTPS/HLS, поворот SurfaceView, смена серий, потеря/возврат Surface, PiP вход/выход, скачанный файл, внешние плееры, audio/subtitle и seek gestures.
+- iOS: запуск на iPhone, вход/восстановление, playback и subtitle tracks, background/foreground с сохранением позиции и pause state, поворот и новый CAMetalLayer, закрытие player screen, загрузка и share sheet.
+- Обе платформы: Shikimori OAuth callback, импорт/экспорт, отказ API mirror, очистка кэша, dark/light theme и accent.
+
+Результаты ручной проверки добавляйте только после фактического выполнения на обозначенном устройстве.

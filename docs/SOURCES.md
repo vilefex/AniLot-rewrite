@@ -1,89 +1,105 @@
-# Видеоисточники
+# Видеоисточники и разрешение потоков
 
-AniLot получает серии из двух мест:
+Документ относится к реализации <code>crates/anilot-core/src/sources.rs</code>, <code>providers.rs</code>, <code>external.rs</code>, <code>hls.rs</code> и <code>subtitles.rs</code>. URL, доступность зеркал, заголовки и качество зависят от сторонних сайтов и могут меняться независимо от AniLot.
 
-1. **Anixart** — официальные озвучки и источники (Kodik, Libria/AniLiberty, Sibnet, Collaps, TSM…).
-2. **Внешние каталоги** (`crates/anilot-core/src/external.rs`) — AnimeLib, AnimeVost, SameBand и YummyAnime
-   (плееры CVH и Aksor). Они подмешиваются к списку Anixart автоматически.
+## Два слоя получения серий
 
-За превращение ссылки на плеер в прямые потоки отвечают `sources.rs` (Kodik, Libria, Sibnet, универсальный разбор)
-и `providers.rs` (всё остальное).
+1. **Каталог Anixart** возвращает типы озвучки/перевода, источники и серии.
+2. **Внешние каталоги** AnimeLib, AnimeVost, SameBand и YummyAnime ищутся по данным релиза и объединяются с каталогом Anixart. YummyAnime предоставляет плееры CVH и Aksor.
 
-## Хосты, которые умеет разбирать `sources::resolve`
+Резолвер преобразует страницу плеера или прямую ссылку в <code>ResolvedMedia</code>: URL потока, варианты качества, HTTP-заголовки и внешние субтитры. Desktop GPUI, Android Compose, iOS SwiftUI и менеджер загрузок используют одну core-логику.
 
-| Источник | Хост / признак ссылки | Как получаем поток | Файл |
-|---|---|---|---|
-| Kodik | `kodik*`, `aniqit`, `anixis`, `aniqart` | `ftor` + расшифровка ссылок | `sources.rs` |
-| Libria / AniLiberty | `libria`, `liberty` | API (3 зеркала) + страница плеера, метки OP/ED | `sources.rs` |
-| Sibnet | `sibnet.ru` | `shell.php` → `/v/….mp4` | `sources.rs` |
-| Studio MIR (TSM) | `studiomir.club` | публичный API, выбор серии `TV` вместо `TR` | `providers.rs` |
-| Rutube | `rutube.ru` | `play/options` → HLS-балансер | `providers.rs` |
-| VK Видео | `vk.com`, `vkvideo.ru`, `vk.ru` | анонимный токен + `video.get`; запасной путь — страница `video_ext.php` | `providers.rs` |
-| OK.ru | `ok.ru` | `data-options`: MP4 по качествам, HLS-манифест; прямые эфиры отклоняются | `providers.rs` |
-| Mail.ru Видео | `my.mail.ru` | `video/meta/{id}` + cookies (передаются плееру) | `providers.rs` |
-| Myvi | `myvi.top`, `myvi.tv` | `CreatePlayer("v=…")` | `providers.rs` |
-| AllVideo | `secvideo1.online`, `csst.online`, `sstrge.online` | `file:"[720p]…,[480p]…"` | `providers.rs` |
-| SovetRomantica | `sovetromantica.com` | `"file"` — мастер-плейлист HLS | `providers.rs` |
-| Collaps | `collaps.*`, `bhcesh`, `delivembed` | `hls` / `dash` / `seasons` из конфигурации плеера | `providers.rs` |
-| Kinescope | `kinescope.io` | `hls_link` со страницы embed, запасной `…/master.m3u8` | `providers.rs` |
-| Aksor | `player.aksor.tv` | `api/video/{id}` → `tut-video.net` (только этот домен) | `providers.rs` |
-| CVH (CDNVideoHub) | `ru.yummyani.me`, `cdnvideohub` | `plapi.cdnvideohub.com`; нужны `Origin`/`Referer` `ru.yummyani.me` | `providers.rs` |
-| AnimeLib | `api.cdnlibs.org`, `api.imglib.info` (`/api/episodes/{id}`) | прямые файлы `video*.cdnlibs.org`, нужны заголовки `Site-Id`/`Origin`/`Referer` | `providers.rs` |
-| AnimeVost, SameBand | внутренняя схема `anilot-ext://` | несколько файлов (480/720/1080), проверка «битого» варианта по сигнатуре | `providers.rs` |
-| Прямые ссылки | `.m3u8`, `.mp4`, `.mkv`, `.webm`, `.mov` | как есть, мастер-плейлисты раскрываются в качества | `sources.rs` |
-| Любая другая страница | — | поиск ссылок на видео (PlayerJS, JSON, `m3u8`/`mp4`) | `sources.rs` |
+## Основные обработчики sources.rs
 
-**Alloha (`alloha.yani.tv`) не поддерживается**: плеер отдаёт поток только внутри браузера (JS + iframe с
-подставленным `Referer`), а в нативном клиенте без WebView это недоступно. Вместо тихого сбоя AniLot показывает
-понятное сообщение. Aksor из того же YummyAnime работает.
+| Источник | Признак URL | Действие |
+| --- | --- | --- |
+| Kodik | <code>kodik*</code>, <code>aniqit</code>, <code>anixis</code>, <code>aniqart</code> | Запрос конфигурации/ftor, разбор и декодирование URL потоков |
+| Libria / AniLiberty | <code>libria</code>, <code>liberty</code> | API зеркал и страница плеера; извлечение серий, качества и меток OP/ED |
+| Sibnet | <code>sibnet.ru</code> | Разбор embed/shell.php до media URL |
+| Прямые media URL | <code>.m3u8</code>, <code>.mp4</code>, <code>.mkv</code>, <code>.webm</code>, <code>.mov</code> | Прямое использование; HLS master playlist раскрывается в варианты качества |
+| Generic player pages | Другие HTML/JSON страницы | Поиск конфигураций PlayerJS, JSON, HLS и MP4 URL |
+
+## Дополнительные provider handlers в providers.rs
+
+| Источник | Домены / идентификатор | Что извлекается |
+| --- | --- | --- |
+| Studio MIR / TSM | <code>studiomir.club</code> | Публичный API; выбор TV episode, не trailer |
+| Rutube | <code>rutube.ru</code> | Play/options metadata и HLS stream |
+| VK Video | <code>vk.com</code>, <code>vkvideo.ru</code>, <code>vk.ru</code> | MP4/HLS через анонимный API token; запасной разбор embed page |
+| OK.ru | <code>ok.ru</code> | MP4 качества и HLS из player options; прямые эфиры отдельно не разрешаются |
+| Mail.ru Video | <code>my.mail.ru</code> | Metadata и cookies для media request |
+| Myvi | <code>myvi.top</code>, <code>myvi.tv</code> | Конфигурация CreatePlayer |
+| AllVideo | <code>secvideo1.online</code>, <code>csst.online</code>, <code>sstrge.online</code> | Список файлов/вариантов в конфигурации |
+| SovetRomantica | <code>sovetromantica.com</code> | HLS master playlist |
+| Collaps | <code>collaps.*</code>, <code>bhcesh</code>, <code>delivembed</code> | HLS/DASH/seasons из конфигурации embed плеера |
+| Kinescope | <code>kinescope.io</code> | hls_link из embed metadata с fallback master playlist |
+| Aksor | <code>player.aksor.tv</code> | API видео; media redirect принимается только для ожидаемого <code>tut-video.net</code> домена |
+| CVH / CDNVideoHub | YummyAnime player / CDNVideoHub | <code>plapi.cdnvideohub.com</code>; нужны подходящие Origin/Referer |
+| AnimeLib | <code>api.cdnlibs.org</code>, <code>api.imglib.info</code> | API episodes и прямые cdnlibs video files с site headers |
+| AnimeVost / SameBand | Внутренний <code>anilot-ext://</code> URL | Внешние результаты переводятся в internal source URI |
+
+Таблица описывает handlers в текущем коде, а не гарантирует постоянную доступность сайтов. Провайдер может изменить endpoint, HTML, token, cookie или политику доступа.
 
 ## Внешние каталоги
 
-| Провайдер | Как ищем тайтл | Что получаем |
-|---|---|---|
-| **AnimeLib** | поиск `api.cdnlibs.org` (зеркало `api.imglib.info`) по оригинальному и русскому названию; оценка совпадения, штраф спин-оффов, бонус за год | все команды озвучки / субтитров с их сериями и качествами до 2160p |
-| **AnimeVost** | `api.animevost.org`, ровно одно совпадение названия и года | 480p + 720p, 720p проверяется на «битые» файлы |
-| **SameBand** | поиск по сайту → страница тайтла → iframe → плейлист `v/list` | HLS 480/720/1080 |
-| **YummyAnime** | Shikimori ID по названию → `api.yani.tv` | серии плееров CVH и Aksor по озвучкам |
+| Каталог | Поиск / matching | Результат |
+| --- | --- | --- |
+| AnimeLib | API search по оригинальному/локальному названию; scoring точности и года, штраф за spin-off | Озвучки/субтитры, эпизоды и варианты качества (upstream может отдавать до 2160p) |
+| AnimeVost | Поиск по названию и году; неоднозначные результаты не выбираются | Варианты 480p/720p, проверка media signature для проблемных файлов |
+| SameBand | Поиск сайта → карточка → iframe/player → playlist | HLS варианты качества |
+| YummyAnime | Shikimori ID через title matching → API YummyAnime | Группы источников CVH и Aksor |
 
-Тайтл ищется по названию из карточки Anixart. Неоднозначные совпадения **не выбираются** (как и в сопоставлении с
-Shikimori): лучше показать меньше источников, чем подсунуть другой сезон.
+Сопоставление выполняется консервативно. Если найдено несколько кандидатов или признаки сезона/года не подтверждают совпадение, resolver предпочитает не показывать сомнительный внешний вариант.
 
-### Как источники попадают в интерфейс
+## Объединение с каталогом Anixart
 
-Все три клиента (GPUI, Compose, SwiftUI) и загрузчик берут серии через четыре метода `AnixartClient`:
-`episode_types`, `episode_sources`, `episodes`, `episode_target`. Именно там внешние каталоги объединяются с
-официальными, поэтому **интерфейс менять не нужно**:
+External discovery выполняется параллельно с официальным списком:
+- Если внешняя озвучка соответствует существующей озвучке Anixart, источники присоединяются по нормализованному <code>translation_key</code>.
+- Aliases AniLibria/AniLiberty и Studio Band/SameBand могут нормализоваться к одному ключу.
+- Если matching dubber не найден, создаётся отдельная озвучка с synthetic ID.
+- Внешний источник получает synthetic ID; диапазоны и индексы определяются константами в <code>external.rs</code>. Не используйте эти ID как постоянные идентификаторы Anixart.
+- Каталог кэшируется примерно на 10 минут; пустой результат — примерно на 1 минуту. Discovery ограничено примерно 12 секундами.
+- Ошибка одного external provider не должна ломать официальный список Anixart. Если Anixart недоступен, но external discovery вернул пригодные результаты, они могут быть показаны отдельно.
+- Watched marks и история для synthetic external IDs не отправляются Anixart, поскольку сервер не знает эти идентификаторы. Локальная playback position сохраняется.
 
-* Если команда озвучки уже есть в Anixart (сравнение по `translation_key`: «AniLibria.TV» = «AniLiberty»,
-  «Studio Band» = «SameBand», префиксы «Озвучка:» и «Субтитры» отбрасываются), новый источник добавляется к ней.
-* Иначе появляется отдельная озвучка с идентификатором `1_000_000_000 + hash(ключ) % 1_000_000_000`.
-* Идентификатор источника: `100_000_000 + id_озвучки * 10 + индекс_провайдера`
-  (Aksor 0, CVH 2, AnimeLib 4, AnimeVost 5, SameBand 6; индекс 1 зарезервирован под Alloha).
-* Каталог запрашивается параллельно с официальным списком, кэшируется на 10 минут (пустой результат — на минуту)
-  и ограничен 12 секундами. Сбой провайдера не ломает официальный список; если недоступен сам Anixart, а внешние
-  источники нашлись, показываются они.
-* Отметки «просмотрено» и история для внешних источников не отправляются на сервер Anixart (там нет таких
-  идентификаторов). Позиция воспроизведения по-прежнему сохраняется локально.
+Отключение автоматического объединения:
+- переменная окружения: <code>ANILOT_EXTERNAL_SOURCES=0</code>;
+- программно: <code>anilot_core::external::set_enabled(false)</code>.
 
-Отключить подмешивание: переменная окружения `ANILOT_EXTERNAL_SOURCES=0` или `anilot_core::external::set_enabled(false)`.
+## Заголовки и media security
 
-## Проверка
+Поток может требовать Referer, Origin, User-Agent, cookie или дополнительные HTTP headers. Core переносит их в <code>ResolvedMedia</code>, а player использует в libmpv options. Заголовки валидируются; CR/LF не допускаются. Не печатайте значения токенов, cookies и headers в debug logs.
 
-```bash
-cargo test -p anilot-core                      # разбор всех провайдеров на фикстурах, без сети
-cargo test -p anilot-core --lib live_discover -- --ignored --nocapture   # живой опрос AnimeLib/AnimeVost/SameBand/YummyAnime
-```
+Ссылки на media часто временные. При повторном открытии серии core может снова разрешить исходную страницу вместо устаревшего direct stream URL. Внешние приложения могут не принимать все headers, даже если встроенный libmpv player их поддерживает.
 
-Живой тест находит «Провожающую в последний путь Фрирен», перечисляет источники и пробует разобрать первую серию
-каждого из них. Он зависит от доступности сторонних сервисов из вашей сети.
+## HLS, качество и субтитры
 
-## Происхождение
+- HLS master playlists раскрываются в варианты качества; player выбирает подходящий вариант либо оставляет auto.
+- HLS media playlists анализируются с учётом сегментов, sequence number, encryption key и IV.
+- Downloader умеет AES-128 HLS; DRM и HLS SAMPLE-AES не поддерживаются.
+- HLS fMP4 сохраняется как MP4; MPEG-TS — как TS.
+- Субтитры обнаруживаются в HTML track и распространённых player JSON/PlayerJS настройках.
+- Парсер знает SubRip (.srt), WebVTT (.vtt), ASS/SSA (.ass, .ssa). Фактическая дорожка зависит от provider.
+- Некоторые провайдеры поддерживают HLS, другие отдают прямые MP4; не предполагайте, что у каждого провайдера есть все варианты качества.
 
-Набор источников и общая идея (подмешивание внешних каталогов к списку Anixart, ключ озвучки, схема идентификаторов)
-взяты из проекта [AnixApp](https://github.com/Anixapp-Community/anixapp) (PolyForm Noncommercial 1.0.0). Код на Rust
-написан заново по наблюдаемому поведению публичных API и **не копирует** исходный JavaScript, поэтому лицензия AniLot
-(MIT) не затрагивается. Часть логики пришлось переделать: вёрстка SameBand изменилась (карточки теперь `<article>`),
-у CVH эндпоинт видео требует `Origin`/`Referer`, а MP4 AnimeVost проверяется потоково по сигнатуре файла, а не по
-заголовку `Content-Type`. Публичные ключи и идентификаторы приложений (Studio MIR, анонимный клиент VK) — те же, что
-использует официальный клиент Anixart.
+**Alloha (alloha.yani.tv) не поддерживается** текущим native resolver: поток доступен через browser-based player flow, зависящий от JS/iframe и контекста страницы. Aksor и CVH в YummyAnime — отдельные handlers.
+
+## Локальная проверка
+
+Тесты парсеров/fixtures не требуют сетевого доступа:
+
+~~~bash
+cargo test -p anilot-core
+~~~
+
+Ignored live checks обращаются к реальным сторонним сервисам. Они могут завершиться ошибкой из-за блокировок, региональной доступности, лимитов, изменившегося API или недоступности релиза:
+
+~~~bash
+cargo test -p anilot-core --test live -- --ignored --nocapture
+~~~
+
+Для live discovery external catalogs в <code>external.rs</code> есть отдельные ignored tests. Запускайте сетевые проверки только намеренно.
+
+## Происхождение реализации
+
+Общая идея объединения внешних каталогов с источниками Anixart и часть схемы synthetic identifiers вдохновлены [AnixApp](https://github.com/Anixapp-Community/anixapp), у которого указана PolyForm Noncommercial 1.0.0. В AniLot заявлена самостоятельная Rust-реализация по наблюдаемому поведению публичных endpoints, а не перенос исходного JavaScript. Сохраняйте эту границу и не переносите исходный код/ресурсы другого проекта без проверки лицензии.

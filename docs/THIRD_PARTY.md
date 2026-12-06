@@ -1,65 +1,89 @@
-# Сторонние компоненты встроенного плеера
+# Сторонние компоненты, медиабиблиотеки и лицензии
 
-Лицензия AniLot — MIT (файл `LICENSE` не менялся). Ниже — всё, что поставляется вместе с бинарными релизами
-для воспроизведения видео. Версии зафиксированы в `scripts/build-mpv/versions.env` (коммит проверяется скриптом
-`fetch_pinned`: тег должен указывать ровно на зафиксированный коммит).
+Документ фиксирует текущие pinned версии и способ подключения медиастека в AniLot. **Это не юридическое заключение и не подтверждает автоматически, что любой бинарный пакет готов к распространению.** Перед публикацией проверяйте фактический состав артефактов, лицензии и обязательства каждой транзитивной зависимости.
 
-| Компонент | Версия (коммит) | Лицензия в нашей сборке | Как подключён |
-|---|---|---|---|
-| [mpv](https://github.com/mpv-player/mpv) (`libmpv`) | v0.40.0 (`e48ac7c`) | LGPL-2.1+ при сборке `-Dgpl=false` (по умолчанию mpv — GPL-2.0+) | динамически (`dlopen`), iOS — статически |
-| [FFmpeg](https://github.com/FFmpeg/FFmpeg) | n7.1.1 (`db69d06`) | LGPL-2.1+ (`--disable-gpl --disable-nonfree --disable-version3`) | динамические библиотеки |
-| [libass](https://github.com/libass/libass) | 0.17.3 (`e46aede`) | ISC | динамически |
-| [libplacebo](https://github.com/haasn/libplacebo) | v7.349.0 (`1fd3c7b`) | LGPL-2.1+ | динамически |
-| FreeType / FriBidi / HarfBuzz | версии пакетов сборочной среды (MSYS2 / apt / Homebrew) | FTL или GPL-2 (на выбор: берём FTL) / LGPL-2.1+ / MIT | динамически, копируются в архив |
-| [mpv-android](https://github.com/mpv-android/mpv-android) buildscripts | `1d3d90a` | сам скрипт — MIT; результат — см. строки выше (проверяется `assert_lgpl`) | Android arm64 |
-| [MPVKit](https://github.com/mpvkit/MPVKit) | 0.40.0 (`3279468`), **LGPL-вариант** (без `enable-gpl`, не `MPVKit-GPL`) с патчем сборки: убран `--enable-nonfree` | LGPL-3.0 (FFmpeg собирается с `--enable-version3`; mpv — `-Dgpl=false`) | iOS, статически |
-| GnuTLS (Linux: системный `libgnutls28-dev`; iOS: GnuTLS + nettle + gmp из MPVKit) | версия пакета ОС / MPVKit | LGPL-2.1+ (GnuTLS), LGPL-3.0+/GPL-2.0+ двойная (nettle, gmp; берём LGPL) | TLS для HTTPS/HLS в FFmpeg (`--enable-gnutls`); Linux — динамически, iOS — статически |
-| [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | n12.2.72.0 (`c692783`) | MIT | только заголовки при сборке FFmpeg для Linux (NVDEC) |
-| [Anime4K](https://github.com/bloc97/Anime4K) GLSL | v4.0.1, SHA-256 `ef6b2b1e…08f88a9` | MIT | файлы `.glsl` в `shaders/`, текст лицензии рядом |
-| `libloading`, `jni`, `raw-window-handle` (Rust) | см. `Cargo.lock` | MIT/Apache-2.0 | крейты |
+Лицензия исходного кода AniLot — MIT; текст находится в корневом <code>LICENSE</code>. Иконки Lucide имеют отдельное уведомление ISC в <code>crates/anilot-app/assets/icons/LICENSE.txt</code>.
 
-## Обязательства при распространении
+## Зафиксированные компоненты
 
-* **LGPL (mpv, FFmpeg, libplacebo, MPVKit).** Библиотеки поставляются как отдельные динамические файлы рядом с приложением
-  (Windows/Linux/macOS/Android), поэтому пользователь может заменить их собственной сборкой. Исходный код зафиксированных
-  версий и скрипты сборки лежат в этом репозитории (`scripts/build-mpv/`) и у апстрима. Текст лицензий должен
-  входить в каждый релизный архив (`THIRD_PARTY.md` копируется в архив).
-* **iOS.** MPVKit линкуется *статически* — для LGPL-3.0 это требует дать пользователю возможность перелинковать приложение
-  со своей версией библиотеки (например, публиковать объектные файлы / проект Xcode) и учитывать ограничения App Store
-  (LGPL-3 и DRM/установка на устройство). **До публикации iOS-сборки в App Store нужна юридическая проверка**;
-  неподписанный IPA из CI предназначен для самостоятельной подписи.
-* **GPL не используется.** GPL-варианты (`MPVKit-GPL`, `--enable-gpl`, `--enable-nonfree`, mpv без `-Dgpl=false`,
-  libsmbclient, x264 и т. п.) не подключаются. Проверки: (1) desktop — итоговые `config.h` FFmpeg (`CONFIG_GPL/NONFREE/VERSION3 = 0`) и `meson configure` mpv (`gpl false`);
-  (2) `common.sh::assert_lgpl` ищет `--enable-gpl|nonfree|version3` в строке конфигурации собранного libavutil и **падает**, если libavutil или строка не найдены
-  (для iOS `version3` разрешён); (3) iOS: `ios.sh` отвергает любой XCFramework с `smb`/`gpl` в имени. Это проверка флагов FFmpeg и состава, но **не юридический аудит**
-  лицензий каждой транзитивной зависимости (GnuTLS/nettle/gmp, libplacebo, shaderc, MoltenVK, lcms2 и др. из MPVKit — готовые бинарные артефакты MPVKit, а не собранные нами из исходников).
-* **MPVKit 0.40.0 по умолчанию собирает FFmpeg с `--enable-nonfree`** (Sources/BuildScripts/XCFrameworkBuild/main.swift). Такой бинарник нельзя распространять; `ios.sh` убирает флаг и проверяет результат.
-  Артефакты MPVKit (OpenSSL/GnuTLS/MoltenVK и др.) скачиваются из релизов `mpvkit/*` — их контрольные суммы и лицензии нужно сверить вручную перед публикацией.
-* **Android.** Скрипты mpv-android собирают собственные зависимости со своими версиями (`buildscripts/include/depinfo.sh`).
-  Фактическая лицензия результата проверяется `assert_lgpl`; если проверка не пройдёт, релиз не будет опубликован.
-* **Двоичные релизы** не следует публиковать, пока не выполнены: (1) проверка полного списка зависимостей, попавших в
-  архив (`ldd`/`otool -L`/список DLL), (2) приложение текстов лицензий каждой из них.
+Источник pinned версий — <code>scripts/build-mpv/versions.env</code>. Сборочные скрипты проверяют соответствие upstream tag ожидаемому commit; для точной сверки используйте полные SHA в env-файле.
 
-* **Инструменты сборки (не поставляются).** meson ≥ 1.3.0 (требование mpv v0.40.0; в Ubuntu 22.04 apt даёт 0.61, поэтому CI ставит его через pip, а `common.sh::require_meson` проверяет версию), `libgnutls28-dev` для Linux-сборки FFmpeg (`desktop.sh` проверяет `gnutls.pc`).
-* Коммиты `versions.env` (mpv v0.40.0, FFmpeg n7.1.1, libass 0.17.3, libplacebo v7.349.0, nv-codec-headers n12.2.72.0, MPVKit 0.40.0) сверены с `git ls-remote` апстримов при аудите; в MPVKit 0.40.0 подтверждено наличие `--enable-nonfree` в `ffmpegConfiguers`
-  (патч `ios.sh` его убирает) и каталог результата `release/xcframework`. libsmbclient (GPL) входит в сборку MPVKit только при `enableGPL`.
+| Компонент | Pinned версия | Подключение / заметка |
+| --- | --- | --- |
+| [mpv / libmpv](https://github.com/mpv-player/mpv) | v0.40.0, <code>e48ac7ce08462f5e33af6ef9deeac6fa87eef01e</code> | LGPL-совместимая конфигурация <code>-Dgpl=false</code>; динамически на desktop/Android, статически через MPVKit на iOS |
+| [FFmpeg](https://github.com/FFmpeg/FFmpeg) | n7.1.1, <code>db69d06eeeab4f46da15030a80d539efb4503ca8</code> | Desktop/Android выключают GPL/nonfree; iOS допускает version3 и требует отдельного анализа LGPL-3.0 |
+| [libass](https://github.com/libass/libass) | 0.17.3, <code>e46aedea0a0d17da4c4ef49d84b94a7994664ab5</code> | Субтитры |
+| [libplacebo](https://github.com/haasn/libplacebo) | v7.349.0, <code>1fd3c7bde7b943fe8985c893310b5269a09b46c5</code> | Media rendering dependency |
+| [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | n12.2.72.0, <code>c69278340ab1d5559c7d7bf0edf615dc33ddbba7</code> | Заголовки NVDEC для Linux FFmpeg; не runtime NVIDIA driver |
+| [mpv-android build scripts](https://github.com/mpv-android/mpv-android) | <code>1d3d90ab7c4f5f2e8939f90855b0ba56722851e3</code> | Источник Android build scripts и MediaCodec integration |
+| [MPVKit](https://github.com/mpvkit/MPVKit) | 0.40.0, <code>32794687269115d5f93495d5bc3a86bf7bf95293</code> | iOS Swift Package/XCFramework; build script патчит upstream FFmpeg flags, чтобы убрать <code>--enable-nonfree</code> |
+| [Anime4K](https://github.com/bloc97/Anime4K) | v4.0.1, SHA-256 <code>ef6b2b1e7641beb8a0df7a2ccce7096fa4d78a3379f3ba152cccc1a3408f88a9</code> | GLSL shader files; checksum проверяется при скачивании |
+| FreeType / FriBidi / HarfBuzz | Пакеты build environment / MPVKit | Лицензии и runtime binaries зависят от платформенного пакета |
+| GnuTLS / nettle / gmp и связанные зависимости | Системные пакеты Linux или зависимости MPVKit | Нужно отдельно проверять точную версию, лицензию и способ линковки |
+| Rust crates (libloading, jni, uniffi и др.) | См. <code>Cargo.lock</code> и отдельные manifests | Проверяйте лицензии транзитивного dependency graph перед распространением |
 
-> Состояние: `fetch-anime4k.sh` и `assert_lgpl` (на синтетических данных) выполнены; сборки libmpv для Windows/Linux/macOS/Android/iOS в среде аудита **не запускались**
-> (нет MSYS2/Android SDK/Xcode, сборка FFmpeg не выполнялась). Первый запуск CI должен подтвердить сборку; список зависимостей, фактически
-> попавших в архивы, нужно сверить с этой таблицей вручную.
+## Что реально входит в platform artifacts
 
-## Desktop: откуда берётся libmpv (CI)
+Медиабиблиотека подключается по-разному на каждой ОС. Текущая схема CI:
 
-Desktop-плеер рисует видео программно (render API libmpv), поэтому libmpv для desktop **не собирается из исходников** (`scripts/build-mpv/desktop.sh`
-больше не используется CI и оставлен как справка):
+| Платформа | Источник libmpv | Входит в пакет AniLot |
+| --- | --- | --- |
+| Windows x86_64 | LGPL build <code>libmpv-2.dll</code> из [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild), checksum сверяется с release metadata | Да, DLL кладётся рядом с <code>anilot.exe</code> в ZIP |
+| Linux x86_64 | Системный пакет <code>libmpv2</code> | Нет; пользователь устанавливает runtime dependency из дистрибутива |
+| macOS Intel x86_64 | Homebrew <code>mpv</code> | Нет; требуется установленная Homebrew libmpv |
+| Android arm64-v8a | Сборка через pinned mpv-android scripts | Да, libmpv и транзитивные <code>.so</code> входят в APK |
+| iOS arm64 | Локальная MPVKit 0.40.0 build/XCFramework, static-link | Статически линкуется с приложением; IPA неподписан |
 
-* **Windows** — `libmpv-2.dll` из LGPL-сборки [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild) (`mpv-dev-lgpl-x86_64-*.7z`,
-  sha256 сверяется с `sha256.txt` релиза); кладётся рядом с `anilot.exe` как отдельная динамическая библиотека (LGPL).
-* **Linux** и **macOS** — библиотека ставится пользователем (`libmpv2` / `brew install mpv`) и **не распространяется** вместе с приложением.
+<code>scripts/build-mpv/desktop.sh</code> остаётся отдельным сценарием ручной сборки desktop libmpv. Текущий CI workflow не использует его для Windows/Linux/macOS artifacts: он использует Windows DLL и system runtime для Linux/macOS.
 
-## Видеоисточники (идея из AnixApp)
+## Конфигурация сборки и лицензионные проверки
 
-Список поддерживаемых хостов и схема подмешивания AnimeLib / AnimeVost / SameBand / YummyAnime основаны на проекте
-[AnixApp](https://github.com/Anixapp-Community/anixapp) (PolyForm Noncommercial 1.0.0). Код в `providers.rs` и
-`external.rs` написан заново и не содержит исходного кода AnixApp; сторонние сервисы используются через их публичные
-эндпоинты. Подробности — в [SOURCES.md](SOURCES.md).
+- Desktop FFmpeg configure flags задают <code>--disable-gpl --disable-nonfree --disable-version3</code>; mpv собирается с <code>-Dgpl=false</code>.
+- Android script использует pinned mpv-android build scripts и меняет upstream default flags, чтобы убрать GPL и nonfree компоненты. Скрипт проверяет ожидаемую структуру upstream и завершает сборку с ошибкой, если patch point изменился.
+- iOS MPVKit 0.40.0 по умолчанию добавляет <code>--enable-nonfree</code> в FFmpeg build. <code>scripts/build-mpv/ios.sh</code> модифицирует build script и проверяет, что флаг убран; <code>--enable-version3</code> остаётся для зависимостей Mbed TLS 3, поэтому нужен отдельный LGPL-3.0 анализ.
+- <code>common.sh::assert_lgpl</code> проверяет доступные конфигурационные сведения собранного FFmpeg и завершается ошибкой, если не может выполнить проверку. Для iOS version3 разрешён намеренно.
+- iOS script проверяет набор XCFrameworks и отклоняет известные GPL/SMB признаки.
+- Проверки флагов и имён не заменяют полный аудит лицензий всех транзитивных бинарных зависимостей, включая зависимости, получаемые MPVKit как SwiftPM binary targets.
+
+## Обязательства и риски распространения
+
+### LGPL dynamic linking
+
+Для динамических библиотек Windows/Android и системных библиотек Linux/macOS необходимо:
+- сохранять уведомления и тексты лицензий соответствующих компонентов;
+- предоставлять исходники/ссылки и build scripts для версий, которые распространяются AniLot;
+- не препятствовать замене пользовательской LGPL-библиотеки собственной совместимой сборкой;
+- проверять реальные DLL и <code>.so</code> в конечном пакете и включать необходимые notices.
+
+Перед публикацией каждого release нужно сверять runtime dependency closure:
+- Windows: зависимости DLL и фактически скопированные runtime files;
+- Linux: <code>ldd</code> и перечень системных библиотек;
+- macOS: <code>otool -L</code>;
+- Android: <code>readelf -d</code>/<code>DT_NEEDED</code>, ABI и system libraries.
+
+Android build script проверяет замыкание ELF dependencies и совместимость требуемых libc++ symbols. Успешный APK build не заменяет лицензионную проверку всех бинарных объектов.
+
+### iOS static linking
+
+iOS использует статически линкуемый MPVKit/libmpv. LGPL-3.0 распространяется на этот состав; требования к relinking и предоставлению объектных файлов/исходников нужно оценить для конкретного способа распространения. Также отдельно учитывайте условия App Store и ограничения на установку/замену частей приложения. **До распространения через App Store требуется юридическая проверка.** CI IPA неподписан и не является App Store submission package.
+
+### Что не утверждается
+
+- Таблица не гарантирует, что каждый бинарный компонент уже прошёл полный юридический аудит.
+- Проверка configure flags не доказывает лицензию каждой transitive dependency.
+- Хеш upstream archive не удостоверяет лицензионные права на все bundled binary targets.
+- Наличие MIT у AniLot не меняет лицензии libmpv, FFmpeg, MPVKit, Anime4K, Lucide или других включённых компонентов.
+
+## Сторонний код и происхождение источников
+
+Идея объединения дополнительных каталогов источников и часть схемы synthetic identifiers вдохновлены [AnixApp](https://github.com/Anixapp-Community/anixapp), у которого указана PolyForm Noncommercial 1.0.0. В AniLot заявлена самостоятельная Rust-реализация по наблюдаемому поведению публичных endpoints, а не перенос исходного JavaScript. Сохраняйте эту границу и не переносите исходный код/ресурсы другого проекта без проверки лицензии. Подробности provider code — в [SOURCES.md](SOURCES.md).
+
+## Перед созданием релиза
+
+- [ ] Сверить <code>scripts/build-mpv/versions.env</code> с этим документом.
+- [ ] Убедиться, что build output не содержит GPL/nonfree компонентов вопреки ожидаемой конфигурации.
+- [ ] Проверить runtime dependencies конечных ZIP/TAR.GZ/APK/IPA, а не только build logs.
+- [ ] Добавить требуемые текстовые лицензии и notices в распространяемые пакеты.
+- [ ] Проверить checksum скачиваемых binary artifacts, включая MPVKit binary targets.
+- [ ] Пересмотреть LGPL obligations для фактической схемы linking, особенно iOS static linking.
+- [ ] Не трактовать зелёный CI как юридическое подтверждение.

@@ -429,6 +429,7 @@ bash scripts/build-ios-swiftui.sh
 | <code>ANILOT_IMAGE_PROXY</code> | Шаблон URL собственного прокси изображений; в нём используется заполнитель <code>{url}</code> |
 | <code>ANILOT_DATA_DIR</code> | Переопределяет каталог данных приложения |
 | <code>ANILOT_SHIKIMORI_BASE</code> | Адрес зеркала/основы Shikimori, который проверяется до встроенного списка адресов |
+| <code>ANILOT_EXTERNAL_SOURCES=0</code> | Отключает добавление источников AnimeLib, AnimeVost, SameBand и YummyAnime к списку серий Anixart |
 | <code>ANILOT_LIBMPV_DIR</code> | Дополнительный каталог для поиска динамической библиотеки libmpv |
 | <code>ANILOT_SOFTWARE_VIDEO=1</code> | Принудительно включает программный путь видеорендеринга desktop вместо дополнительного OpenGL-пути с шейдерами |
 
@@ -524,8 +525,10 @@ AniLot-rewrite/
 
 Дополнительные документы:
 
+- [Общая архитектура и состояние репозитория](docs/ARCHITECTURE.md)
 - [Нативные мобильные клиенты](docs/NATIVE_MOBILE.md)
 - [Архитектура плеера и статус проверок](docs/PLAYER_ARCHITECTURE.md)
+- [Видеоисточники и работа резолверов](docs/SOURCES.md)
 - [Структура страницы релиза](docs/RELEASE_PAGE.md)
 - [Сторонние компоненты и лицензии](docs/THIRD_PARTY.md)
 

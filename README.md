@@ -429,6 +429,7 @@ To **export a list**, complete Shikimori authorization first. The progress synch
 | <code>ANILOT_IMAGE_PROXY</code> | Custom image proxy URL template; use <code>{url}</code> as the encoded source URL placeholder |
 | <code>ANILOT_DATA_DIR</code> | Overrides the application data directory |
 | <code>ANILOT_SHIKIMORI_BASE</code> | Shikimori mirror/base URL to try before built-in endpoints |
+| <code>ANILOT_EXTERNAL_SOURCES=0</code> | Disables merging AnimeLib, AnimeVost, SameBand and YummyAnime results into Anixart episode lists |
 | <code>ANILOT_LIBMPV_DIR</code> | Additional directory to search for the dynamically loaded libmpv library |
 | <code>ANILOT_SOFTWARE_VIDEO=1</code> | Forces the desktop software video rendering path instead of the optional OpenGL shader path |
 
@@ -524,8 +525,10 @@ The exported engine methods are synchronous at the FFI boundary. The Android and
 
 More details:
 
+- [Overall architecture and repository status](docs/ARCHITECTURE.md)
 - [Native mobile clients](docs/NATIVE_MOBILE.md)
 - [Player architecture and verification notes](docs/PLAYER_ARCHITECTURE.md)
+- [Video source providers and resolver behavior](docs/SOURCES.md)
 - [Release page layout](docs/RELEASE_PAGE.md)
 - [Third-party components and licenses](docs/THIRD_PARTY.md)
 
