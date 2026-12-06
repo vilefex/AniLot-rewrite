@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Каталоги, из которых AniLot может отдавать файлы внешним плеерам (скачанные серии лежат в
-     getFilesDir()/downloads). Прямые file:// URI с Android 7 запрещены (FileUriExposedException),
-     поэтому серии открываются через FileProvider (content://). -->
-<paths>
-    <files-path name="files" path="." />
-    <external-files-path name="external_files" path="." />
-    <cache-path name="cache" path="." />
-</paths>
