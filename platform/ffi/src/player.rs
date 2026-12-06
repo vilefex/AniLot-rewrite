@@ -449,7 +449,10 @@ impl PlayerHandle {
         };
         match self.kind {
             // Видеовыход включается при attach: пока поверхности нет, mpv работает без видео.
-            SurfaceKind::AndroidSurface => init.extra.push(("vo".into(), "null".into())),
+            SurfaceKind::AndroidSurface => {
+                init.extra.push(("vo".into(), "null".into()));
+                init.extra.extend(android_tls_options(std::env::var("ANILOT_CA_FILE").ok()));
+            }
             SurfaceKind::MetalLayer => init.wid = Some(wid),
         }
         (self.factory)(self.settings(), Some(store), init).map_err(|e| e.to_string())
@@ -639,6 +642,20 @@ impl PlayerHandle {
         if let Some(c) = self.controller() {
             self.apply_size(&sf, &c);
         }
+    }
+}
+
+/// Опции TLS для libmpv на Android. FFmpeg собран с Mbed TLS, который не знает системных сертификатов Android,
+/// поэтому без `tls-ca-file` любая https-ссылка завершается ошибкой «loading failed».
+/// Kotlin-часть (`PlayerNative.prepareTls`) собирает пакет CA в `filesDir/cacert.pem` и сообщает путь в `ANILOT_CA_FILE`.
+/// Проверка сертификатов остаётся включённой; нет файла — опции не добавляются (поведение mpv по умолчанию).
+pub(crate) fn android_tls_options(ca_file: Option<String>) -> Vec<(String, String)> {
+    match ca_file {
+        Some(path) if !path.is_empty() && std::path::Path::new(&path).is_file() => vec![
+            ("tls-verify".to_string(), "yes".to_string()),
+            ("tls-ca-file".to_string(), path),
+        ],
+        _ => Vec::new(),
     }
 }
 

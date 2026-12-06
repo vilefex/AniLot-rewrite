@@ -174,6 +174,8 @@ class PlayerActivity : ComponentActivity() {
             finish(); return
         }
         PlayerNative.setAppContext(applicationContext)
+        // CA-пакет для TLS в libmpv (Mbed TLS не использует системные сертификаты Android) — до создания mpv.
+        PlayerNative.prepareTls(applicationContext)
         first.request.let { watched.register(it.releaseId, first.onWatched) }
         session.value = first
         // Один PlayerHandle на экран: поворот не пересоздаёт активность (configChanges), состояние сохраняется.

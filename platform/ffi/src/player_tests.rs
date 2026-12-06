@@ -700,3 +700,18 @@ fn watched_event_json_contains_episode_identity() {
         "position — секунды воспроизведения, не номер серии"
     );
 }
+
+#[test]
+fn android_tls_options_use_ca_file_only_when_it_exists() {
+    assert!(android_tls_options(None).is_empty());
+    assert!(android_tls_options(Some(String::new())).is_empty());
+    assert!(android_tls_options(Some("/definitely/not/here/cacert.pem".into())).is_empty());
+
+    let file = std::env::temp_dir().join(format!("anilot-ca-{}.pem", std::process::id()));
+    std::fs::write(&file, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let opts = android_tls_options(Some(path.clone()));
+    let _ = std::fs::remove_file(&file);
+    assert!(opts.contains(&("tls-verify".to_string(), "yes".to_string())));
+    assert!(opts.contains(&("tls-ca-file".to_string(), path)));
+}
