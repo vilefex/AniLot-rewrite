@@ -168,8 +168,11 @@ AniLot resolves an episode's source page into direct media URLs and quality vari
 - **Kodik** — player-page parsing and stream extraction.
 - **Libria / AniLiberty** — API and player-page resolution, with multiple service endpoints.
 - **Sibnet** — embedded video URL extraction.
+- **Studio MIR (TSM), Rutube, VK Video, OK.ru, Mail.ru, Myvi, AllVideo, SovetRomantica, Collaps, Kinescope, Aksor, CVH** — dedicated handlers in `providers.rs`.
 - **Generic providers** — discovery of direct media URLs and common player configuration formats.
 - **Direct media and HLS** — MP4, WebM and HLS playlist URLs, including variant playlists where available.
+
+**Additional catalogs.** **AnimeLib**, **AnimeVost**, **SameBand** and **YummyAnime** (CVH, Aksor) are merged into the dubbing/source lists from Anixart automatically, so they appear on desktop, Android and iOS without UI changes. Alloha is not supported because it only plays inside a browser. See [docs/SOURCES.md](docs/SOURCES.md) (in Russian) for details; set `ANILOT_EXTERNAL_SOURCES=0` to disable.
 
 Some providers require HTTP headers such as <code>Referer</code> or <code>User-Agent</code>. AniLot carries the required headers into the integrated player and the supported external-player integrations.
 

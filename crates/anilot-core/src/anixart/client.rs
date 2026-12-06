@@ -4,11 +4,13 @@
 //! (AnixartJS / anixart.py). Токен передаётся параметром `token`.
 
 use super::models::*;
+use crate::external::{self, Catalog as ExtCatalog, Layout, Query};
 use crate::http::{Http, ANIXART_USER_AGENT};
 use crate::{Error, Result};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
-use std::sync::{mpsc, Mutex};
+use std::collections::HashSet;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const BASE_URL: &str = "https://api-s.anixsekai.com";
@@ -762,17 +764,99 @@ impl AnixartClient {
 
     // ───────────────────────── Серии ─────────────────────────
 
+    // Официальный список Anixart дополняется внешними каталогами (AnimeLib, AnimeVost, SameBand, YummyAnime) —
+    // см. модуль `external`. Для вызывающего кода интерфейс не меняется: те же `Dubber`, `Source`, `Episode`.
+
+    /// Озвучки: официальные + внешние. Каталог внешних источников запрашивается параллельно с официальным списком;
+    /// если Anixart недоступен, а внешние источники нашлись, возвращаются они.
     pub fn episode_types(&self, release_id: i64) -> Result<Vec<Dubber>> {
+        let (official, catalog) = std::thread::scope(|s| {
+            let external = s.spawn(|| self.external_catalog(release_id));
+            let official = self.episode_types_official(release_id);
+            (official, external.join().unwrap_or_else(|_| Arc::new(ExtCatalog::default())))
+        });
+        if catalog.is_empty() {
+            return official;
+        }
+        let mut types = match official {
+            Ok(t) => t,
+            Err(e) if catalog.sources.is_empty() => return Err(e),
+            Err(_) => Vec::new(),
+        };
+        let known: Vec<(i64, String, bool)> = types.iter().map(|t| (t.id, t.name.clone(), t.is_sub)).collect();
+        let layout = Arc::new(external::build_layout(&known, &catalog));
+        types.extend(layout.extra_dubbers.iter().cloned());
+        external::store_layout(release_id, layout);
+        Ok(types)
+    }
+
+    pub fn episode_sources(&self, release_id: i64, type_id: i64) -> Result<Vec<Source>> {
+        let layout = self.external_layout(release_id);
+        let extra: Vec<&external::LaidSource> = layout.sources_of(type_id).collect();
+        let mut sources = if type_id >= external::EXTERNAL_DUBBER_BASE {
+            Vec::new()
+        } else {
+            match self.episode_sources_official(release_id, type_id) {
+                Ok(s) => s,
+                Err(e) if extra.is_empty() => return Err(e),
+                Err(_) => Vec::new(),
+            }
+        };
+        let mut names: HashSet<String> = sources.iter().map(|s| crate::titlematch::normalize(&s.name)).collect();
+        for l in extra {
+            if names.insert(crate::titlematch::normalize(&l.src.name)) {
+                sources.push(Source {
+                    id: l.source_id,
+                    name: l.src.name.clone(),
+                    episodes_count: l.src.episodes.len() as i32,
+                    is_download_disabled: false,
+                });
+            }
+        }
+        Ok(sources)
+    }
+
+    pub fn episodes(&self, release_id: i64, type_id: i64, source_id: i64) -> Result<Vec<Episode>> {
+        if !external::is_external_source(source_id) {
+            return self.episodes_official(release_id, type_id, source_id);
+        }
+        let layout = self.external_layout(release_id);
+        let found = layout.source(source_id).ok_or_else(|| Error::msg("внешний источник больше не доступен"))?;
+        Ok(found
+            .src
+            .episodes
+            .iter()
+            .map(|e| Episode { position: e.position, name: e.name.clone(), url: e.url.clone(), ..Default::default() })
+            .collect())
+    }
+
+    /// Ссылка на плеер конкретной серии.
+    pub fn episode_target(&self, release_id: i64, source_id: i64, position: i32) -> Result<Episode> {
+        if !external::is_external_source(source_id) {
+            return self.episode_target_official(release_id, source_id, position);
+        }
+        let layout = self.external_layout(release_id);
+        let found = layout.source(source_id).ok_or_else(|| Error::msg("внешний источник больше не доступен"))?;
+        let ep = found
+            .src
+            .episodes
+            .iter()
+            .find(|e| e.position == position)
+            .ok_or_else(|| Error::msg(format!("серия {position} не найдена у источника «{}»", found.src.name)))?;
+        Ok(Episode { position: ep.position, name: ep.name.clone(), url: ep.url.clone(), ..Default::default() })
+    }
+
+    fn episode_types_official(&self, release_id: i64) -> Result<Vec<Dubber>> {
         let v = self.get_value(&format!("/episode/{release_id}"), &[])?;
         Self::field(&v, "types")
     }
 
-    pub fn episode_sources(&self, release_id: i64, type_id: i64) -> Result<Vec<Source>> {
+    fn episode_sources_official(&self, release_id: i64, type_id: i64) -> Result<Vec<Source>> {
         let v = self.get_value(&format!("/episode/{release_id}/{type_id}"), &[])?;
         Self::field(&v, "sources")
     }
 
-    pub fn episodes(&self, release_id: i64, type_id: i64, source_id: i64) -> Result<Vec<Episode>> {
+    fn episodes_official(&self, release_id: i64, type_id: i64, source_id: i64) -> Result<Vec<Episode>> {
         let v = self.get_value(
             &format!("/episode/{release_id}/{type_id}/{source_id}"),
             &[("sort", "1".into())],
@@ -780,14 +864,42 @@ impl AnixartClient {
         Self::field(&v, "episodes")
     }
 
-    /// Ссылка на плеер конкретной серии.
-    pub fn episode_target(&self, release_id: i64, source_id: i64, position: i32) -> Result<Episode> {
+    fn episode_target_official(&self, release_id: i64, source_id: i64, position: i32) -> Result<Episode> {
         let v = self.get_value(&format!("/episode/target/{release_id}/{source_id}/{position}"), &[])?;
         Self::field(&v, "episode")
     }
 
+    /// Каталог внешних источников релиза (кэшируется; ошибки провайдеров не пробрасываются).
+    fn external_catalog(&self, release_id: i64) -> Arc<ExtCatalog> {
+        if !external::enabled() {
+            return Arc::new(ExtCatalog::default());
+        }
+        if let Some(c) = external::cached_catalog(release_id) {
+            return c;
+        }
+        let Ok(release) = self.release(release_id) else { return Arc::new(ExtCatalog::default()) };
+        let catalog = Arc::new(external::discover(&Query::from_release(&release)));
+        external::store_catalog(release_id, catalog.clone());
+        catalog
+    }
+
+    /// Раскладка внешних источников по озвучкам; при необходимости пересчитывается через `episode_types`.
+    fn external_layout(&self, release_id: i64) -> Arc<Layout> {
+        if !external::enabled() {
+            return Arc::new(Layout::default());
+        }
+        if let Some(l) = external::cached_layout(release_id) {
+            return l;
+        }
+        let _ = self.episode_types(release_id);
+        external::cached_layout(release_id).unwrap_or_default()
+    }
+
     /// Отметить серию просмотренной.
     pub fn mark_watched(&self, release_id: i64, source_id: i64, position: i32) -> Result<()> {
+        if external::is_external_source(source_id) {
+            return Ok(()); // внешних источников нет на сервере Anixart
+        }
         let path = format!("/episode/watch/{release_id}/{source_id}/{position}");
         let resp = self.failover(|c| c.http.post_json(&c.url(&path, &[]), &json!({}), &Self::headers()))?;
         self.check(resp)?;
@@ -796,6 +908,9 @@ impl AnixartClient {
 
     /// Отметить просмотренным весь источник.
     pub fn mark_all_watched(&self, release_id: i64, source_id: i64) -> Result<()> {
+        if external::is_external_source(source_id) {
+            return Ok(());
+        }
         let path = format!("/episode/watch/{release_id}/{source_id}");
         let resp = self.failover(|c| c.http.post_json(&c.url(&path, &[]), &json!({}), &Self::headers()))?;
         self.check(resp)?;
@@ -803,6 +918,9 @@ impl AnixartClient {
     }
 
     pub fn unmark_watched(&self, release_id: i64, source_id: i64, position: i32) -> Result<()> {
+        if external::is_external_source(source_id) {
+            return Ok(());
+        }
         let path = format!("/episode/unwatch/{release_id}/{source_id}/{position}");
         let resp = self.failover(|c| c.http.post_json(&c.url(&path, &[]), &json!({}), &Self::headers()))?;
         self.check(resp)?;
@@ -811,6 +929,9 @@ impl AnixartClient {
 
     /// Запись в историю просмотров.
     pub fn history_add(&self, release_id: i64, source_id: i64, position: i32) -> Result<()> {
+        if external::is_external_source(source_id) {
+            return Ok(());
+        }
         self.get_value(&format!("/history/add/{release_id}/{source_id}/{position}"), &[])?;
         Ok(())
     }

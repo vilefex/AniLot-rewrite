@@ -56,3 +56,10 @@ Desktop-плеер рисует видео программно (render API libm
 * **Windows** — `libmpv-2.dll` из LGPL-сборки [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild) (`mpv-dev-lgpl-x86_64-*.7z`,
   sha256 сверяется с `sha256.txt` релиза); кладётся рядом с `anilot.exe` как отдельная динамическая библиотека (LGPL).
 * **Linux** и **macOS** — библиотека ставится пользователем (`libmpv2` / `brew install mpv`) и **не распространяется** вместе с приложением.
+
+## Видеоисточники (идея из AnixApp)
+
+Список поддерживаемых хостов и схема подмешивания AnimeLib / AnimeVost / SameBand / YummyAnime основаны на проекте
+[AnixApp](https://github.com/Anixapp-Community/anixapp) (PolyForm Noncommercial 1.0.0). Код в `providers.rs` и
+`external.rs` написан заново и не содержит исходного кода AnixApp; сторонние сервисы используются через их публичные
+эндпоинты. Подробности — в [SOURCES.md](SOURCES.md).

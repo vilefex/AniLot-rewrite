@@ -4,6 +4,7 @@
 
 use crate::aniskip::SkipMarkers;
 use crate::hls;
+use crate::providers;
 use crate::http::{absolutize, Http};
 use crate::subtitles::{self, SubtitleTrack};
 use crate::{Error, Result};
@@ -65,12 +66,20 @@ pub fn resolve(http: &Http, page_url: &str) -> Result<ResolvedMedia> {
         .and_then(|u| u.host_str().map(str::to_lowercase))
         .ok_or_else(|| Error::msg(format!("некорректная ссылка: {url}")))?;
 
-    let mut media = if host.contains("kodik") || host.contains("aniqit") {
+    let mut media = if host.contains("kodik")
+        || host.contains("aniqit")
+        || host.contains("anixis")
+        || host.contains("aniqart")
+    {
         resolve_kodik(http, &url)?
     } else if host.contains("libria") || host.contains("liberty") {
         resolve_libria(http, &url)?
     } else if host.contains("sibnet.ru") {
         resolve_sibnet(http, &url)?
+    } else if let Some(r) = providers::resolve_internal(http, &url).or_else(|| providers::resolve(http, &url, &host)) {
+        // Studio MIR, Rutube, VK, OK, Mail.ru, Myvi, AllVideo, SovetRomantica, Collaps, Kinescope,
+        // Aksor, CVH, AnimeLib и внутренняя схема `anilot-ext://` (AnimeVost / SameBand).
+        r?
     } else if is_media_url(&url) {
         let mut m = ResolvedMedia { provider: host.clone(), ..Default::default() };
         m.variants.push(StreamVariant { label: label_from_url(&url), url: url.clone() });

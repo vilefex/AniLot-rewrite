@@ -17,6 +17,10 @@ pub struct Http {
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+    /// Заголовок `Content-Type` (в нижнем регистре, пустая строка — если не пришёл).
+    pub content_type: String,
+    /// Пары `name=value` из всех `Set-Cookie` (без атрибутов) — нужны источникам вроде my.mail.ru.
+    pub set_cookies: Vec<String>,
 }
 
 impl Response {
@@ -110,13 +114,28 @@ impl Http {
 
     fn read_all(mut resp: ureq::http::Response<ureq::Body>) -> Result<Response> {
         let status = resp.status().as_u16();
+        let content_type = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_lowercase();
+        let set_cookies = resp
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(|c| c.split(';').next())
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
         let body = resp
             .body_mut()
             .with_config()
             .limit(64 * 1024 * 1024)
             .read_to_vec()
             .map_err(|e| Error::Network(e.to_string()))?;
-        Ok(Response { status, body })
+        Ok(Response { status, body, content_type, set_cookies })
     }
 
     pub fn get(&self, url: &str, headers: Headers) -> Result<Response> {
