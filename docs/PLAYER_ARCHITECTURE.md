@@ -147,7 +147,7 @@ SwiftUI player предоставляет <code>CAMetalLayer</code>; Rust пол
 
 При пересоздании SwiftUI view новый layer подключается только после отсоединения старого. Неподтверждённый layer сохраняется до закрытия mpv. При повороте/изменении размера вызывается reconfigure на том же CAMetalLayer, чтобы MoltenVK/libmpv перечитал drawable size, а не пересоздавать всю playback session.
 
-MPVKit 0.40.0 используется через локальный Swift Package; render path — Vulkan поверх MoltenVK, а не native Metal VO mpv. Статическая линковка имеет отдельные требования к лицензии и распространению (см. <code>THIRD_PARTY.md</code>). iOS PiP не реализован: текущий renderer не выдаёт кадры в CMSampleBuffer pipeline, нужный <code>AVPictureInPictureController</code>.
+MPVKit 0.40.0 используется через локальный Swift Package; render path — Vulkan поверх MoltenVK, а не native Metal VO mpv. Статическая линковка имеет отдельные требования к лицензии и распространению (см. <code>THIRD_PARTY.md</code>). iOS PiP в текущем приложении не реализован.
 
 ## Сессии, AniSkip и синхронизация с Anixart
 

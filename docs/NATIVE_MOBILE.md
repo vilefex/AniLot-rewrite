@@ -119,7 +119,7 @@ SwiftUI app и route state находятся в <code>AniLotApp.swift</code>; A
 
 SwiftUI video view предоставляет <code>CAMetalLayer</code>; Rust получает его через C bridge. Swift <code>PlayerModel</code> удерживает активный layer сильной ссылкой, пока native video output может его использовать. При уходе в фон видеодорожка отключается; аудио может продолжаться. При возвращении подключение восстанавливается без принудительной смены пользовательского состояния паузы.
 
-MPVKit 0.40.0 используется как локальный Swift Package/XCFramework и статически связывается с FFI для iOS. Рендеринг MPVKit идёт через Vulkan/MoltenVK. iOS PiP не реализован: текущая схема CAMetalLayer не предоставляет кадры в формате CMSampleBuffer, необходимом текущей интеграции с <code>AVPictureInPictureController</code>.
+MPVKit 0.40.0 используется как локальный Swift Package/XCFramework и статически связывается с FFI для iOS. Рендеринг MPVKit идёт через Vulkan/MoltenVK. iOS PiP в текущем приложении не реализован.
 
 ### Сборка iOS
 

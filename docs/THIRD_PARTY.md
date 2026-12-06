@@ -11,7 +11,7 @@
 | Компонент | Pinned версия | Подключение / заметка |
 | --- | --- | --- |
 | [mpv / libmpv](https://github.com/mpv-player/mpv) | v0.40.0, <code>e48ac7ce08462f5e33af6ef9deeac6fa87eef01e</code> | LGPL-совместимая конфигурация <code>-Dgpl=false</code>; динамически на desktop/Android, статически через MPVKit на iOS |
-| [FFmpeg](https://github.com/FFmpeg/FFmpeg) | n7.1.1, <code>db69d06eeeab4f46da15030a80d539efb4503ca8</code> | Desktop/Android выключают GPL/nonfree; iOS допускает version3 и требует отдельного анализа LGPL-3.0 |
+| [FFmpeg](https://github.com/FFmpeg/FFmpeg) | n7.1.1, <code>db69d06eeeab4f46da15030a80d539efb4503ca8</code> | Все platform builds отключают GPL/nonfree; desktop отключает version3, Android и iOS включают version3 для TLS-зависимостей и требуют анализа LGPL-3.0 |
 | [libass](https://github.com/libass/libass) | 0.17.3, <code>e46aedea0a0d17da4c4ef49d84b94a7994664ab5</code> | Субтитры |
 | [libplacebo](https://github.com/haasn/libplacebo) | v7.349.0, <code>1fd3c7bde7b943fe8985c893310b5269a09b46c5</code> | Media rendering dependency |
 | [nv-codec-headers](https://github.com/FFmpeg/nv-codec-headers) | n12.2.72.0, <code>c69278340ab1d5559c7d7bf0edf615dc33ddbba7</code> | Заголовки NVDEC для Linux FFmpeg; не runtime NVIDIA driver |
@@ -39,9 +39,9 @@
 ## Конфигурация сборки и лицензионные проверки
 
 - Desktop FFmpeg configure flags задают <code>--disable-gpl --disable-nonfree --disable-version3</code>; mpv собирается с <code>-Dgpl=false</code>.
-- Android script использует pinned mpv-android build scripts и меняет upstream default flags, чтобы убрать GPL и nonfree компоненты. Скрипт проверяет ожидаемую структуру upstream и завершает сборку с ошибкой, если patch point изменился.
+- Android script использует pinned mpv-android build scripts, убирает GPL-only компоненты и оставляет <code>--enable-version3</code>, необходимый Mbed TLS 3. Для этого вызывается <code>ALLOW_VERSION3=1 assert_lgpl</code>; итоговая конфигурация должна рассматриваться как LGPL-3.0, а не GPL. Скрипт проверяет ожидаемую структуру upstream и завершает сборку с ошибкой, если patch point изменился.
 - iOS MPVKit 0.40.0 по умолчанию добавляет <code>--enable-nonfree</code> в FFmpeg build. <code>scripts/build-mpv/ios.sh</code> модифицирует build script и проверяет, что флаг убран; <code>--enable-version3</code> остаётся для зависимостей Mbed TLS 3, поэтому нужен отдельный LGPL-3.0 анализ.
-- <code>common.sh::assert_lgpl</code> проверяет доступные конфигурационные сведения собранного FFmpeg и завершается ошибкой, если не может выполнить проверку. Для iOS version3 разрешён намеренно.
+- <code>common.sh::assert_lgpl</code> проверяет доступные конфигурационные сведения собранного FFmpeg и завершается ошибкой, если не может выполнить проверку. Для Android и iOS version3 разрешён намеренно; desktop build использует конфигурацию без version3.
 - iOS script проверяет набор XCFrameworks и отклоняет известные GPL/SMB признаки.
 - Проверки флагов и имён не заменяют полный аудит лицензий всех транзитивных бинарных зависимостей, включая зависимости, получаемые MPVKit как SwiftPM binary targets.
 
