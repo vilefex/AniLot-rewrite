@@ -44,6 +44,8 @@ pub struct VideoSlot {
     image: Option<Arc<RenderImage>>,
     /// Размер области видео в физических пикселях (из последней отрисовки).
     size: (u32, u32),
+    /// Видеоплоскость без копий через CPU (см. `plane_host`).
+    plane: Option<crate::plane_host::PlaneUi>,
 }
 
 thread_local! {
@@ -63,6 +65,10 @@ fn paint_video(slot: &Rc<RefCell<VideoSlot>>, bounds: Bounds<Pixels>, window: &m
         let _ = window.drop_image(old);
     }
     let mut s = slot.borrow_mut();
+    if let Some(plane) = s.plane.as_mut() {
+        plane.paint(bounds, window);
+        return;
+    }
     if let Some(f) = s.video.as_ref().and_then(|v| v.take_frame()) {
         if let Some(new) = frame_image(f) {
             if let Some(old) = s.image.replace(new) {
@@ -82,6 +88,9 @@ fn update_video_size(slot: &Rc<RefCell<VideoSlot>>, bounds: Bounds<Pixels>, wind
     let size = (px_i(bounds.size.width), px_i(bounds.size.height));
     let mut s = slot.borrow_mut();
     s.size = size;
+    if let Some(plane) = s.plane.as_mut() {
+        plane.layout(bounds, window);
+    }
     if let Some(v) = &s.video {
         if v.target_size() != anilot_player::swvideo::clamp_size(size.0, size.1) {
             v.set_target_size(size.0, size.1);
@@ -266,7 +275,8 @@ impl AniLotApp {
             cx.background_executor().timer(Duration::from_millis(16)).await;
             let alive = this.update(cx, |this, cx| match &this.embedded {
                 Some(emb) => {
-                    if emb.slot.borrow().video.as_ref().is_some_and(|v| v.has_new_frame()) {
+                    let sl = emb.slot.borrow();
+                    if sl.video.as_ref().is_some_and(|v| v.has_new_frame()) || sl.plane.as_ref().is_some_and(|p| p.wake_if_pending()) {
                         cx.notify();
                     }
                     true
@@ -293,7 +303,12 @@ impl AniLotApp {
             let store: Arc<dyn anilot_player::PlayerStore> = Arc::new(CoreStore::new(self.backend.storage.clone()));
             // `gpu_video`: libmpv рисует через OpenGL (невидимый контекст) — так работают GLSL-шейдеры Anime4K.
             // Нет OpenGL — остаётся программный рендерер (без шейдеров).
-            let init = InitOptions { software_video: true, gpu_video: true, shader_dir: shader_dir(), ..Default::default() };
+            let mut init = InitOptions { software_video: true, gpu_video: true, shader_dir: shader_dir(), ..Default::default() };
+            // Видеоплоскость без копий через CPU; недоступна (macOS без окна, `ANILOT_SOFTWARE_VIDEO=1`) — прежний путь через память.
+            if emb.slot.borrow().plane.is_none() {
+                let ui = crate::plane_host::prepare(&mut init);
+                emb.slot.borrow_mut().plane = ui;
+            }
             // dlopen libmpv + mpv_create/initialize могут занять сотни миллисекунд — не в потоке интерфейса.
             let task = cx.background_spawn(async move { PlayerController::with_libmpv(settings, Some(store), init) });
             cx.spawn(async move |this, cx| {
@@ -315,7 +330,7 @@ impl AniLotApp {
                                 emb.slot.borrow_mut().video = Some(v);
                             }
                             emb.events = Some(ctl.subscribe());
-                            emb.gpu = ctl.gpu_video();
+                            emb.gpu = ctl.gpu_video() || emb.slot.borrow().plane.is_some();
                             if !emb.gpu {
                                 // Программный рендерер GLSL не исполняет: не оставляем в mpv заведомо неработающие шейдеры.
                                 let _ = ctl.clear_shaders();
@@ -387,8 +402,18 @@ impl AniLotApp {
         if let Some(img) = emb.slot.borrow_mut().image.take() {
             GRAVEYARD.with(|g| g.borrow_mut().push(img));
         }
+        // Нативное окно видео нельзя уничтожать, пока mpv его использует, и обязательно в потоке интерфейса:
+        // удерживаем плоскость до конца `shutdown`.
+        let plane = emb.slot.borrow_mut().plane.take();
         if let Some(ctl) = emb.controller {
-            cx.background_spawn(async move { ctl.shutdown() }).detach();
+            let task = cx.background_spawn(async move { ctl.shutdown() });
+            cx.spawn(async move |_, _| {
+                task.await;
+                drop(plane);
+            })
+            .detach();
+        } else {
+            drop(plane);
         }
         if !emb.finished && pos > 0.0 {
             match emb.track {
@@ -524,7 +549,7 @@ impl AniLotApp {
             .track_focus(&focus)
             .relative()
             .size_full()
-            .bg(gpui::rgb(0x000000))
+            .when(!crate::plane_host::hole_active(), |d| d.bg(gpui::rgb(0x000000)))
             .overflow_hidden()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.handle_player_key(ev, window, cx)))
             .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
@@ -627,6 +652,19 @@ impl AniLotApp {
         let Some(emb) = &self.embedded else { return self.loading_box(cx) };
         if emb.fullscreen {
             return self.render_video_fullscreen(cx);
+        }
+        // Видео под прозрачным окном: область видео занимает весь экран контента, а заголовок и элементы управления
+        // накладываются поверх (та же раскладка, что в полноэкранном режиме) — «дыра» в интерфейсе одна и сплошная.
+        if crate::plane_host::hole_active() {
+            let title = emb.title.clone();
+            let inner = self.render_video_fullscreen(cx);
+            let header = self.back_header(&title, cx);
+            return div()
+                .size_full()
+                .relative()
+                .child(inner)
+                .child(div().absolute().top_0().left_0().right_0().bg(p.bg).px_2().child(header))
+                .into_any_element();
         }
         let snap = emb.snap.clone();
         let title = emb.title.clone();

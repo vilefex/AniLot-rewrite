@@ -469,6 +469,10 @@ fn open_inner(e: &Arc<Engine>, mut s: PlayerSession, reset_retries: bool) -> Res
         // Не все сборки знают все опции — отсутствие, например, `sub-color` не должно срывать запуск.
         let _ = be.set_property(k, &v);
     }
+    // Шрифты фансаба: `Fonts/` рядом с локальным файлом серии важнее общей папки пользователя.
+    if let Some(dir) = crate::subs::fonts_dir_for(&s.url, settings.fonts_dir_resolved().as_deref()) {
+        let _ = be.set_property("sub-fonts-dir", &dir.to_string_lossy());
+    }
     // Заголовки уходят в mpv как список (без экранирования) и нигде не логируются.
     be.set_property("referrer", s.headers.get("referer").unwrap_or(""))?;
     // Пустой User-Agent libmpv отправляет как есть, и часть CDN (Libria за Cloudflare) отвечает на него 500,

@@ -12,6 +12,7 @@ pub mod host;
 mod icons;
 mod playback;
 mod player_ui;
+mod plane_host;
 mod release;
 mod settings_ui;
 mod smooth;
@@ -29,6 +30,8 @@ pub fn init_app(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some("AniLot".into()), ..Default::default() }),
+        // Видео лежит под окном (Windows, Linux): окно прозрачно, интерфейс закрашивает всё, кроме области видео.
+        window_background: if plane_host::wants_transparent_window() { gpui::WindowBackgroundAppearance::Transparent } else { Default::default() },
         ..Default::default()
     };
 

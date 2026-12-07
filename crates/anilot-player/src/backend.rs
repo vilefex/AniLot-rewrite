@@ -113,6 +113,18 @@ pub trait MpvBackend: Send + Sync {
             "этот бэкенд не поддерживает OpenGL-видеовыход".into(),
         ))
     }
+    /// Создаёт видеовыход «в приёмник на GPU» ([`crate::plane::GlSink`]): libmpv рисует через OpenGL прямо в цель
+    /// приёмника (текстура IOSurface, окно Wayland), кадр **не читается в память**. Как и [`MpvBackend::create_gl_renderer`],
+    /// вызывается из потока отрисовки — в нём остаётся текущий контекст приёмника.
+    fn create_plane_renderer(
+        &self,
+        _sink: Box<dyn crate::plane::GlSink>,
+        _wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Box<dyn crate::plane::PlaneRenderer>> {
+        Err(crate::error::PlayerError::InvalidArgument(
+            "этот бэкенд не поддерживает вывод render API в приёмник GPU".into(),
+        ))
+    }
     fn observe(&self, id: u64, name: &str, kind: PropKind) -> Result<()>;
     fn request_log_messages(&self, min_level: &str) -> Result<()>;
     fn wait_event(&self, timeout_secs: f64) -> RawEvent;

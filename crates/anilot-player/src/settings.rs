@@ -2,6 +2,7 @@
 //! Хранится в общем `Storage` под ключом `player_settings`; общие с приложением поля
 //! (скорость, автопропуск, сохранение позиции, автопереход) берутся из `anilot_core::settings::Settings`.
 
+use crate::subs::{AssOverride, AssStyle};
 use crate::shaders::{builtin_profiles, ShaderProfile};
 use anilot_core::settings::Settings;
 use anilot_core::storage::Storage;
@@ -49,32 +50,30 @@ pub enum HwDecodeMode {
 }
 
 impl HwDecodeMode {
-    /// Значение опции `hwdec`. Список включает только механизмы, существующие на платформе.
+    /// Значение опции `hwdec`.
     ///
-    /// Desktop показывает видео через программный видеовыход libmpv (кадры в память), у которого нет GPU-контекста,
-    /// поэтому zero-copy интероп (`d3d11va`, `vaapi`, `videotoolbox`) невозможен — используются `-copy` варианты:
-    /// кадр декодирует GPU/ASIC, а в память он копируется. Если аппаратный декодер недоступен, mpv сам переходит
-    /// на программный.
+    /// «Авто» выбирает **zero-copy** механизм под видеокарту и графическую сессию ([`crate::hwdec::select`]):
+    /// кадр остаётся в видеопамяти (D3D11VA, VA-API, NVDEC, VideoToolbox). Варианты `*-copy` в автоматический выбор
+    /// не входят — они возвращают кадр в оперативную память; их можно выбрать явно. Если аппаратный декодер
+    /// недоступен, mpv переходит на программный.
     pub fn mpv_value(&self, platform: Platform) -> String {
         match self {
             HwDecodeMode::Off => "no".into(),
             HwDecodeMode::Prefer(name) if is_safe_token(name) => name.clone(),
             HwDecodeMode::Prefer(_) | HwDecodeMode::Auto => match platform {
-                Platform::Windows => "d3d11va-copy".into(),
-                Platform::Linux => "vaapi-copy,nvdec-copy".into(),
-                Platform::MacOs => "videotoolbox-copy".into(),
+                Platform::Windows | Platform::Linux | Platform::MacOs => crate::hwdec::auto_value(platform),
                 Platform::Ios => "videotoolbox".into(),
                 Platform::Android => "mediacodec,mediacodec-copy".into(),
             },
         }
     }
 
-    /// Механизмы, которые имеет смысл показывать в настройках на этой платформе.
+    /// Механизмы, которые имеет смысл показывать в настройках на этой платформе (zero-copy — первыми).
     pub fn available(platform: Platform) -> &'static [&'static str] {
         match platform {
-            Platform::Windows => &["d3d11va-copy", "nvdec-copy"],
-            Platform::Linux => &["vaapi-copy", "nvdec-copy"],
-            Platform::MacOs => &["videotoolbox-copy"],
+            Platform::Windows => &["d3d11va", "nvdec", "d3d11va-copy"],
+            Platform::Linux => &["vaapi", "nvdec", "vaapi-copy", "nvdec-copy"],
+            Platform::MacOs => &["videotoolbox", "videotoolbox-copy"],
             Platform::Ios => &["videotoolbox", "videotoolbox-copy"],
             Platform::Android => &["mediacodec", "mediacodec-copy"],
         }
@@ -119,6 +118,12 @@ pub struct PlayerSettings {
     /// Применять масштаб/положение/цвет к ASS/SSA. По умолчанию выключено: стили, позиционирование
     /// и эффекты ASS отрисовывает libass ровно так, как задумал автор.
     pub override_ass_style: bool,
+    /// Режим перекрытия стилей ASS. [`AssOverride::Native`] + `override_ass_style` (старое поле) = `scale`.
+    pub ass_override: AssOverride,
+    /// Свой стиль, накладываемый поверх стилей ASS (при `ass_override` ≠ `Native`/`Strip`).
+    pub ass_style: AssStyle,
+    /// Папка шрифтов для libass (фансаб). Пусто — `<данные приложения>/fonts`, её передаёт приложение через [`PlayerSettings::default_fonts_dir`].
+    pub fonts_dir: String,
     /// Цвет текста для SRT/WebVTT (`#RRGGBB`); для ASS — только при `override_ass_style`.
     pub sub_color: String,
     pub shaders_enabled: bool,
@@ -158,6 +163,9 @@ impl Default for PlayerSettings {
             sub_scale: 1.0,
             sub_pos: 100,
             override_ass_style: false,
+            ass_override: AssOverride::Native,
+            ass_style: AssStyle::default(),
+            fonts_dir: String::new(),
             sub_color: "#FFFFFF".into(),
             shaders_enabled: false,
             shader_profile: None,
@@ -214,6 +222,7 @@ impl PlayerSettings {
         self.sub_delay = finite(self.sub_delay, 0.0).clamp(-60.0, 60.0);
         self.sub_scale = finite(self.sub_scale, 1.0).clamp(0.3, 3.0);
         self.sub_pos = self.sub_pos.clamp(0, 100);
+        self.ass_style.sanitize();
         self.watched_percent = finite(self.watched_percent, 0.88).clamp(0.5, 1.0);
         self.cache_secs = finite(self.cache_secs, 60.0).clamp(5.0, 600.0);
         self.retry_count = self.retry_count.min(10);
@@ -301,6 +310,11 @@ impl PlayerSettings {
                 o.push(("ao", "audiounit".into()));
             }
         }
+        // Устройство VA-API и графический контекст под выбранную карту (только «Авто»).
+        for (k, v) in crate::hwdec::init_extras(platform, &self.hwdec) {
+            o.retain(|(name, _)| *name != k);
+            o.push((k, v));
+        }
         o.extend(
             self.runtime_options(platform)
                 .into_iter()
@@ -320,21 +334,36 @@ impl PlayerSettings {
             ("sub-visibility", yes_no(self.subtitles_enabled)),
             ("alang", self.audio_langs.clone()),
             ("slang", self.subtitle_langs.clone()),
-            (
-                "sub-ass-override",
-                if self.override_ass_style {
-                    "scale".into()
-                } else {
-                    "no".into()
-                },
-            ),
+            ("sub-ass-override", self.effective_ass_override().mpv_value().into()),
         ];
         // `sub-ass-override=no` оставляет ASS/SSA полностью libass; масштаб, положение и цвет
         // действуют на SRT/WebVTT и (при `override_ass_style`) на ASS.
         o.push(("sub-scale", format!("{:.2}", self.sub_scale)));
         o.push(("sub-pos", self.sub_pos.to_string()));
         o.push(("sub-color", self.sub_color.clone()));
+        o.push(("sub-ass-style-overrides", self.ass_style.to_overrides()));
+        if let Some(dir) = self.fonts_dir_resolved() {
+            o.push(("sub-fonts-dir", dir.to_string_lossy().into_owned()));
+        }
         o
+    }
+
+    /// Режим перекрытия с учётом старого логического поля.
+    pub fn effective_ass_override(&self) -> AssOverride {
+        match (self.ass_override, self.override_ass_style) {
+            (AssOverride::Native, true) => AssOverride::Scale,
+            (m, _) => m,
+        }
+    }
+
+    /// Папка шрифтов, которую получит libass: заданная пользователем либо `default_fonts_dir()`.
+    pub fn fonts_dir_resolved(&self) -> Option<std::path::PathBuf> {
+        crate::subs::resolve_fonts_dir(&self.fonts_dir, Self::default_fonts_dir().as_deref())
+    }
+
+    /// Папка шрифтов по умолчанию (`<ANILOT_DATA_DIR>/fonts`); без переменной окружения — `None`.
+    pub fn default_fonts_dir() -> Option<std::path::PathBuf> {
+        std::env::var_os("ANILOT_DATA_DIR").map(|d| std::path::PathBuf::from(d).join("fonts"))
     }
 }
 
@@ -358,19 +387,20 @@ mod tests {
     #[test]
     fn hwdec_per_platform() {
         let auto = HwDecodeMode::Auto;
-        assert_eq!(auto.mpv_value(Platform::Windows), "d3d11va-copy");
-        assert!(
-            auto.mpv_value(Platform::Linux).contains("vaapi")
-                && auto.mpv_value(Platform::Linux).contains("nvdec")
-        );
-        // Desktop — программный видеовыход: только copy-back варианты (zero-copy требует GPU-контекста mpv).
-        for p in [Platform::Windows, Platform::Linux, Platform::MacOs] {
-            assert!(auto.mpv_value(p).split(',').all(|v| v.ends_with("-copy")), "{p:?}");
-        }
-        assert_eq!(auto.mpv_value(Platform::MacOs), "videotoolbox-copy");
+        assert_eq!(auto.mpv_value(Platform::Windows), "d3d11va");
+        assert_eq!(auto.mpv_value(Platform::MacOs), "videotoolbox");
         assert_eq!(auto.mpv_value(Platform::Ios), "videotoolbox");
         assert!(auto.mpv_value(Platform::Android).starts_with("mediacodec"));
+        // Linux: список зависит от видеокарты машины, но всегда содержит VA-API или NVDEC и никогда — `-copy`.
+        let linux = auto.mpv_value(Platform::Linux);
+        assert!(linux.contains("vaapi") || linux.contains("nvdec"), "{linux}");
+        // Настольный «Авто» никогда не выбирает вариант с копией кадра в память.
+        for p in [Platform::Windows, Platform::Linux, Platform::MacOs] {
+            assert!(crate::hwdec::is_zero_copy(&auto.mpv_value(p)), "{p:?}");
+        }
         assert_eq!(HwDecodeMode::Off.mpv_value(Platform::Linux), "no");
+        // Явный выбор уважается, включая `-copy`.
+        assert_eq!(HwDecodeMode::Prefer("vaapi-copy".into()).mpv_value(Platform::Linux), "vaapi-copy");
         // Небезопасное значение не попадает в опции mpv.
         assert!(!HwDecodeMode::Prefer("x;rm -rf".into())
             .mpv_value(Platform::Linux)
@@ -410,6 +440,32 @@ mod tests {
         }
         .runtime_options(Platform::Linux);
         assert!(o.contains(&("sub-ass-override", "scale".to_string())));
+    }
+
+    #[test]
+    fn ass_override_modes_and_style_reach_mpv() {
+        let mut st = PlayerSettings::default();
+        st.ass_override = AssOverride::Style;
+        st.ass_style = AssStyle { font: "Arial".into(), size: Some(48), ..Default::default() };
+        let o = st.runtime_options(Platform::Linux);
+        assert!(o.contains(&("sub-ass-override", "yes".to_string())));
+        assert!(o.contains(&("sub-ass-style-overrides", "FontName=Arial,FontSize=48".to_string())));
+        // Старое логическое поле продолжает означать `scale`.
+        let legacy = PlayerSettings { override_ass_style: true, ..Default::default() };
+        assert_eq!(legacy.effective_ass_override(), AssOverride::Scale);
+        // Явный режим сильнее старого поля.
+        let strip = PlayerSettings { override_ass_style: true, ass_override: AssOverride::Strip, ..Default::default() };
+        assert_eq!(strip.effective_ass_override(), AssOverride::Strip);
+    }
+
+    #[test]
+    fn user_fonts_dir_is_passed_to_libass_and_delay_is_applied() {
+        let dir = std::env::temp_dir().join(format!("anilot-fonts-{}", std::process::id()));
+        let st = PlayerSettings { fonts_dir: dir.to_string_lossy().into_owned(), sub_delay: -1.25, ..Default::default() };
+        let o = st.runtime_options(Platform::Linux);
+        assert!(o.contains(&("sub-fonts-dir", dir.to_string_lossy().into_owned())));
+        assert!(o.contains(&("sub-delay", "-1.250".to_string())));
+        assert!(dir.is_dir());
     }
 
     #[test]
