@@ -1,19 +1,18 @@
-//! AniLot core — всё, что не зависит от интерфейса.
+//! AniLot core — общая бизнес-логика и сетевой слой, не зависящие от UI-фреймворка.
 //!
-//! Модули повторяют структуру исходного iOS-клиента:
-//! * [`anixart`]   — API Anixart (замена `libanixart.xcframework`);
-//! * [`sources`]   — разбор видеоисточников (Kodik, Libria, Sibnet, прямые ссылки);
-//! * [`providers`] — остальные видеохосты (TSM, Rutube, VK, OK, Mail.ru, Myvi, AllVideo, SovetRomantica,
-//!   Collaps, Kinescope, Aksor, CVH, AnimeLib);
-//! * [`external`]  — внешние каталоги серий (AnimeLib, AnimeVost, SameBand, YummyAnime) поверх списка Anixart;
-//! * [`subtitles`] — WebVTT / SRT / ASS (замена `AniLotSubtitles.mm`);
-//! * [`aniskip`]   — метки опенингов и эндингов;
-//! * [`shikimori`] — двусторонняя синхронизация (замена `ShikimoriSync.mm`);
-//! * [`update`]    — проверка GitHub Releases (замена `AniLotVersion.mm`);
-//! * [`images`]    — обложки: HTTPS-апгрейд, альтернативное подключение, прокси-fallback;
-//! * [`download`]  — загрузка серий (mp4 и HLS без шифрования);
-//! * [`settings`] / [`storage`] — настройки и локальные данные;
-//! * [`crypto`]    — AES-256-GCM для запомненных паролей.
+//! Основные области:
+//! * [`anixart`] — клиент, таблица маршрутов, авторизация и модели Anixart;
+//! * [`http`] — HTTP-профили для API, изображений и загрузок;
+//! * [`sources`] / [`providers`] — разрешение страниц плееров и прямых видеопотоков;
+//! * [`external`] — поиск внешних каталогов серий и объединение результатов с Anixart;
+//! * [`hls`] / [`subtitles`] — HLS playlist, варианты качества и текстовые субтитры;
+//! * [`download`] — загрузка файлов и HLS, включая AES-128 HLS; DRM и SAMPLE-AES не поддерживаются;
+//! * [`images`] — нормализация URL изображений, HTTPS, proxy/fallback и кэширование;
+//! * [`shikimori`] / [`titlematch`] — OAuth, синхронизация и сопоставление релизов;
+//! * [`aniskip`] — получение и кэширование интервалов пропуска через Shikimori/MAL;
+//! * [`settings`] / [`storage`] — настройки и локальное хранилище;
+//! * [`crypto`] — AES-256-GCM для сохранённых паролей;
+//! * [`update`] — проверка GitHub Releases без автоматической установки обновлений.
 
 pub mod aniskip;
 pub mod anixart;

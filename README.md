@@ -127,7 +127,10 @@ The playback engine is implemented in <code>crates/anilot-player</code> and shar
 
 | Platform | Video output |
 | --- | --- |
-| Windows / Linux / macOS | libmpv frames are rendered inside the GPUI window |
+| Windows | Native Win32 underlay below the transparent GPUI window; libmpv owns D3D11 output |
+| Linux X11 | Native X11 underlay below the transparent GPUI window; libmpv owns X11/EGL output |
+| Linux Wayland | `wl_subsurface` below GPUI; libmpv render API writes to an EGL sink |
+| macOS | libmpv render API writes NV12 to IOSurface/CVPixelBuffer; GPUI presents the surface |
 | Android | libmpv renders to a native <code>SurfaceView</code> managed by the Compose player activity |
 | iOS | libmpv renders through MPVKit to a <code>CAMetalLayer</code> hosted by SwiftUI |
 
@@ -145,7 +148,7 @@ The player includes:
 - Built-in GLSL shader profiles, including Anime4K, plus custom shader paths and profiles.
 - Hardware decoding where the platform and selected libmpv build support it.
 
-The desktop UI draws video frames inside the GPUI window. Its regular render path transfers decoded frames to memory and displays the resulting image in the video view. An optional OpenGL off-screen path enables GLSL shaders; when that context is unavailable, the player can fall back to the software video path. Hardware decoding on this desktop render path uses copy-based modes rather than zero-copy GPU interop.
+Desktop video does not use one universal in-memory path. Windows and X11 use a native video window below the transparent GPUI window; Wayland uses a `wl_subsurface` and EGL sink; macOS presents an IOSurface-backed `CVPixelBuffer` in the GPUI scene. The UI controls are composed above the video. If a native plane cannot be created or later fails, AniLot falls back to the in-memory `vo=libmpv` path. `ANILOT_SOFTWARE_VIDEO=1` forces that fallback for diagnosis. The memory path may use an off-screen OpenGL renderer for GLSL shaders; if it is unavailable, playback can continue with software rendering and without GLSL. Copy-based hardware decoding is used when frames must be transferred through memory.
 
 On Android, the player uses a native surface and includes Picture-in-Picture (PiP) handling in the application code. PiP behavior still needs physical-device validation across Android versions and vendor implementations. **iOS PiP is not implemented.**
 
@@ -362,7 +365,7 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
 bash scripts/build-android-compose.sh
 ~~~
 
-The script generates Kotlin UniFFI bindings, builds the pinned Android libmpv dependencies and Anime4K shaders, compiles the Rust FFI library and runs Gradle.
+The script generates Kotlin UniFFI bindings, builds the pinned Android libmpv dependencies and Anime4K shaders, compiles the Rust FFI library and runs Gradle. The Rust NDK configured for CI and the NDK used internally by the pinned mpv-android build scripts can differ; the script checks that the packaged <code>libc++_shared.so</code> exports the symbols required by libmpv.
 
 Output:
 
@@ -395,7 +398,7 @@ Run the build script:
 bash scripts/build-ios-swiftui.sh
 ~~~
 
-The script generates Swift UniFFI bindings, builds the Rust static library, builds the pinned MPVKit/libmpv dependency and shaders, generates the Xcode project and packages the application.
+The script generates Swift UniFFI bindings, builds the Rust static library, builds the pinned MPVKit/libmpv dependency and shaders, generates the Xcode project and packages the application. <code>WITH_SIM=1</code> enables an additional simulator slice in the supported local build scenario; the standard CI artifact is an arm64 device IPA.
 
 Output:
 
@@ -431,7 +434,7 @@ To **export a list**, complete Shikimori authorization first. The progress synch
 | <code>ANILOT_SHIKIMORI_BASE</code> | Shikimori mirror/base URL to try before built-in endpoints |
 | <code>ANILOT_EXTERNAL_SOURCES=0</code> | Disables merging AnimeLib, AnimeVost, SameBand and YummyAnime results into Anixart episode lists |
 | <code>ANILOT_LIBMPV_DIR</code> | Additional directory to search for the dynamically loaded libmpv library |
-| <code>ANILOT_SOFTWARE_VIDEO=1</code> | Forces the desktop software video rendering path instead of the optional OpenGL shader path |
+| <code>ANILOT_SOFTWARE_VIDEO=1</code> | Disables desktop native video planes and forces the in-memory video fallback |
 
 Update checking is enabled at build time by setting <code>ANILOT_UPDATE_REPO</code>. For example:
 
@@ -462,33 +465,25 @@ The primary storage file is <code>store.json</code>. The saved Anixart password 
 
 ~~~text
 AniLot-rewrite/
-├── Cargo.toml
-├── Cargo.lock
+├── Cargo.toml / Cargo.lock
 ├── crates/
-│   ├── anilot-core/          # Anixart API, data models, network, storage and integrations
-│   ├── anilot-player/        # shared libmpv playback engine
+│   ├── anilot-core/          # Anixart API, sources, storage and integrations
+│   ├── anilot-player/        # libmpv engine and native video planes
 │   └── anilot-app/           # GPUI desktop application
 ├── platform/
-│   ├── ffi/                  # UniFFI bridge and native player surface adapters
+│   ├── ffi/                  # separate UniFFI workspace and native surface bridges
 │   ├── android-compose/      # Android Jetpack Compose application
-│   ├── ios-swiftui/          # iOS SwiftUI application
-│   ├── android/              # legacy GPUI Mobile prototype; not used by current CI
-│   ├── ios/                  # legacy GPUI Mobile prototype; not used by current CI
-│   └── mobile/               # legacy GPUI Mobile wrapper; not used by current CI
+│   └── ios-swiftui/          # iOS SwiftUI application
 ├── scripts/
 │   ├── build-android-compose.sh
 │   ├── build-ios-swiftui.sh
-│   └── build-mpv/            # pinned libmpv, FFmpeg, MPVKit and Anime4K build scripts
-├── docs/
-│   ├── NATIVE_MOBILE.md
-│   ├── PLAYER_ARCHITECTURE.md
-│   ├── THIRD_PARTY.md
-│   └── RELEASE_PAGE.md
+│   └── build-mpv/            # pinned media dependency build scripts
+├── docs/                     # architecture, player, mobile, sources, routes and licensing
 ├── assets/
 └── .github/workflows/ci.yml
 ~~~
 
-The legacy <code>platform/android</code>, <code>platform/ios</code> and <code>platform/mobile</code> directories are remnants of an earlier GPUI Mobile implementation. The current Android and iOS applications are the Compose and SwiftUI projects listed above; the active workflow builds those projects instead.
+The tree above lists the active projects. The former <code>platform/android</code>, <code>platform/ios</code> and <code>platform/mobile</code> GPUI Mobile prototype paths are not present in the current <code>main</code> tree; do not use them in build instructions.
 
 ### Rust core: <code>anilot-core</code>
 
@@ -513,9 +508,9 @@ The core is independent of the UI framework. Its modules cover:
 
 ### Player: <code>anilot-player</code>
 
-This crate owns the shared playback state machine and libmpv integration. Its internal pieces include the public controller, serialized command queue, event loop, libmpv backend, session model, playback settings, shader profiles, state store, native desktop surfaces and in-memory video output.
+This crate owns the shared playback state machine and libmpv integration: public controller, serialized command queue, event loop, backend, session model, settings, shaders, native desktop planes and in-memory fallback.
 
-On desktop, GPUI displays frames from the renderer in its own window. On Android and iOS, <code>platform/ffi</code> exposes a <code>PlayerHandle</code> and coordinates the lifetime of a native video surface. Android passes a <code>Surface</code> through JNI; iOS passes a <code>CAMetalLayer</code> through the C bridge. Native pointers are not passed as ordinary UniFFI values.
+Desktop output is platform-specific: Win32/X11 underlay, Wayland <code>wl_subsurface</code> + EGL sink, or macOS IOSurface/CVPixelBuffer in the GPUI scene. <code>ANILOT_SOFTWARE_VIDEO=1</code> forces the memory fallback. On Android and iOS, <code>platform/ffi</code> exposes <code>PlayerHandle</code> and coordinates native surface lifetime. Android passes <code>Surface</code> through JNI; iOS passes <code>CAMetalLayer</code> through the C bridge. Native pointers are not ordinary UniFFI values.
 
 ### Native mobile bridge
 
@@ -525,10 +520,14 @@ The exported engine methods are synchronous at the FFI boundary. The Android and
 
 More details:
 
+- [Documentation index](docs/README.md)
 - [Overall architecture and repository status](docs/ARCHITECTURE.md)
-- [Native mobile clients](docs/NATIVE_MOBILE.md)
 - [Player architecture and verification notes](docs/PLAYER_ARCHITECTURE.md)
+- [Desktop zero-copy video planes](docs/ZERO_COPY.md)
+- [Native mobile clients](docs/NATIVE_MOBILE.md)
+- [Hardware test plan](docs/HARDWARE_TEST_PLAN.md)
 - [Video source providers and resolver behavior](docs/SOURCES.md)
+- [Anixart route table](docs/ANIXART_ROUTES.md)
 - [Release page layout](docs/RELEASE_PAGE.md)
 - [Third-party components and licenses](docs/THIRD_PARTY.md)
 
@@ -590,9 +589,11 @@ The workflow at <code>.github/workflows/ci.yml</code> runs on pushes to <code>ma
 
 Desktop packages include the application, README, MIT license and third-party notices. The Windows package includes <code>libmpv-2.dll</code>. Linux and macOS packages rely on a system-installed libmpv runtime.
 
-Android and iOS are built by dedicated jobs in the same release workflow.
+Android and iOS are built by dedicated jobs, but both jobs use `continue-on-error: true`; a mobile build failure does not block publication of the desktop release. The release job requires successful core and desktop jobs and attaches mobile artifacts only when they were produced.
 
-CI compilation and smoke tests are not equivalent to manual visual validation on every GPU, Android vendor build or iPhone model. See the player architecture document for the distinction between fake-backend tests, real-libmpv smoke tests and physical-device verification.
+At the time of this documentation update, [CI run #47908597426](https://github.com/vilefex/AniLot-rewrite/actions/runs/47908597426) for source SHA `b436745012de80a53f48620343f60f9db8210ec5` passed core, Windows, Linux, macOS, Android and iOS jobs. The release job was skipped because the run was a branch push, not a version tag. This is a dated result, not a guarantee about later runs.
+
+The real-libmpv smoke tests exercise the memory video output path; they do not visually test the native Windows/X11/Wayland/macOS planes. CI compilation and smoke tests are not equivalent to manual visual validation on every GPU, Android vendor build or iPhone model. See the player architecture document for the distinction between fake-backend tests, real-libmpv smoke tests and physical-device verification.
 
 ## Known limitations
 
@@ -605,7 +606,7 @@ CI compilation and smoke tests are not equivalent to manual visual validation on
 - The iOS CI artifact is an unsigned IPA and requires signing before device installation.
 - Android PiP is implemented in the code but still needs validation on physical devices and different Android builds.
 - iOS PiP is not implemented.
-- Desktop Anime4K GLSL shaders require the optional OpenGL rendering context. If it cannot be created, playback can use the software rendering path without GLSL shaders.
+- Desktop video normally uses platform-native video planes. If a plane fails, playback falls back to memory; GLSL shaders then require a working off-screen OpenGL renderer. If that renderer is unavailable, playback can continue without GLSL shaders.
 - The macOS CI artifact currently targets Intel x86_64; no separate Apple Silicon CI artifact is defined.
 - External players differ in their support for headers, subtitles, position reporting, watched-state events and automatic episode progression.
 - The mobile projects and dependency build scripts require the corresponding native SDKs; they cannot be built on every host OS.

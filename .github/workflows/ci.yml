@@ -20,12 +20,13 @@ env:
   # Репозиторий, где проверяется обновление (owner/name). По умолчанию — текущий.
   ANILOT_UPDATE_REPO: ${{ github.repository }}
 
-# Как устроено видео. Desktop-плеер рисует кадры libmpv в память (render API `sw`) и выводит их внутри окна GPUI,
-# поэтому libmpv собирать из исходников не нужно: берётся готовая —
-#   Linux   — пакет libmpv2 (apt),             в архив не кладётся (динамическая загрузка из системы);
-#   macOS   — Homebrew `mpv`,                  в архив не кладётся;
+# Основной desktop video output — нативные плоскости: Win32/X11 underlay, Wayland wl_subsurface + EGL,
+# macOS IOSurface/CVPixelBuffer. ANILOT_SOFTWARE_VIDEO=1 принудительно включает memory fallback.
+# Источник runtime libmpv для smoke tests и локального запуска:
+#   Linux   — пакет libmpv2 (apt),             в desktop archive не кладётся (системная динамическая библиотека);
+#   macOS   — Homebrew `mpv`,                  в desktop archive не кладётся;
 #   Windows — LGPL-сборка zhongfly/mpv-winbuild, libmpv-2.dll кладётся рядом с anilot.exe (sha256 проверяется).
-# Каждая платформа прогоняет тест на настоящей libmpv: видео реально рисуется в память (не чёрное, 25+ к/с).
+# Smoke tests с настоящей libmpv проверяют её работу и memory output; они НЕ проверяют вывод native planes на реальном GPU/мониторе.
 
 jobs:
   core:

@@ -127,7 +127,10 @@ AniLot состоит из трёх интерфейсных приложени�
 
 | Платформа | Вывод видео |
 | --- | --- |
-| Windows / Linux / macOS | libmpv передаёт кадры, которые отображаются внутри окна GPUI |
+| Windows | Нативное Win32 окно-подложка под прозрачным окном GPUI; libmpv управляет D3D11 output |
+| Linux X11 | Нативное X11 окно-подложка под прозрачным окном GPUI; libmpv управляет X11/EGL output |
+| Linux Wayland | `wl_subsurface` под GPUI; render API libmpv пишет в EGL sink |
+| macOS | Render API libmpv пишет NV12 в IOSurface/CVPixelBuffer; GPUI показывает surface |
 | Android | libmpv выводит видео в нативную <code>SurfaceView</code>, которой управляет Compose PlayerActivity |
 | iOS | libmpv через MPVKit выводит видео в <code>CAMetalLayer</code>, размещённый в SwiftUI |
 
@@ -145,7 +148,7 @@ AniLot состоит из трёх интерфейсных приложени�
 - Встроенные профили GLSL, включая Anime4K, а также пользовательские пути и профили шейдеров.
 - Аппаратное декодирование, если оно поддерживается платформой и используемой сборкой libmpv.
 
-На desktop видеокадры отображаются внутри окна GPUI. Обычный путь рендеринга передаёт декодированные кадры в память, после чего видеовиджет показывает полученное изображение. Дополнительный путь через OpenGL и внеэкранный буфер позволяет использовать GLSL-шейдеры. Если создать такой контекст не удаётся, плеер может перейти на программный видеовывод. При этом на desktop используются варианты аппаратного декодирования с копированием кадров, а не zero-copy GPU interop.
+На desktop нет одного общего memory-рендерера для всех ОС. Windows и X11 используют нативное окно-подложку под прозрачным окном GPUI; Wayland — `wl_subsurface` и EGL sink; macOS — IOSurface/CVPixelBuffer в сцене GPUI. Элементы управления рисуются поверх видео. Если native plane не создаётся или отказывает, AniLot переходит на резервный вывод `vo=libmpv` через память. Переменная `ANILOT_SOFTWARE_VIDEO=1` принудительно включает этот fallback. Memory renderer может использовать offscreen OpenGL для GLSL; если OpenGL недоступен, воспроизведение продолжается программно без GLSL. Режимы аппаратного декодирования с `*-copy` нужны там, где кадры приходится передавать через память.
 
 На Android встроенный плеер использует нативную поверхность и содержит реализацию Picture-in-Picture (PiP). Поведение PiP ещё нужно проверять на физических устройствах с разными версиями Android и прошивками производителей. **PiP на iOS не реализован.**
 
@@ -362,7 +365,7 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
 bash scripts/build-android-compose.sh
 ~~~
 
-Скрипт генерирует Kotlin UniFFI bindings, собирает зафиксированные зависимости libmpv для Android и шейдеры Anime4K, компилирует Rust FFI-библиотеку и запускает Gradle.
+Скрипт генерирует Kotlin UniFFI bindings, собирает зафиксированные зависимости libmpv для Android и шейдеры Anime4K, компилирует Rust FFI-библиотеку и запускает Gradle. NDK для Rust FFI и NDK внутри pinned mpv-android build scripts могут отличаться; скрипт проверяет, что в APK попала подходящая <code>libc++_shared.so</code> с требуемыми символами libmpv.
 
 Результат:
 
@@ -395,7 +398,7 @@ brew install xcodegen cmake meson ninja nasm pkg-config
 bash scripts/build-ios-swiftui.sh
 ~~~
 
-Скрипт генерирует Swift UniFFI bindings, собирает статическую Rust-библиотеку, MPVKit/libmpv и шейдеры, генерирует Xcode-проект и упаковывает приложение.
+Скрипт генерирует Swift UniFFI bindings, собирает статическую Rust-библиотеку, MPVKit/libmpv и шейдеры, генерирует Xcode-проект и упаковывает приложение. <code>WITH_SIM=1</code> включает дополнительный simulator slice в поддерживаемом локальном сценарии; стандартный CI IPA — arm64 для устройства.
 
 Результат:
 
@@ -431,7 +434,7 @@ bash scripts/build-ios-swiftui.sh
 | <code>ANILOT_SHIKIMORI_BASE</code> | Адрес зеркала/основы Shikimori, который проверяется до встроенного списка адресов |
 | <code>ANILOT_EXTERNAL_SOURCES=0</code> | Отключает добавление источников AnimeLib, AnimeVost, SameBand и YummyAnime к списку серий Anixart |
 | <code>ANILOT_LIBMPV_DIR</code> | Дополнительный каталог для поиска динамической библиотеки libmpv |
-| <code>ANILOT_SOFTWARE_VIDEO=1</code> | Принудительно включает программный путь видеорендеринга desktop вместо дополнительного OpenGL-пути с шейдерами |
+| <code>ANILOT_SOFTWARE_VIDEO=1</code> | Отключает desktop native video planes и принудительно включает memory video fallback |
 
 Проверка обновлений включается при сборке через <code>ANILOT_UPDATE_REPO</code>. Пример:
 
@@ -462,33 +465,25 @@ GitHub Actions автоматически задаёт переменную ра
 
 ~~~text
 AniLot-rewrite/
-├── Cargo.toml
-├── Cargo.lock
+├── Cargo.toml / Cargo.lock
 ├── crates/
-│   ├── anilot-core/          # API Anixart, модели, сеть, хранение и интеграции
-│   ├── anilot-player/        # общий движок воспроизведения libmpv
+│   ├── anilot-core/          # API Anixart, sources, storage and integrations
+│   ├── anilot-player/        # движок libmpv и нативные видеоплоскости
 │   └── anilot-app/           # desktop-приложение GPUI
 ├── platform/
-│   ├── ffi/                  # UniFFI-мост и адаптеры нативной видеоповерхности
+│   ├── ffi/                  # отдельный UniFFI workspace и native surface bridges
 │   ├── android-compose/      # Android-приложение Jetpack Compose
-│   ├── ios-swiftui/          # iOS-приложение SwiftUI
-│   ├── android/              # старый прототип GPUI Mobile; не используется текущим CI
-│   ├── ios/                  # старый прототип GPUI Mobile; не используется текущим CI
-│   └── mobile/               # старая GPUI Mobile-обвязка; не используется текущим CI
+│   └── ios-swiftui/          # iOS-приложение SwiftUI
 ├── scripts/
 │   ├── build-android-compose.sh
 │   ├── build-ios-swiftui.sh
-│   └── build-mpv/            # скрипты сборки libmpv, FFmpeg, MPVKit и Anime4K
-├── docs/
-│   ├── NATIVE_MOBILE.md
-│   ├── PLAYER_ARCHITECTURE.md
-│   ├── THIRD_PARTY.md
-│   └── RELEASE_PAGE.md
+│   └── build-mpv/            # скрипты pinned media dependencies
+├── docs/                     # архитектура, плеер, mobile, sources, routes и лицензии
 ├── assets/
 └── .github/workflows/ci.yml
 ~~~
 
-Каталоги <code>platform/android</code>, <code>platform/ios</code> и <code>platform/mobile</code> остались от прежнего прототипа GPUI Mobile. Текущие мобильные приложения — Compose и SwiftUI, указанные выше; именно их собирает актуальный workflow.
+В этом дереве указаны активные проекты. Прежние пути <code>platform/android</code>, <code>platform/ios</code> и <code>platform/mobile</code> от GPUI Mobile prototype отсутствуют в текущем <code>main</code>; не используйте их в инструкциях по сборке.
 
 ### Rust-ядро: <code>anilot-core</code>
 
@@ -513,9 +508,9 @@ AniLot-rewrite/
 
 ### Плеер: <code>anilot-player</code>
 
-Этот крейт содержит общее состояние воспроизведения и интеграцию с libmpv. Внутри находятся публичный контроллер, последовательная очередь команд, цикл событий, backend libmpv, модель сессии, настройки плеера, профили шейдеров, хранилище состояния, нативные desktop-поверхности и вывод кадров в память.
+Этот крейт содержит общее состояние воспроизведения и интеграцию с libmpv: публичный контроллер, последовательную очередь команд, event loop, backend, модель сессии, настройки, шейдеры, нативные desktop-плоскости и memory fallback.
 
-На desktop GPUI отображает кадры из рендерера в собственном окне. На Android и iOS <code>platform/ffi</code> предоставляет <code>PlayerHandle</code> и управляет временем жизни нативной видеоповерхности. Android передаёт <code>Surface</code> через JNI, iOS — <code>CAMetalLayer</code> через C-мост. Нативные указатели не передаются как обычные значения UniFFI.
+Desktop-вывод зависит от платформы: Win32/X11 underlay, Wayland <code>wl_subsurface</code> + EGL sink или macOS IOSurface/CVPixelBuffer в сцене GPUI. <code>ANILOT_SOFTWARE_VIDEO=1</code> принудительно включает memory fallback. На Android и iOS <code>platform/ffi</code> предоставляет <code>PlayerHandle</code> и управляет жизненным циклом native surface. Android передаёт <code>Surface</code> через JNI, iOS — <code>CAMetalLayer</code> через C-мост. Нативные указатели не передаются как обычные значения UniFFI.
 
 ### Мобильный нативный мост
 
@@ -525,10 +520,14 @@ AniLot-rewrite/
 
 Дополнительные документы:
 
+- [Индекс всей документации](docs/README.md)
 - [Общая архитектура и состояние репозитория](docs/ARCHITECTURE.md)
-- [Нативные мобильные клиенты](docs/NATIVE_MOBILE.md)
 - [Архитектура плеера и статус проверок](docs/PLAYER_ARCHITECTURE.md)
+- [Desktop-видеоплоскости без CPU-копий](docs/ZERO_COPY.md)
+- [План проверки на оборудовании](docs/HARDWARE_TEST_PLAN.md)
+- [Нативные мобильные клиенты](docs/NATIVE_MOBILE.md)
 - [Видеоисточники и работа резолверов](docs/SOURCES.md)
+- [Таблица маршрутов Anixart](docs/ANIXART_ROUTES.md)
 - [Структура страницы релиза](docs/RELEASE_PAGE.md)
 - [Сторонние компоненты и лицензии](docs/THIRD_PARTY.md)
 
@@ -590,9 +589,11 @@ Workflow <code>.github/workflows/ci.yml</code> запускается при pus
 
 Desktop-архивы содержат приложение, README, лицензию MIT и уведомления о сторонних компонентах. В Windows-архив включается <code>libmpv-2.dll</code>. Linux и macOS используют системную runtime-библиотеку libmpv.
 
-Android и iOS собираются отдельными заданиями в рамках общего release workflow.
+Android и iOS собираются отдельными заданиями, но оба job имеют `continue-on-error: true`; сбой мобильной сборки не блокирует desktop release. Для публикации требуются успешные core и desktop jobs, а мобильные артефакты прикладываются только при их наличии.
 
-Компиляция CI и smoke-тесты не равны ручной визуальной проверке на каждой видеокарте, прошивке Android и модели iPhone. Различия между FakeMpv-тестами, smoke-тестами настоящей libmpv и проверками на физических устройствах описаны в документе об архитектуре плеера.
+На момент обновления документации [CI run #47908597426](https://github.com/vilefex/AniLot-rewrite/actions/runs/47908597426) для source SHA `b436745012de80a53f48620343f60f9db8210ec5` успешно завершил core, Windows, Linux, macOS, Android и iOS jobs. Release job был пропущен: это push, а не version tag. Это только результат конкретного запуска.
+
+Real-libmpv smoke tests проверяют memory video output; они не проверяют визуально native planes в GPUI на реальном GPU. Компиляция CI и smoke-тесты не равны ручной проверке на каждой видеокарте, прошивке Android и модели iPhone. Различия между FakeMpv, smoke tests и проверками на физических устройствах описаны в документе об архитектуре плеера.
 
 ## Известные ограничения
 
@@ -605,7 +606,7 @@ Android и iOS собираются отдельными заданиями в �
 - iOS-артефакт CI — неподписанный IPA; перед установкой на устройство потребуется подпись.
 - PiP на Android реализован в коде, но требует проверки на реальных устройствах и разных версиях Android.
 - PiP на iOS не реализован.
-- GLSL-шейдеры Anime4K на desktop требуют дополнительный OpenGL-контекст. Если его создать не удалось, воспроизведение может продолжиться через программный рендерер без GLSL-шейдеров.
+- При отказе desktop native video plane воспроизведение переходит на memory fallback; GLSL-шейдеры в нём требуют рабочего offscreen OpenGL renderer. Если OpenGL недоступен, видео продолжает воспроизводиться без GLSL.
 - Текущий CI-артефакт macOS рассчитан на Intel x86_64; отдельной сборки Apple Silicon в workflow нет.
 - Внешние плееры различаются по поддержке заголовков, субтитров, передачи позиции, событий отметки просмотра и автоматического перехода к следующей серии.
 - Для мобильных проектов и сборки медиазависимостей нужны соответствующие нативные SDK; их нельзя собрать на любой ОС без дополнительной среды.

@@ -1,237 +1,155 @@
 # Встроенный плеер AniLot: архитектура и проверка
 
-Документ описывает текущую реализацию в <code>crates/anilot-player</code>, desktop UI, FFI и нативных Android/iOS клиентах. Важно различать наличие реализации в коде, прохождение Rust-тестов, smoke test настоящей libmpv и визуальную проверку на конкретном устройстве.
+Документ описывает реализацию в <code>crates/anilot-player</code>, desktop UI, FFI и мобильных клиентах. Код сверялся с source snapshot <code>b436745012de80a53f48620343f60f9db8210ec5</code> от 7 декабря 2026 года. Наличие реализации, прохождение CI и проверка на физическом устройстве — разные уровни доказательств.
 
-## Матрица компонентов и доказательств
+## Матрица реализации и проверок
 
-| Компонент | Состояние кода | Автоматическая проверка | Что это не доказывает |
+| Компонент | Реализация | Автоматическая проверка | Не доказывает |
 | --- | --- | --- | --- |
-| Core player: состояния, команды, события, позиции, настройки, AniSkip | Реализовано | FakeMpv integration tests и unit tests | Совместимость со всеми потоками и декодерами |
-| C API libmpv backend | Реализовано | Компиляция и smoke test настоящей libmpv в CI | Вывод в реальное окно на каждом GPU |
-| Desktop GPUI memory video output | Реализовано | Компиляция и проверка реальной libmpv, создающей кадры в памяти | Визуальные артефакты на любой конфигурации дисплея |
-| OpenGL offscreen renderer / Anime4K | Реализовано с software fallback | FakeMpv tests, проверки конфигурации/шейдеров | Производительность каждого драйвера |
-| Android PlayerHandle + JNI + SurfaceView | Реализовано | FFI Rust tests; APK собирается и структурно проверяется CI | Работу на физическом телефоне и PiP конкретной прошивки |
-| iOS PlayerHandle + CAMetalLayer + MPVKit | Реализовано | FFI Rust tests; unsigned IPA собирается/проверяется CI | Работу на физическом iPhone и стабильность MoltenVK на каждом устройстве |
-| Android PiP | Реализован в коде | Проверка логики состояния | Фактический UX на каждой версии Android |
-| iOS PiP | Не реализован | — | Не заявляется как функция |
+| Player state, команды, события, позиции, settings, AniSkip | Реализовано | FakeMpv/unit/integration tests | Совместимость со всеми реальными потоками |
+| C API backend libmpv | Реализовано | Compile checks и ignored smoke tests с настоящей libmpv | Вывод на каждом GPU/мониторе |
+| Windows native underlay | Реализовано | Compile/CI; hardware plan | D3D11/D3D11VA на всех драйверах |
+| Linux X11 native underlay | Реализовано | Логические тесты/compile | X11 stacking, PRIME и EGL на каждом DE |
+| Linux Wayland EGL sink | Реализовано | Renderer/pacer tests и compile | Каждый compositor и GPU |
+| macOS IOSurface sink | Реализовано в коде | Ring/fence tests и macOS-target compile | Metal hook на каждом Mac и под каждым capture utility |
+| Memory video fallback | Реализовано | FakeMpv и real-libmpv smoke | Производительность на конкретном CPU/GPU |
+| Android PlayerHandle/JNI/SurfaceView | Реализовано | FFI lifecycle tests; APK structural checks | Реальный playback/rotation/PiP на телефоне |
+| iOS PlayerHandle/C bridge/CAMetalLayer | Реализовано | FFI lifecycle tests; unsigned IPA checks | MoltenVK на каждом iPhone/iPad |
+| Android PiP | Реализовано в коде | Логика состояния | UX на всех версиях Android |
+| iOS PiP | Не реализовано | — | Не заявляется |
 
-На 6 декабря 2026 года GitHub Actions run [#47661085067](https://github.com/vilefex/AniLot-rewrite/actions/runs/47661085067) для main завершился успешно: core, Windows, Linux, macOS, Android и iOS jobs имеют conclusion success. Android и iOS jobs проверяют сборку и содержимое пакета; физическое устройство ими не тестируется. Этот снимок относится к SHA <code>a9255dba8247</code>, а не ко всем будущим коммитам.
+На момент обновления документа run [#47908597426](https://github.com/vilefex/AniLot-rewrite/actions/runs/47908597426) для <code>main</code> / source SHA <code>b436745012de80a53f48620343f60f9db8210ec5</code> завершил core, Windows, Linux, macOS, Android и iOS jobs с success. Release job skipped (push, не tag). В workflow Android и iOS помечены <code>continue-on-error: true</code>, поэтому успех одного общего workflow в будущем не гарантирует успех каждого mobile job.
 
-## Компоненты crate
-
-~~~text
-UI (GPUI / Jetpack Compose / SwiftUI)
-       │
-       ├── desktop: PlayerController напрямую
-       │
-       └── mobile: UniFFI PlayerHandle / JNI / C surface bridge
-                    │
-                    ▼
-            PlayerController
-                    │ команды в очередь
-                    ▼
-              MpvCommandQueue
-                    │
-                    ▼
-               MpvBackend
-                    │
-          ┌─────────┴──────────┐
-          ▼                    ▼
-       libmpv              FakeMpv
-          │               (тестовый backend)
-          ▼
-    mpv event loop ─────► PlayerSnapshot / PlayerEvent
-          │
-          └──────────────► VideoOutput / native surface
-~~~
-
-Основные модули:
-- <code>backend.rs</code> — backend trait, значения свойств/событий и renderer interfaces;
-- <code>commands.rs</code>, <code>queue.rs</code> — сериализация управляющих команд;
-- <code>controller.rs</code> — публичный неблокирующий API и потоки команд/events/video;
-- <code>core.rs</code> — состояние движка, snapshot, события, position store и retry logic;
-- <code>events.rs</code> — единственный потребитель <code>mpv_wait_event</code>, наблюдение свойств и публикация состояния;
-- <code>libmpv.rs</code> — C API wrapper, динамическая загрузка или статическая линковка;
-- <code>session.rs</code> — stream URL, headers, external subtitle tracks и локальные файлы;
-- <code>settings.rs</code> — hwdec, subtitle, quality, retry и platform options;
-- <code>state.rs</code> — states, tracks, snapshot, episode identity, skip/PiP state;
-- <code>shaders.rs</code> — встроенные профили Anime4K и совместимость;
-- <code>swvideo.rs</code> — вывод кадра в память;
-- <code>glctx.rs</code> — скрытые OpenGL contexts для offscreen renderer;
-- <code>surface.rs</code> — platform-native surface adapters.
-
-## Контроллер, очередь и event loop
-
-<code>PlayerController</code> — основной API для UI. Методы управления передают команды в последовательную очередь. Основные группы:
-- открыть/закрыть/повторить сессию, play/pause/stop;
-- точный и относительный seek, frame step/back-step;
-- скорость, громкость, mute;
-- выбор аудио-, subtitle- и video track, смена качества;
-- subtitle source, delay, scale, position;
-- аппаратное декодирование, shaders, AniSkip skip;
-- PiP state и shutdown.
-
-Отдельный event thread вызывает <code>mpv_wait_event</code>, наблюдает свойства, собирает изменения и формирует <code>PlayerSnapshot</code> и <code>PlayerEvent</code>. Обычные обновления сгруппированы примерно до 10 публикаций в секунду; важные переходы (смена файла, ошибка, завершение, смена PiP) публикуются сразу. Snapshot — обработанная модель плеера и может кратковременно отставать от внутренних mpv properties.
-
-Позиция сохраняется с ограничением частоты во время воспроизведения, при паузе и закрытии. Player сохраняет session identity; события старой серии фильтруются, чтобы завершение предыдущего файла не отметило просмотренной следующую серию.
-
-### Состояния и события
-
-Текущее состояние выводится из свойств mpv: <code>Idle</code>, <code>Loading</code>, <code>Buffering</code>, <code>Playing</code>, <code>Paused</code>, <code>Seeking</code>, <code>Ended</code>, <code>Error</code>.
-
-События включают изменение snapshot/track list, ошибку и retry, AniSkip skip, порог «просмотрено», окончание файла и возможность перехода к следующей серии.
-
-<code>session_id</code> возрастает при новой playback session, retry или переключении качества. Episode events дополнительно содержат идентичность релиза/источника/позиции серии. Android использует <code>WatchedTracker</code> и <code>AutoNextGuard</code>; iOS применяет аналогичную защиту от повторной обработки. Результат асинхронной загрузки следующей серии игнорируется, если за время запроса открыта другая серия/сессия или экран уже закрыт.
-
-## Desktop: видео внутри окна GPUI
-
-Текущий desktop путь не использует нативное дочернее окно mpv как основной способ отображения. <code>InitOptions::software_video</code> включает libmpv output <code>vo=libmpv</code>; render API возвращает кадры BGRA в память. <code>VideoOutput</code> хранит последний кадр и сигнализирует о новом изображении. GPUI забирает кадр при paint и отображает его обычным изображением внутри того же окна.
+## Слои и потоки
 
 ~~~text
-libmpv render API
-      │
-      ▼
-VideoOutput (последний BGRA frame, ограниченный размер)
-      │ take_frame()
-      ▼
-GPUI paint → RenderImage
+Desktop GPUI ───────────────┐
+Android / iOS → FFI ────────┤
+                            ▼
+                     PlayerController
+                            │
+                    serial command queue
+                            │
+                         MpvBackend
+                       /           \
+                  libmpv          FakeMpv
+                     │
+              mpv event thread
+                     │
+         PlayerSnapshot / PlayerEvent
+                     │
+        native video output / memory fallback
 ~~~
 
-Свойства реализации:
-- размер целевого кадра подстраивается под video area и ограничивается 1920×1080;
-- масштабирование выполняет libmpv;
-- кадры, которые UI не успел показать, могут заменяться более новым кадром, поэтому очередь не накапливает бесконечную задержку;
-- альфа-канал приводится к непрозрачному;
-- UI не вызывает mpv из render callback: команды и события идут через controller/event channels;
-- нет конфликта отдельного native child window с GPUI surface в основном пути; controls могут быть поверх видео;
-- стандартный путь не требует передавать HWND/X11 child window; Wayland и macOS используют тот же memory output.
+Ключевые файлы:
+- <code>backend.rs</code> — backend trait, event/property types и render interfaces;
+- <code>commands.rs</code>, <code>queue.rs</code> — последовательная очередь команд;
+- <code>controller.rs</code> — API, конфигурация libmpv, video threads и shutdown;
+- <code>core.rs</code> — engine state, snapshot, позиция, retry и user pause;
+- <code>events.rs</code> — единственный consumer <code>mpv_wait_event</code>;
+- <code>libmpv.rs</code> — C API binding и dynamic/static linking;
+- <code>session.rs</code> — URL, HTTP headers, subtitles, quality и episode identity;
+- <code>settings.rs</code> — hwdec, subtitles, retry и platform options;
+- <code>state.rs</code> — playback states, snapshot, tracks и event models;
+- <code>shaders.rs</code> — Anime4K profiles и shader compatibility;
+- <code>plane/</code> — desktop GPU sinks, ring buffer и pacing;
+- <code>surface.rs</code> — Win32/X11 native surface adapters;
+- <code>swvideo.rs</code> — BGRA memory output для fallback.
 
-### OpenGL и Anime4K
+Методы <code>PlayerController</code> не должны вызывать длительную работу в UI callback: они ставят команды в очередь. Управление включает open/play/pause/stop/retry, seek/frame stepping, speed/volume/mute, audio/video/subtitle tracks, качество, subtitle delay/scale/position, shaders, hwdec, AniSkip и shutdown.
 
-GLSL-шейдеры исполняются GPU renderer, поэтому контроллер может попробовать дополнительный offscreen OpenGL путь:
-1. В отдельном video thread создаётся platform context.
-2. libmpv render API выводит кадр во внеэкранный FBO.
-3. Кадр читается в память и передаётся в общий <code>VideoOutput</code>.
-4. GPUI рисует изображение тем же способом, что и software fallback.
+Отдельный event thread читает mpv events и свойства, формируя <code>PlayerSnapshot</code> и <code>PlayerEvent</code>. Snapshot может кратковременно отставать от внутренних свойств mpv.
 
-Контексты:
-- Linux: EGL surfaceless/pbuffer;
-- Windows: WGL;
-- macOS: CGL.
+### Пауза, события и смена серии
 
-Если контекст, FBO или mpv GL renderer недоступен, плеер автоматически остаётся на программном рендерере. Видео остаётся доступно, но GLSL/Anime4K недоступны. <code>ANILOT_SOFTWARE_VIDEO=1</code> отключает попытку GPU renderer; отсутствие этой переменной разрешает её попробовать. Успешное создание контекста не означает, что конкретная видеокарта протестирована.
+- <code>PlayerController::user_paused()</code> запоминает намерение пользователя при обработке Play/Pause/TogglePause и frame-step команд. Пауза не выводится только из snapshot: <code>Seeking</code> или <code>Buffering</code> может временно заменить обычное <code>Paused</code>.
+- Desktop <code>drain_player_events</code> обрабатывает всю накопленную очередь за проход. События <code>EndReached</code> и фатальная <code>PlaybackError</code> не теряются рядом с более поздними snapshot events.
+- Каждое новое открытие серии/смена качества вызывает <code>PlaneShared::begin_playback()</code>; старый frame state сбрасывается, до первого кадра новой серии изображение предыдущей серии не должно показываться.
+- События связываются с session/episode identity. Мобильные модели защищают watched/auto-next от повторной обработки и событий прежней серии.
+- Позиция сохраняется локально; точность внешнего плеера зависит от того, отдаёт ли он состояние AniLot.
 
-### Аппаратное декодирование
+## Desktop: native video planes
 
-Опция hwdec зависит от платформы и сборки libmpv. Desktop использует copy-based варианты, потому что кадры переходят между libmpv и GPUI через память; это не zero-copy GPU interop. При отсутствии подходящего декодера mpv может перейти на software decode. Наличие настройки не гарантирует hardware decode на любой машине.
+| Платформа | Реализация | Режим |
+| --- | --- | --- |
+| Windows | Win32 <code>WS_POPUP</code> окно-подложка под GPUI; HWND передаётся в libmpv через <code>wid</code> | <code>PlaneKind::Underlay</code>, mpv управляет D3D11 output |
+| Linux X11 | X11 <code>override_redirect</code> окно ниже GPUI; XID передаётся через <code>wid</code> | <code>PlaneKind::Underlay</code>, mpv управляет X11/EGL output |
+| Linux Wayland | <code>wl_subsurface</code> и EGL window/context | <code>PlaneKind::Sink</code>, render API mpv; GPUI задаёт pacing |
+| macOS | OpenGL sink пишет NV12 в IOSurface/CVPixelBuffer; GPUI отображает surface в своей сцене | <code>PlaneKind::Sink</code>, render API mpv и host pacing |
 
-## Android: SurfaceView и JNI
+На Windows/X11/Wayland native video находится под прозрачным окном приложения; controls и панели рисуются поверх. macOS передаёт <code>CVPixelBuffer</code> в сцену GPUI через <code>paint_surface</code>.
 
-Compose PlayerActivity отображает libmpv в Android <code>SurfaceView</code>. <code>platform/ffi/src/player.rs</code> держит <code>PlayerHandle</code> и объект <code>Surface</code> через JNI GlobalRef. Android mpv instance создаётся с <code>vo=null</code>, пока нет готовой поверхности; после <code>surfaceCreated</code> видеовыход подключается, размер обновляется через <code>android-surface-size</code>.
+### Wayland/EGL pacing
 
-Жизненный цикл:
-1. <code>surfaceCreated</code> фиксирует sequence/generation и передаёт поверхность в attach.
-2. Attach сериализован относительно detach/resize/close.
-3. При <code>surfaceDestroyed</code> увеличивается sequence; поздний attach устаревшей поверхности отклоняется.
-4. Native surface не освобождается, пока mpv не подтвердил выключение VO через <code>current-vo</code>.
-5. Если команда отключения отклонена, свойство нельзя прочитать или истёк timeout, применяется hard reset: сначала <code>mpv_terminate_destroy</code>, затем освобождаются все native tokens.
-6. При следующем attach ожидающая сессия может перезапуститься с сохранённой точкой и пользовательской паузой.
+Wayland sink создаёт <code>wl_subsurface</code>, <code>wl_egl_window</code> и EGL context в render thread. Версия OpenGL запрашивается несколькими вариантами и проверяется по фактическому <code>GL_VERSION</code>. Ресурсы уничтожаются в согласованном порядке: EGL context → EGL surface → wl_egl_window → wl_subsurface → wl_surface.
 
-Это строже, чем «подождать фиксированное время и освободить Surface»: задержка сама по себе не подтверждает, что нативный декодер перестал обращаться к объекту. Цена аварийного сценария — возможный перезапуск сессии.
+Для host-paced sink <code>Window::on_next_frame</code> запускает один проход render API: update → render → report_swap. Pacer оценивает частоту дисплея по host frame intervals и передаёт <code>display-fps-override</code> в mpv. На паузе поток засыпает; он просыпается от события mpv или нового опубликованного кадра.
 
-Android PiP: код проверяет системную возможность, вызывает вход в Picture-in-Picture и передаёт active/supported state в PlayerHandle. UI controls адаптируются к pip mode. Автоматические тесты покрывают логику передачи состояния и часть переходов, но не реальный системный PiP на устройствах.
+### macOS: IOSurface и Metal completion
 
-## iOS: CAMetalLayer и MPVKit
+На macOS OpenGL render API записывает NV12 в IOSurface/CVPixelBuffer. Кольцо содержит шесть слотов. <code>glFinish</code> завершает запись OpenGL до передачи буфера, но не подтверждает завершение чтения Metal.
 
-SwiftUI player предоставляет <code>CAMetalLayer</code>; Rust получает его через C ABI. Swift <code>PlayerModel</code> удерживает активный layer сильной ссылкой и не освобождает его, пока libmpv может выполнять render. При уходе в background отключается video track (<code>vid=no</code>), но audio session может продолжать воспроизведение. При возвращении видеовыход подключается обратно и сохраняет состояние pause.
+<code>plane/macos/completion.rs</code> перехватывает <code>-[MTLCommandBuffer commit]</code> для класса command buffer, используемого устройством. Перед commit на тот же buffer добавляется <code>addCompletedHandler</code>; handler по завершении GPU подтверждает показанные sequence numbers через <code>Fences::complete_through</code>. Буфер переиспользуется только после такого подтверждения. Если свободного буфера нет, кадр пропускается; принудительного освобождения по таймеру больше нет.
 
-При пересоздании SwiftUI view новый layer подключается только после отсоединения старого. Неподтверждённый layer сохраняется до закрытия mpv. При повороте/изменении размера вызывается reconfigure на том же CAMetalLayer, чтобы MoltenVK/libmpv перечитал drawable size, а не пересоздавать всю playback session.
+Хук проверяется пустым Metal command buffer при установке. Если перехват не установился/не вызывается, plane не запускается. Если подтверждения останавливаются во время работы, после <code>STALL_TICKS = 240</code> plane отказывает и происходит memory fallback. <code>IOSurfaceIsInUse</code> — диагностическая информация, не GPU fence. Реальную работу под Metal HUD/frame capture следует проверить отдельно: такие утилиты могут использовать другой класс command buffer.
 
-MPVKit 0.40.0 используется через локальный Swift Package; render path — Vulkan поверх MoltenVK, а не native Metal VO mpv. Статическая линковка имеет отдельные требования к лицензии и распространению (см. <code>THIRD_PARTY.md</code>). iOS PiP в текущем приложении не реализован.
+### Fullscreen и прозрачное окно
 
-## Сессии, AniSkip и синхронизация с Anixart
+Видеоплоскость располагается под прозрачным окном. В fullscreen корневой GPUI view не должен заливать окно чёрным, иначе он перекроет изображение. <code>app.rs</code> проверяет <code>plane_host::hole_active()</code> и не рисует этот фон, пока underlay/sink требует прозрачную область.
 
-### Сессия потока
+## Memory fallback
 
-<code>PlayerSession</code> содержит URL, заголовки, имя, данные серии, варианты качества и внешние субтитры. HTTP headers передаются libmpv через referrer/user-agent/http-header-fields. Заголовки валидируются, CR/LF отвергаются; debug output не должен раскрывать их значения. Логи mpv редактируются перед показом UI.
+<code>ANILOT_SOFTWARE_VIDEO=1</code> принудительно отключает desktop native planes и запускает memory output. Для memory route libmpv использует <code>vo=libmpv</code>, отдаёт BGRA кадры в <code>VideoOutput</code>, а GPUI показывает их как RenderImage.
 
-Для локальных файлов создаётся локальная сессия без сетевых заголовков. Смена качества может перезапустить поток с прежней позиции. Выбор внешнего плеера не даёт AniLot гарантированно знать текущую позицию или факт окончания серии.
+Порядок попыток memory renderer:
+1. Если разрешён GPU renderer, создаётся offscreen OpenGL context и libmpv render API рисует в буфер; этот путь позволяет GLSL shaders.
+2. Если контекст или GPU renderer недоступен, остаётся software renderer; GLSL shaders недоступны.
 
-### AniSkip
+Memory route требует передачи кадров в память, поэтому для аппаратного декодера используется подходящий <code>*-copy</code> mode. При сбое создания Wayland/macOS sink контроллер сообщает причину через <code>plane_fallback()</code> и пробует memory output. При отказе активной PlaneShared (30 последовательных sink failures) desktop host отключает native planes до конца запуска и открывает текущую серию заново с последней позицией и user pause. Windows/X11 underlay создаётся через <code>wid</code>; если native surface или запуск mpv не удались, desktop UI может повторить открытие без неё.
 
-Core сопоставляет релиз Anixart с записью Shikimori, получает MyAnimeList ID и запрашивает интервалы AniSkip. Неоднозначный match не выбирается наугад. Player переводит интервалы в сегменты и позволяет вручную или автоматически пропустить текущий сегмент, если включена соответствующая настройка. Один и тот же сегмент не должен срабатывать повторно при возврате на прежнюю позицию.
+Отказ видеовыхода внутри уже работающей Windows/X11 <code>wid</code> цепочки не равен отказу PlaneShared; автоматическое переключение на memory output в этой ситуации не гарантируется.
 
-### Прогресс и следующая серия
+## Android: JNI и SurfaceView
 
-Player сохраняет позицию локально и посылает события просмотра по идентичности серии. Desktop использует playback callbacks; Android и iOS — native callbacks. Для внешних плееров эти функции ограничены тем, что сообщает внешнее приложение.
+Android <code>PlayerActivity</code> показывает видео через <code>SurfaceView</code>. <code>PlayerNative</code> загружает <code>libmpv</code> до <code>anilot_ffi</code>; JNI держит <code>GlobalRef</code> на Surface. <code>surfaceCreated</code> фиксирует sequence counter, который не позволяет позднему attach использовать объект, уже уничтоженный callback-ом. При attach mpv подключает Surface; при detach выставляет <code>vo=null</code> и ждёт подтверждения через <code>current-vo</code>.
 
-## Настройки и шейдеры
+Таймаут — 1500 мс и не считается подтверждением освобождения. Если mpv не отпустил surface, FFI выполняет hard reset, уничтожает mpv и только затем освобождает native token. При следующем attach сессия может восстановиться с сохранённой точкой и pause state.
 
-Player settings хранятся локально и объединяют общие playback preferences из core Settings с параметрами libmpv:
-- hwdec mode и platform-specific fallbacks;
-- поведение при ошибке и повтор;
-- параметры скорости/громкости;
-- subtitle scale, delay, position и связанные defaults;
-- профили шейдеров и пользовательские пути.
+Android native setup также:
+- передаёт application context для FFmpeg/MediaCodec/AudioTrack;
+- создаёт PEM CA bundle из AndroidCAStore и указывает его через <code>ANILOT_CA_FILE</code>, поскольку bundled Mbed TLS не подхватывает system trust store автоматически;
+- использует arm64-v8a native libraries в текущем APK.
 
-Anime4K v4.0.1 profiles Mode A/B/C (Fast/HQ) берутся из upstream release script с проверкой SHA-256. Shader files валидируются перед использованием. Таблица совместимости может возвращать Supported, Heavy или Unverified. Unverified не означает «работает»; Supported означает отсутствие известного ограничения в таблице, а не подтверждённый тест на текущем GPU. HQ профили могут быть тяжёлыми на мобильных GPU, OpenGL ES и MoltenVK.
+Android PiP реализован в коде, но требует проверки на физических устройствах. iOS PiP не реализован.
 
-## Тестирование
+## iOS: CAMetalLayer / MPVKit
 
-### Автоматические тесты
+SwiftUI player предоставляет <code>CAMetalLayer</code>, передаваемый в Rust через C bridge. <code>PlayerModel</code> удерживает слой сильной ссылкой; новый слой подключается только после подтверждённого detach предыдущего. Если отпускание не подтверждено, старый слой удерживается до завершения mpv shutdown.
+
+При rotation/resize выполняется reconfigure на том же layer, чтобы MoltenVK перечитал drawable size без полной смены playback session. При background видеодорожка отключается через <code>vid=no</code>, звук может продолжаться; при foreground видео подключается обратно. MPVKit 0.40.0 статически связывается для iOS и использует Vulkan через MoltenVK, а не native Metal VO mpv. CI IPA неподписан.
+
+## Настройки
+
+Настройки player включают hwdec mode, поведение при ошибке/retry, скорость и громкость, аудио/субтитровые дорожки, subtitle delay/scale/position, ASS style/font directory, shader profiles и custom GLSL files. Параметр hwdec не гарантирует hardware decode: результат зависит от кодека, потока, сборки libmpv, GPU и драйвера. <code>*-copy</code> означает копирование кадров в память и не эквивалентен zero-copy пути.
+
+## Автоматические проверки
 
 ~~~bash
 cargo test -p anilot-player --features testing
 cargo test --manifest-path platform/ffi/Cargo.toml
-
-# Реальная libmpv; требует совместимую библиотеку и настройку окружения
 ANILOT_LIBMPV_TEST=1 cargo test -p anilot-player --test libmpv_smoke -- --ignored --nocapture --test-threads=1
 ~~~
 
-В репозитории есть FakeMpv suite, тесты настроек/шейдеров/video output, FFI lifecycle tests и ignored real-libmpv smoke tests. FakeMpv проверяет поведение контроллера без настоящего C engine. Smoke tests проверяют настоящую libmpv, включая загрузку/seek/shutdown и кадры в памяти, но не оценивают картинку в пользовательском окне на реальной видеокарте.
+FakeMpv покрывает state machine и команды без настоящего libmpv. Ring/fence tests моделируют GPU completion, пропуск кадров, out-of-order completions и смену playback generation. FFI tests проверяют surface attach/detach/resize/close и аварийный hard-reset contract. Ignored <code>libmpv_smoke</code> запускается в CI на Linux core и в desktop Windows/Linux/macOS jobs. Smoke test проверяет реальный libmpv и memory output; он не проверяет native plane на мониторе.
 
-В актуальном CI real-libmpv smoke test выполняется на Linux core job и в desktop matrix для Windows/Linux/macOS. Android и iOS jobs проверяют сборку/структуру нативных приложений, но не запускают player на физическом телефоне.
+## Что не подтверждено без ручного теста
 
-### Что не подтверждено
+- Windows D3D11/native underlay на разных GPU и гибридных ноутбуках.
+- X11 stacking/transparent window, VA-API/NVDEC, PRIME и несколько мониторов.
+- Wayland sub-surface/EGL на разных compositor, включая fractional scaling и fullscreen.
+- macOS IOSurface completion fences на реальном Mac, включая Metal HUD/frame capture.
+- Frame pacing, tearing, latency и производительность на каждом декодере.
+- Android Surface recreation, PiP, audio focus и playback на каждой прошивке.
+- iOS CAMetalLayer/MoltenVK на всех моделях iPhone/iPad.
 
-- Визуальный вывод desktop окна на всех DE/compositors, GPU и драйверах.
-- Производительность и отсутствие frame drops на всех аппаратных декодерах.
-- Anime4K качество/скорость на каждой видеокарте; программный fallback не поддерживает GLSL.
-- Android Surface rotation/PiP/audio focus на каждой версии Android и vendor firmware.
-- iOS CAMetalLayer/MoltenVK behavior на всех iPhone/iPad и simulator combinations.
-- iOS PiP — не реализован.
-- Hardware decoding зависит от конкретной сборки libmpv, codec/stream и устройства.
-
-## Ручной чек-лист
-
-### Desktop
-- Открыть HTTPS MP4 и HLS stream; проверить play/pause/seek, выбор качества и дорожек.
-- Проверить переход на следующую/предыдущую серию и восстановление позиции после закрытия.
-- Сравнить software output и OpenGL renderer; убедиться, что fallback продолжает воспроизведение без shaders.
-- Проверить Anime4K Fast/HQ, отсутствующие/несовместимые shader files и отключённый OpenGL.
-- Проверить fullscreen, controls overlay и resize окна на разных compositor/GPU.
-
-### Android (физическое arm64 устройство)
-- Запуск встроенного player, HTTPS/HLS stream и локальной загруженной серии.
-- Поворот экрана, resize/recreate Surface, быстрое закрытие и повторное открытие.
-- Home → PiP → возврат, закрытие PiP, смена серии из живого Activity.
-- Три последовательных автоперехода; отметить просмотренной именно проигранную серию.
-- Проверить аппаратное декодирование, audio/subtitle tracks, seek gestures и fallback на внешний плеер.
-- Проверить network errors и Android logcat tag <code>AniLot-mpv</code>.
-
-### iOS (физический iPhone/iPad)
-- Воспроизведение, смена треков/качества, seek и локальные файлы.
-- Background/foreground и блокировка/разблокировка; звук/позиция и пользовательская пауза сохраняются ожидаемым образом.
-- Поворот, обновление размера CAMetalLayer, пересоздание SwiftUI view и завершение PlayerModel.
-- Последовательное переключение серий, watched threshold, auto-next и AniSkip.
-- Проверить внешние VLC/Outplayer/nPlayer и share sheet.
-
-Добавляйте результаты в этот документ только после фактической проверки на обозначенном устройстве и конфигурации.
-
-## Короткая диагностика
-
-- **Библиотека не найдена:** проверить наличие нужной libmpv рядом с приложением или в системном loader path; на Android — ABI и полный набор jniLibs; на iOS — MPVKit/XCFramework и статическую линковку.
-- **Android missing symbol / UnsatisfiedLinkError:** проверить, что <code>libc++_shared.so</code> взята из NDK, которым собран mpv-android, а не заменена более старой libc++ из другого NDK. Build script проверяет необходимые symbols.
-- **Чёрный кадр на desktop:** проверить real-libmpv smoke test, выбранный output path и OpenGL logs; попробовать <code>ANILOT_SOFTWARE_VIDEO=1</code>, чтобы отключить дополнительный OpenGL shader path.
-- **Anime4K недоступен:** проверить, что OpenGL renderer создан и <code>gpu_video()</code> возвращает true; программный fallback не исполняет GLSL.
-- **Android Surface приводит к hard reset:** это защитный fallback при неподтверждённом release; исследуйте логи и lifecycle event, не удаляя confirmation checks.
+Пошаговый чек-лист: [HARDWARE_TEST_PLAN.md](HARDWARE_TEST_PLAN.md). Заполняйте таблицу результатов только после фактической проверки на конкретном устройстве и конфигурации.
