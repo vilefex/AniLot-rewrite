@@ -990,7 +990,8 @@ impl PlaneRenderer for LibPlaneRenderer {
     }
 
     fn render(&mut self, w: u32, h: u32) -> std::result::Result<PlaneFrame, RenderError> {
-        // Ошибки приёмника (контекст, буферы, показ) и ошибки libmpv различаются: «кадра ещё нет» — норма, сбой GPU — нет.
+        // «Кадра ещё нет» определяет `mpv_render_context_update` (флаг кадра в цикле `plane::run`), а не результат рендера:
+        // сюда мы попадаем, только когда кадр есть. Поэтому и ошибка приёмника, и отрицательный код libmpv - настоящие сбои.
         self.sink.make_current().map_err(RenderError::Sink)?;
         // `None` — все буферы ещё читает показ: кадр пропускается, libmpv не вызывается (его кадр остаётся в очереди).
         let Some(t) = self.sink.begin(w, h).map_err(RenderError::Sink)? else {
@@ -1007,7 +1008,9 @@ impl PlaneRenderer for LibPlaneRenderer {
         ];
         let code = unsafe { (self.fns.render)(self.ctx, params.as_mut_ptr()) };
         if code < 0 {
-            return Err(RenderError::NoFrame(PlayerError::Mpv(format!("mpv_render_context_render: {code}"))));
+            // Отрицательный код - ошибка рендера, а не «нет кадра»: она считается в серии сбоев плоскости (`plane::run`)
+            // и при повторении запускает запасной вывод через память.
+            return Err(RenderError::Sink(PlayerError::Mpv(format!("mpv_render_context_render: {code}"))));
         }
         self.sink.end().map_err(RenderError::Sink)
     }

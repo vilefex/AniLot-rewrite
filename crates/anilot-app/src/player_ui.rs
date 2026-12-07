@@ -149,6 +149,20 @@ pub struct EmbeddedPlayer {
     ui_shown: bool,
     /// Видео рисует GPU-рендерер (OpenGL): шейдеры доступны.
     gpu: bool,
+    /// Пользователь поставил паузу. Обновляется по снимкам (`track_pause`) и переживает перемотку на паузе, когда
+    /// состояние временно `Seeking`; нужно, чтобы при переходе на запасной вывод воспроизведение не возобновилось.
+    paused: bool,
+}
+
+impl EmbeddedPlayer {
+    /// Запоминает состояние паузы по последнему снимку: `Paused` / `Playing` меняют его, переходные состояния - нет.
+    fn track_pause(&mut self) {
+        match self.snap.state {
+            PlaybackState::Paused => self.paused = true,
+            PlaybackState::Playing => self.paused = false,
+            _ => {}
+        }
+    }
 }
 
 /// Область видео: размер в физических пикселях сообщается libmpv, фокус забирается для клавиатуры, кадр рисуется как картинка.
@@ -206,6 +220,12 @@ impl AniLotApp {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn launch_builtin(&mut self, media: ResolvedMedia, url: String, title: String, start: f64, speed: f32, subs: Vec<String>, markers: Option<SkipMarkers>, track: Track, cx: &mut Context<Self>) {
+        self.launch_builtin_inner(media, url, title, start, speed, subs, markers, track, false, cx);
+    }
+
+    /// То же, что `launch_builtin`, но с признаком паузы: запасной вывод после отказа видеоплоскости продолжает серию на паузе.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn launch_builtin_inner(&mut self, media: ResolvedMedia, url: String, title: String, start: f64, speed: f32, subs: Vec<String>, markers: Option<SkipMarkers>, track: Track, paused: bool, cx: &mut Context<Self>) {
         // Предыдущая серия (автопереход, смена качества) освобождается раньше, чем создаётся новая.
         self.close_embedded(cx);
 
@@ -262,6 +282,7 @@ impl AniLotApp {
             last_activity: Instant::now(),
             ui_shown: true,
             gpu: false,
+            paused,
         });
         if !matches!(self.stack.last(), Some(Screen::Video)) {
             self.stack.push(Screen::Video);
@@ -304,14 +325,24 @@ impl AniLotApp {
         if emb.generation != generation {
             return false; // этот цикл опроса принадлежит закрытому плееру
         }
+        // Состояние паузы фиксируется на каждом опросе: к моменту отказа плоскости оно уже известно, даже если идёт перемотка.
+        emb.track_pause();
         // Видеоплоскость отказала на ходу (повторные сбои EGL/OpenGL/IOSurface): плеер не должен замереть — серия
         // открывается заново с текущей позиции, уже через память.
         let plane_failure = emb.slot.borrow().plane.as_ref().and_then(|p| p.failure());
         if let Some(reason) = plane_failure {
             crate::plane_host::disable(&reason);
-            let (fb, pos, track) = (emb.fallback.clone(), emb.snap.position, emb.track);
+            // Самые свежие снимки: пользователь мог нажать паузу между опросами. Серия откроется на паузе, если она стояла.
+            if let Some(rx) = &emb.events {
+                let latest = rx.try_iter().filter_map(|ev| if let PlayerEvent::Snapshot(s) = ev { Some(s) } else { None }).last();
+                if let Some(s) = latest {
+                    emb.snap = s;
+                }
+            }
+            emb.track_pause();
+            let (fb, pos, track, paused) = (emb.fallback.clone(), emb.snap.position, emb.track, emb.paused);
             let start = if pos > 1.0 { pos } else { fb.start };
-            self.launch_builtin(fb.media, fb.url, fb.title, start, fb.speed, fb.subs, fb.markers, track, cx);
+            self.launch_builtin_inner(fb.media, fb.url, fb.title, start, fb.speed, fb.subs, fb.markers, track, paused, cx);
             return false; // `launch_builtin` запустил новые циклы опроса
         }
         if emb.controller.is_none() && !emb.creating && emb.error.is_none() {
@@ -373,8 +404,11 @@ impl AniLotApp {
                     emb.creating = false;
                     match result {
                         Ok(ctl) => {
-                            // Плоскость запрашивалась, но плеер работает через память: интерфейс перестаёт держать «дыру».
-                            let plane_unused = emb.slot.borrow().plane.is_some() && ctl.plane().is_none();
+                            // Поверхность нужна, если кадры идут через `PlaneShared` (macOS, Wayland) ИЛИ mpv рисует прямо в нативное
+                            // окно (`wid`, Windows и X11): тогда нет ни плоскости, ни видео в памяти. Освобождать можно, только когда
+                            // плеер работает через память, иначе уничтожится поверхность, которой ещё пользуется libmpv.
+                            let surface_in_use = ctl.plane().is_some() || ctl.video().is_none();
+                            let plane_unused = emb.slot.borrow().plane.is_some() && !surface_in_use;
                             if plane_unused {
                                 if let Some(reason) = ctl.plane_fallback() {
                                     eprintln!("anilot: видеоплоскость не создана ({reason}); вывод через память");
@@ -400,6 +434,13 @@ impl AniLotApp {
                                 }
                             }
                             emb.controller = Some(ctl);
+                            // `open` в движке завершается командой `pause=no`, поэтому пауза ставится следующей командой очереди,
+                            // уже после открытия: серия, прерванная на паузе (отказ видеоплоскости), остаётся на паузе.
+                            if emb.paused && emb.error.is_none() {
+                                if let Some(c) = &emb.controller {
+                                    let _ = c.pause();
+                                }
+                            }
                         }
                         Err(e) => emb.error = Some(format!("Не удалось запустить встроенный плеер: {e}")),
                     }

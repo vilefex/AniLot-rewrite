@@ -109,9 +109,11 @@ pub trait PlaneRenderer: Send {
 /// Почему кадр не нарисован. Различие нужно, чтобы не путать «ещё нет кадра» с поломкой приёмника.
 #[derive(Debug)]
 pub enum RenderError {
-    /// libmpv нечего рисовать (файл ещё не открыт, видеодорожки нет) — ожидаемо, плоскость исправна.
+    /// Приёмник сообщил, что кадра нет (не ошибка, плоскость исправна). libmpv так больше не классифицируется: «нет кадра»
+    /// определяет `mpv_render_context_update`, а отрицательный результат `mpv_render_context_render` - это [`RenderError::Sink`].
     NoFrame(PlayerError),
-    /// Сбой приёмника: EGL/OpenGL/IOSurface. Повторяющийся сбой означает, что плоскость неработоспособна.
+    /// Сбой отрисовки: EGL/OpenGL/IOSurface либо ошибка `mpv_render_context_render`. Повторяющийся сбой означает, что
+    /// плоскость неработоспособна, и хост переходит на вывод через память.
     Sink(PlayerError),
 }
 
@@ -275,6 +277,9 @@ pub fn create_sink(shared: &Arc<PlaneShared>) -> Result<Box<dyn GlSink>> {
 pub fn run(mut renderer: Box<dyn PlaneRenderer>, shared: Arc<PlaneShared>, stop: Arc<AtomicBool>, set_display_fps: impl Fn(f64)) {
     let mut reported_error = false;
     let mut sink_failures = 0u32;
+    // До первого кадра libmpv рисовать нечего: `mpv_render_context_render` без видео может вернуть ошибку, а ошибка рендера -
+    // сбой плоскости. Принудительные проходы (первый размер, видимость) начинаются только после первого флага кадра.
+    let mut frame_seen = false;
     while !stop.load(Ordering::Acquire) {
         let turn = shared.pacer.wait_turn(Duration::from_millis(100));
         if turn == Turn::Closed {
@@ -290,8 +295,14 @@ pub fn run(mut renderer: Box<dyn PlaneRenderer>, shared: Arc<PlaneShared>, stop:
         }
         let flags = renderer.update();
         let pending = shared.pacer.take_update();
+        frame_seen |= flags & RENDER_UPDATE_FRAME != 0;
         let rect = shared.rect();
         if rect.w == 0 || rect.h == 0 || !shared.visible() {
+            continue;
+        }
+        // Кадра от libmpv ещё не было - рисовать нечего (см. `frame_seen`).
+        if !frame_seen {
+            shared.pacer.note_rendered(false);
             continue;
         }
         if flags & RENDER_UPDATE_FRAME == 0 && !pending && !forced {
@@ -401,7 +412,8 @@ mod tests {
         let shared = PlaneShared::new(NativeParent::AppKit);
         assert_eq!(shared.pacer.mode(), PaceMode::Host);
         shared.set_rect(Rect { x: 0, y: 0, w: 640, h: 360 }, 1.0);
-        let (renders, swaps, flag) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        // Флаг кадра выставлен сразу: libmpv уже сообщил о кадре, поэтому первый (принудительный) проход рисует.
+        let (renders, swaps, flag) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(true)));
         let mock = Mock { renders: renders.clone(), swaps: swaps.clone(), frame_flag: flag.clone() };
         let stop = Arc::new(AtomicBool::new(false));
         let (sh, st) = (shared.clone(), stop.clone());
@@ -553,6 +565,31 @@ mod tests {
         }));
         h.join().unwrap();
         assert!(shared.failure().unwrap().contains("EGL"));
+    }
+
+    #[test]
+    fn nothing_is_rendered_before_libmpv_reports_a_frame() {
+        // Принудительные проходы (первый размер, видимость) без кадра от libmpv не вызывают `render`: его отрицательный
+        // результат считается сбоем плоскости, а до первого кадра он возможен.
+        let shared = PlaneShared::new(NativeParent::AppKit);
+        shared.set_rect(Rect { x: 0, y: 0, w: 64, h: 64 }, 1.0);
+        let (renders, flag) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let mock = Mock { renders: renders.clone(), swaps: Arc::new(AtomicUsize::new(0)), frame_flag: flag.clone() };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sh, st) = (shared.clone(), stop.clone());
+        let h = std::thread::spawn(move || run(Box::new(mock), sh, st, |_| {}));
+        for _ in 0..5 {
+            after_render(&shared);
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert_eq!(renders.load(Ordering::Acquire), 0, "libmpv не сообщал о кадре - render не вызывается");
+        flag.store(true, Ordering::Release);
+        shared.pacer.mpv_wake();
+        after_render(&shared);
+        assert!(wait_for(|| renders.load(Ordering::Acquire) >= 1));
+        stop.store(true, Ordering::Release);
+        shared.pacer.close();
+        h.join().unwrap();
     }
 
     #[test]
