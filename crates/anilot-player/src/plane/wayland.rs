@@ -14,8 +14,10 @@
 
 use super::{GlSink, NativeDisplay, PlaneFrame, PlaneShared, SinkTarget};
 use crate::error::{PlayerError, Result};
+use crate::glversion::{self, Attempt};
 use crate::surface::NativeParent;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
 use std::sync::Arc;
 use wayland_backend::client::{Backend, ObjectId};
@@ -64,6 +66,33 @@ const EGL_GREEN_SIZE: c_int = 0x3023;
 const EGL_BLUE_SIZE: c_int = 0x3022;
 const EGL_OPENGL_API: c_uint = 0x30A2;
 const EGL_PLATFORM_WAYLAND_KHR: c_uint = 0x31D8;
+const EGL_VERSION: c_int = 0x3054;
+const EGL_EXTENSIONS: c_int = 0x3055;
+const GL_VERSION: c_uint = 0x1F02;
+
+/// `const char*` от EGL/GL → строка (`null` — пустая).
+unsafe fn c_string(p: *const c_char) -> String {
+    if p.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(p).to_string_lossy().into_owned()
+    }
+}
+
+/// `glGetString(GL_VERSION)` текущего контекста.
+unsafe fn gl_version_string(get_proc: unsafe extern "C" fn(*const c_char) -> *mut c_void) -> std::result::Result<String, String> {
+    let p = get_proc(c"glGetString".as_ptr());
+    if p.is_null() {
+        return Err("нет glGetString".into());
+    }
+    let f: unsafe extern "C" fn(c_uint) -> *const u8 = std::mem::transmute(p);
+    let s = c_string(f(GL_VERSION) as *const c_char);
+    if s.is_empty() {
+        Err("glGetString(GL_VERSION) вернул пустую строку".into())
+    } else {
+        Ok(s)
+    }
+}
 
 struct Egl {
     _egl: libloading::Library,
@@ -72,6 +101,9 @@ struct Egl {
     context: EglContext,
     surface: EglSurface,
     window: *mut c_void,
+    /// Версия OpenGL, которую реально дал драйвер (проверена на соответствие `glversion::MIN_GL`).
+    #[allow(dead_code)]
+    version: glversion::GlVersion,
     get_proc: unsafe extern "C" fn(*const c_char) -> *mut c_void,
     make_current: unsafe extern "C" fn(EglDisplay, EglSurface, EglSurface, EglContext) -> c_uint,
     swap: unsafe extern "C" fn(EglDisplay, EglSurface) -> c_uint,
@@ -88,7 +120,8 @@ pub struct WaylandSink {
     parent: wl_surface::WlSurface,
     child: wl_surface::WlSurface,
     sub: wl_subsurface::WlSubsurface,
-    egl: Egl,
+    /// `ManuallyDrop`: порядок освобождения задаёт `Drop for WaylandSink` (сначала GL/EGL, потом объекты Wayland).
+    egl: ManuallyDrop<Egl>,
     /// Размер буфера (пиксели), масштаб буфера и положение в логических координатах — для сравнения с новыми.
     buf: (u32, u32),
     buffer_scale: i32,
@@ -136,9 +169,18 @@ impl WaylandSink {
 
         // 3. EGL на `wl_egl_window` подповерхности.
         let (w, h) = buffer_size(r.w, r.h, scale, bs);
-        let egl = unsafe { Egl::new(display, &child, w, h)? };
+        let egl = match unsafe { Egl::new(display, &child, w, h) } {
+            Ok(e) => e,
+            Err(e) => {
+                // Подповерхность уже создана на сервере: без явного `destroy` она осталась бы жить до конца соединения.
+                sub.destroy();
+                child.destroy();
+                let _ = conn.flush();
+                return Err(e);
+            }
+        };
         let _ = conn.flush();
-        Ok(WaylandSink { shared, conn, queue, parent, child, sub, egl, buf: (w, h), buffer_scale: bs, pos })
+        Ok(WaylandSink { shared, conn, queue, parent, child, sub, egl: ManuallyDrop::new(egl), buf: (w, h), buffer_scale: bs, pos })
     }
 }
 
@@ -181,6 +223,9 @@ impl Egl {
             sym!(egl, "eglDestroyContext", unsafe extern "C" fn(EglDisplay, EglContext) -> c_uint);
         let destroy_surface: unsafe extern "C" fn(EglDisplay, EglSurface) -> c_uint =
             sym!(egl, "eglDestroySurface", unsafe extern "C" fn(EglDisplay, EglSurface) -> c_uint);
+        let get_error: unsafe extern "C" fn() -> c_int = sym!(egl, "eglGetError", unsafe extern "C" fn() -> c_int);
+        let query_string: unsafe extern "C" fn(EglDisplay, c_int) -> *const c_char =
+            sym!(egl, "eglQueryString", unsafe extern "C" fn(EglDisplay, c_int) -> *const c_char);
         let window_create: unsafe extern "C" fn(*mut c_void, c_int, c_int) -> *mut c_void =
             sym!(wl_egl, "wl_egl_window_create", unsafe extern "C" fn(*mut c_void, c_int, c_int) -> *mut c_void);
         let window_resize: unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int) =
@@ -220,19 +265,56 @@ impl Egl {
             window_destroy(window);
             return Err(err("eglCreateWindowSurface не удался"));
         }
-        let none = [EGL_NONE];
-        let context = create_context(display, config, null_mut(), none.as_ptr());
-        if context.is_null() {
+        // Контекст: версия запрашивается явно (core 4.6 → 4.3 → 3.3, затем compatibility), а настоящая версия проверяется
+        // через `glGetString(GL_VERSION)`: libmpv нужен настольный OpenGL не ниже `glversion::MIN_GL`.
+        let egl_ext = c_string(query_string(display, EGL_EXTENSIONS));
+        let egl_ver = glversion::parse_egl_version(&c_string(query_string(display, EGL_VERSION)));
+        let attempts = glversion::plan(glversion::can_request_version(egl_ver, &egl_ext));
+        let mut tried: Vec<String> = Vec::new();
+        let mut found: Option<(EglContext, glversion::GlVersion)> = None;
+        for attempt in attempts {
+            let context = match attempt {
+                Attempt::Versioned(major, minor, profile) => {
+                    let at = glversion::context_attribs(major, minor, profile);
+                    create_context(display, config, null_mut(), at.as_ptr())
+                }
+                Attempt::DriverDefault => {
+                    let none = [EGL_NONE];
+                    create_context(display, config, null_mut(), none.as_ptr())
+                }
+            };
+            if context.is_null() {
+                tried.push(format!("{}: eglCreateContext 0x{:X}", attempt.describe(), get_error()));
+                continue;
+            }
+            if make_current(display, surface, surface, context) == 0 {
+                tried.push(format!("{}: eglMakeCurrent 0x{:X}", attempt.describe(), get_error()));
+                destroy_context(display, context);
+                continue;
+            }
+            match gl_version_string(get_proc).and_then(|s| glversion::check(&s).map_err(|e| format!("{e} («{s}»)"))) {
+                Ok(v) => {
+                    found = Some((context, v));
+                    break;
+                }
+                Err(e) => {
+                    tried.push(format!("{}: {e}", attempt.describe()));
+                    make_current(display, null_mut(), null_mut(), null_mut());
+                    destroy_context(display, context);
+                }
+            }
+        }
+        let Some((context, version)) = found else {
+            // Порядок: поверхность EGL, затем `wl_egl_window`; контекста уже нет.
             destroy_surface(display, surface);
             window_destroy(window);
-            return Err(err("eglCreateContext не удался"));
-        }
-        if make_current(display, surface, surface, context) == 0 {
-            destroy_context(display, context);
-            destroy_surface(display, surface);
-            window_destroy(window);
-            return Err(err("eglMakeCurrent не удался"));
-        }
+            return Err(err(format!(
+                "не удалось получить контекст OpenGL {}.{}+ ({})",
+                glversion::MIN_GL.0,
+                glversion::MIN_GL.1,
+                tried.join("; ")
+            )));
+        };
         // Показ не привязываем к кадровым колбэкам композитора: свёрнутое окно не должно подвешивать поток
         // отрисовки (Wayland не рвёт кадр — композитор берёт последний буфер целиком).
         swap_interval(display, 0);
@@ -243,6 +325,7 @@ impl Egl {
             context,
             surface,
             window,
+            version,
             get_proc,
             make_current,
             swap,
@@ -254,6 +337,8 @@ impl Egl {
     }
 }
 
+/// Порядок освобождения: контекст → поверхность EGL → `wl_egl_window`. `eglTerminate` не вызываем: дисплей EGL общий
+/// для процесса (им пользуются libmpv и GPUI), его завершение сломало бы остальных.
 impl Drop for Egl {
     fn drop(&mut self) {
         unsafe {
@@ -278,7 +363,7 @@ impl GlSink for WaylandSink {
         Ok(())
     }
 
-    fn begin(&mut self, w: u32, h: u32) -> Result<SinkTarget> {
+    fn begin(&mut self, w: u32, h: u32) -> Result<Option<SinkTarget>> {
         // События нашей очереди (enter/leave подповерхности) не нужны, но и копиться не должны.
         let _ = self.queue.dispatch_pending(&mut State);
 
@@ -302,7 +387,7 @@ impl GlSink for WaylandSink {
         }
         // Родитель нужен только для `place_below`; держим ссылку, чтобы прокси жил, пока жива подповерхность.
         let _ = &self.parent;
-        Ok(SinkTarget { fbo: 0, w: bw, h: bh, flip_y: true, internal_format: 0 })
+        Ok(Some(SinkTarget { fbo: 0, w: bw, h: bh, flip_y: true, internal_format: 0 }))
     }
 
     fn end(&mut self) -> Result<PlaneFrame> {
@@ -324,7 +409,13 @@ impl GlSink for WaylandSink {
 
 impl Drop for WaylandSink {
     fn drop(&mut self) {
-        // Порядок: сначала EGL-поверхность (в `egl`), затем объекты Wayland — иначе `wl_egl_window` остаётся без поверхности.
+        // Порядок важен. Поля структуры освобождаются ПОСЛЕ тела `drop`, поэтому «сначала EGL» нельзя оставить на
+        // автоматическое освобождение полей — иначе `wl_subsurface` и `wl_surface` уничтожались бы раньше, а
+        // `eglDestroySurface` / `wl_egl_window_destroy` работали бы с уже мёртвой поверхностью.
+        // 1. EGL-контекст, EGL-поверхность и `wl_egl_window` (см. `Drop for Egl`).
+        // SAFETY: `egl` не используется после этой строки и больше нигде не освобождается.
+        unsafe { ManuallyDrop::drop(&mut self.egl) };
+        // 2. Объекты Wayland: подповерхность, затем её `wl_surface`.
         self.sub.destroy();
         self.child.destroy();
         let _ = self.conn.flush();

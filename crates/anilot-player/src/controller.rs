@@ -53,11 +53,101 @@ struct Inner {
     engine: Arc<Engine>,
     video: Option<Arc<VideoOutput>>,
     plane: Option<Arc<PlaneShared>>,
+    /// Видеоплоскость запрашивалась, но создать её не удалось: причина. Плеер работает через память ([`PlayerController::video`]).
+    plane_fallback: Option<String>,
     stop: Arc<AtomicBool>,
     closed: AtomicBool,
     threads: Mutex<Vec<JoinHandle<()>>>,
     /// `true`, когда `shutdown` полностью завершён (mpv уничтожен). Параллельные вызовы `shutdown` ждут его, а не возвращаются раньше.
     done: (Mutex<bool>, Condvar),
+}
+
+/// `hwdec` → варианты `*-copy` (кадр копируется в память): единственный аппаратный декодер, пригодный там, где нет
+/// интеропа с GPU видеовыхода.
+fn to_copy_hwdec(v: &str) -> String {
+    v.split(',').map(|h| if h == "no" || h.ends_with("-copy") { h.to_string() } else { format!("{h}-copy") }).collect::<Vec<_>>().join(",")
+}
+
+/// Видеовыход «через память»: поток, из которого интерфейс забирает кадры BGRA.
+struct MemoryVideo {
+    out: Arc<VideoOutput>,
+    handle: JoinHandle<()>,
+    /// Рисует GPU-рендерер (OpenGL во внеэкранный буфер, шейдеры доступны), а не программный.
+    gl: bool,
+}
+
+/// Запускает вывод через память: сначала GPU-рендерер (если `prefer_gpu`), при неудаче — программный.
+fn start_memory_video(backend: &Arc<dyn MpvBackend>, stop: &Arc<AtomicBool>, prefer_gpu: bool) -> Result<MemoryVideo> {
+    let out = VideoOutput::new();
+    let wake_out = out.clone();
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_out.signal());
+    if prefer_gpu {
+        // GPU-путь: контекст OpenGL привязывается к потоку отрисовки, поэтому рендерер создаётся ВНУТРИ потока.
+        let (tx, rx) = std::sync::mpsc::channel::<bool>();
+        let (b, w, o, st) = (backend.clone(), wake.clone(), out.clone(), stop.clone());
+        let spawned = std::thread::Builder::new().name("anilot-mpv-video".into()).spawn(move || match b.create_gl_renderer(w) {
+            Ok(renderer) => {
+                let _ = tx.send(true);
+                swvideo::run(renderer, o, st);
+            }
+            Err(_) => {
+                let _ = tx.send(false);
+            }
+        });
+        if let Ok(handle) = spawned {
+            if rx.recv().unwrap_or(false) {
+                return Ok(MemoryVideo { out, handle, gl: true });
+            }
+            let _ = handle.join(); // поток уже завершился: GPU-путь недоступен
+        }
+    }
+    // Программный путь: кадры BGRA рисует сам libmpv на CPU.
+    let renderer = backend.create_sw_renderer(wake)?;
+    let (o, st) = (out.clone(), stop.clone());
+    let handle = std::thread::Builder::new()
+        .name("anilot-mpv-video".into())
+        .spawn(move || swvideo::run(renderer, o, st))
+        .map_err(|e| PlayerError::Io(e.to_string()))?;
+    Ok(MemoryVideo { out, handle, gl: false })
+}
+
+/// Запускает поток видеоплоскости: приёмник (EGL/IOSurface) и рендерер создаются в нём. `Err` — причина отказа; поток к
+/// этому моменту уже завершён и все созданные им объекты (EGL, `wl_subsurface`) освобождены.
+fn start_plane(backend: &Arc<dyn MpvBackend>, stop: &Arc<AtomicBool>, shared: &Arc<PlaneShared>) -> std::result::Result<JoinHandle<()>, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<(), String>>();
+    let (b, st, sh) = (backend.clone(), stop.clone(), shared.clone());
+    let spawned = std::thread::Builder::new().name("anilot-mpv-plane".into()).spawn(move || {
+        let wake_shared = sh.clone();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_shared.pacer.mpv_wake());
+        let made = plane::create_sink(&sh).and_then(|sink| b.create_plane_renderer(sink, wake));
+        match made {
+            Ok(renderer) => {
+                let _ = tx.send(Ok(()));
+                let be = b.clone();
+                plane::run(renderer, sh, st, move |fps| {
+                    // mpv не видит цепочку показа интерфейса: частоту дисплея сообщаем сами.
+                    let _ = be.set_property("display-fps-override", &format!("{fps:.3}"));
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(Err(e.to_string()));
+            }
+        }
+    });
+    match spawned {
+        Ok(handle) => match rx.recv() {
+            Ok(Ok(())) => Ok(handle),
+            Ok(Err(msg)) => {
+                let _ = handle.join();
+                Err(msg)
+            }
+            Err(_) => {
+                let _ = handle.join();
+                Err("поток видеоплоскости завершился при создании".into())
+            }
+        },
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 #[derive(Clone)]
@@ -86,9 +176,8 @@ impl PlayerController {
             options.push(("vo".into(), "libmpv".into()));
             // Кадры уходят в память, GPU-интеропа нет: аппаратный декодер работает только в варианте `*-copy`
             // (запасной путь; основной — видеоплоскость без копий, см. `InitOptions::plane`).
-            for (k, v) in options.iter_mut().filter(|(k, _)| k == "hwdec") {
-                let _ = k;
-                *v = v.split(',').map(|h| if h == "no" || h.ends_with("-copy") { h.to_string() } else { format!("{h}-copy") }).collect::<Vec<_>>().join(",");
+            for (_, v) in options.iter_mut().filter(|(k, _)| k == "hwdec") {
+                *v = to_copy_hwdec(v);
             }
             // Свой экранный вывод mpv не нужен — окно создаёт интерфейс.
             options.push(("force-window".into(), "no".into()));
@@ -118,98 +207,51 @@ impl PlayerController {
         let mut gl_video = false;
         let mut video_thread: Option<JoinHandle<()>> = None;
         let mut plane_shared: Option<Arc<PlaneShared>> = None;
-        let video = if init.software_video {
-            let out = VideoOutput::new();
-            let wake_out = out.clone();
-            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_out.signal());
-            let prefer_gpu = init.gpu_video && std::env::var_os("ANILOT_SOFTWARE_VIDEO").is_none();
-            if prefer_gpu {
-                // GPU-путь: контекст OpenGL привязывается к потоку отрисовки, поэтому рендерер создаётся ВНУТРИ потока.
-                let (tx, rx) = std::sync::mpsc::channel::<bool>();
-                let (b, w, o, st) = (backend.clone(), wake.clone(), out.clone(), stop.clone());
-                let spawned = std::thread::Builder::new().name("anilot-mpv-video".into()).spawn(move || match b.create_gl_renderer(w) {
-                    Ok(renderer) => {
-                        let _ = tx.send(true);
-                        swvideo::run(renderer, o, st);
-                    }
-                    Err(_) => {
-                        let _ = tx.send(false);
-                    }
-                });
-                if let Ok(handle) = spawned {
-                    if rx.recv().unwrap_or(false) {
-                        gl_video = true;
-                        video_thread = Some(handle);
-                    } else {
-                        let _ = handle.join(); // поток уже завершился: GPU-путь недоступен
-                    }
+        let mut plane_fallback: Option<String> = None;
+        let prefer_gpu = init.gpu_video && std::env::var_os("ANILOT_SOFTWARE_VIDEO").is_none();
+        let mut video: Option<Arc<VideoOutput>> = None;
+        if init.software_video {
+            match start_memory_video(&backend, &stop, prefer_gpu) {
+                Ok(mv) => {
+                    gl_video = mv.gl;
+                    video_thread = Some(mv.handle);
+                    video = Some(mv.out);
+                }
+                Err(e) => {
+                    backend.shutdown();
+                    return Err(e);
                 }
             }
-            if video_thread.is_none() {
-                // Программный путь: кадры BGRA рисует сам libmpv на CPU.
-                let renderer = match backend.create_sw_renderer(wake) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        backend.shutdown();
-                        return Err(e);
-                    }
-                };
-                let (o, st) = (out.clone(), stop.clone());
-                match std::thread::Builder::new().name("anilot-mpv-video".into()).spawn(move || swvideo::run(renderer, o, st)) {
-                    Ok(handle) => video_thread = Some(handle),
-                    Err(e) => {
-                        backend.shutdown();
-                        return Err(PlayerError::Io(e.to_string()));
-                    }
-                }
-            }
-            Some(out)
-        } else {
-            None
-        };
+        }
 
         // Видеоплоскость без CPU-копий: приёмник и рендерер создаются в потоке отрисовки (контекст OpenGL привязан к нему).
         if let Some(shared) = init.plane.clone().filter(|_| video.is_none()) {
-            let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<(), String>>();
-            let (b, st, sh) = (backend.clone(), stop.clone(), shared.clone());
-            let spawned = std::thread::Builder::new().name("anilot-mpv-plane".into()).spawn(move || {
-                let wake_shared = sh.clone();
-                let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_shared.pacer.mpv_wake());
-                let made = plane::create_sink(&sh).and_then(|sink| b.create_plane_renderer(sink, wake));
-                match made {
-                    Ok(renderer) => {
-                        let _ = tx.send(Ok(()));
-                        let be = b.clone();
-                        plane::run(renderer, sh, st, move |fps| {
-                            // mpv не видит цепочку показа интерфейса: частоту дисплея сообщаем сами.
-                            let _ = be.set_property("display-fps-override", &format!("{fps:.3}"));
-                        });
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Err(e.to_string()));
-                    }
+            match start_plane(&backend, &stop, &shared) {
+                Ok(handle) => {
+                    gl_video = true;
+                    video_thread = Some(handle);
+                    plane_shared = Some(shared);
                 }
-            });
-            match spawned {
-                Ok(handle) => match rx.recv() {
-                    Ok(Ok(())) => {
-                        gl_video = true;
-                        video_thread = Some(handle);
-                        plane_shared = Some(shared);
+                // Нет подповерхности, EGL, нужной версии OpenGL или потока — плеер не останавливается, а возвращается
+                // к прежнему выводу через память (тот же путь, что `InitOptions::software_video`).
+                Err(reason) => {
+                    eprintln!("anilot-player: видеоплоскость недоступна ({reason}); вывод через память");
+                    // Без интеропа с GPU аппаратный декодер отдаёт кадры в память только в варианте `*-copy`.
+                    if let Some((_, v)) = options.iter().rev().find(|(k, _)| k == "hwdec") {
+                        let _ = backend.set_property("hwdec", &to_copy_hwdec(v));
                     }
-                    Ok(Err(msg)) => {
-                        let _ = handle.join();
-                        backend.shutdown();
-                        return Err(PlayerError::Mpv(format!("видеоплоскость: {msg}")));
+                    match start_memory_video(&backend, &stop, prefer_gpu) {
+                        Ok(mv) => {
+                            gl_video = mv.gl;
+                            video_thread = Some(mv.handle);
+                            video = Some(mv.out);
+                            plane_fallback = Some(reason);
+                        }
+                        Err(e) => {
+                            backend.shutdown();
+                            return Err(PlayerError::Mpv(format!("видеоплоскость: {reason}; вывод через память: {e}")));
+                        }
                     }
-                    Err(_) => {
-                        backend.shutdown();
-                        return Err(PlayerError::Io("поток видеоплоскости завершился при создании".into()));
-                    }
-                },
-                Err(e) => {
-                    backend.shutdown();
-                    return Err(PlayerError::Io(e.to_string()));
                 }
             }
         }
@@ -237,6 +279,7 @@ impl PlayerController {
                 engine,
                 video: video_out,
                 plane: plane_shared,
+                plane_fallback,
                 stop,
                 closed: AtomicBool::new(false),
                 threads: Mutex::new(threads),
@@ -280,6 +323,12 @@ impl PlayerController {
     /// Видеоплоскость без копий (только при [`InitOptions::plane`]): прямоугольник видео, тик «после отрисовки», кадры.
     pub fn plane(&self) -> Option<Arc<PlaneShared>> {
         self.inner.plane.clone()
+    }
+
+    /// Причина, по которой запрошенная видеоплоскость не создана и плеер перешёл на вывод через память
+    /// ([`PlayerController::video`] вернёт `Some`). `None` — плоскость работает или не запрашивалась.
+    pub fn plane_fallback(&self) -> Option<String> {
+        self.inner.plane_fallback.clone()
     }
 
     /// Доступ к бэкенду платформенным адаптерам (смена `wid` при пересоздании поверхности Android).

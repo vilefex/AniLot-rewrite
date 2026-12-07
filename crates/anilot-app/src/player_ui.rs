@@ -48,6 +48,10 @@ pub struct VideoSlot {
     plane: Option<crate::plane_host::PlaneUi>,
 }
 
+/// Номер встроенного плеера: асинхронные задачи (создание mpv, опрос) привязаны к нему и не трогают чужой плеер, если
+/// экран закрыли или открыли заново, пока они работали.
+static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 thread_local! {
     /// Картинки закрытых плееров: убрать из атласа GPU можно только внутри отрисовки окна.
     static GRAVEYARD: RefCell<Vec<Arc<RenderImage>>> = const { RefCell::new(Vec::new()) };
@@ -121,6 +125,8 @@ struct Fallback {
 }
 
 pub struct EmbeddedPlayer {
+    /// Уникальный номер (см. `NEXT_GENERATION`).
+    generation: u64,
     slot: Rc<RefCell<VideoSlot>>,
     timeline: Rc<Cell<Option<Bounds<Pixels>>>>,
     controller: Option<PlayerController>,
@@ -235,7 +241,9 @@ impl AniLotApp {
         settings.speed = speed as f64;
         let _ = settings;
 
+        let generation = NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.embedded = Some(EmbeddedPlayer {
+            generation,
             slot: Rc::new(RefCell::new(VideoSlot::default())),
             timeline: Rc::new(Cell::new(None)),
             controller: None,
@@ -263,7 +271,7 @@ impl AniLotApp {
         // Раз в 100 мс: создать плеер, когда поверхность готова, и забрать накопленные события.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(100)).await;
-            match this.update(cx, |this, cx| this.embedded_tick(cx)) {
+            match this.update(cx, |this, cx| this.embedded_tick(generation, cx)) {
                 Ok(true) => {}
                 _ => break,
             }
@@ -274,14 +282,14 @@ impl AniLotApp {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(16)).await;
             let alive = this.update(cx, |this, cx| match &this.embedded {
-                Some(emb) => {
+                Some(emb) if emb.generation == generation => {
                     let sl = emb.slot.borrow();
                     if sl.video.as_ref().is_some_and(|v| v.has_new_frame()) || sl.plane.as_ref().is_some_and(|p| p.wake_if_pending()) {
                         cx.notify();
                     }
                     true
                 }
-                None => false,
+                _ => false,
             });
             if !matches!(alive, Ok(true)) {
                 break;
@@ -291,8 +299,21 @@ impl AniLotApp {
     }
 
     /// Возвращает `false`, когда плеера больше нет — цикл опроса завершается.
-    fn embedded_tick(&mut self, cx: &mut Context<Self>) -> bool {
+    fn embedded_tick(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
         let Some(emb) = &mut self.embedded else { return false };
+        if emb.generation != generation {
+            return false; // этот цикл опроса принадлежит закрытому плееру
+        }
+        // Видеоплоскость отказала на ходу (повторные сбои EGL/OpenGL/IOSurface): плеер не должен замереть — серия
+        // открывается заново с текущей позиции, уже через память.
+        let plane_failure = emb.slot.borrow().plane.as_ref().and_then(|p| p.failure());
+        if let Some(reason) = plane_failure {
+            crate::plane_host::disable(&reason);
+            let (fb, pos, track) = (emb.fallback.clone(), emb.snap.position, emb.track);
+            let start = if pos > 1.0 { pos } else { fb.start };
+            self.launch_builtin(fb.media, fb.url, fb.title, start, fb.speed, fb.subs, fb.markers, track, cx);
+            return false; // `launch_builtin` запустил новые циклы опроса
+        }
         if emb.controller.is_none() && !emb.creating && emb.error.is_none() {
             emb.creating = true;
             let settings = {
@@ -303,27 +324,65 @@ impl AniLotApp {
             let store: Arc<dyn anilot_player::PlayerStore> = Arc::new(CoreStore::new(self.backend.storage.clone()));
             // `gpu_video`: libmpv рисует через OpenGL (невидимый контекст) — так работают GLSL-шейдеры Anime4K.
             // Нет OpenGL — остаётся программный рендерер (без шейдеров).
-            let mut init = InitOptions { software_video: true, gpu_video: true, shader_dir: shader_dir(), ..Default::default() };
-            // Видеоплоскость без копий через CPU; недоступна (macOS без окна, `ANILOT_SOFTWARE_VIDEO=1`) — прежний путь через память.
+            let memory_init = InitOptions { software_video: true, gpu_video: true, shader_dir: shader_dir(), ..Default::default() };
+            let mut init = memory_init.clone();
+            // Видеоплоскость без копий через CPU; недоступна (macOS без окна, `ANILOT_SOFTWARE_VIDEO=1`, поверхность не создана) —
+            // прежний путь через память.
             if emb.slot.borrow().plane.is_none() {
                 let ui = crate::plane_host::prepare(&mut init);
                 emb.slot.borrow_mut().plane = ui;
             }
+            let wants_plane = init.wid.is_some() || init.plane.is_some();
+            // Слот живёт, пока жива фоновая задача: нативную поверхность (окно, `wl_subsurface`) нельзя уничтожать, пока mpv
+            // создаётся и использует её, даже если экран плеера уже закрыт (`close_embedded`).
+            let slot = emb.slot.clone();
             // dlopen libmpv + mpv_create/initialize могут занять сотни миллисекунд — не в потоке интерфейса.
-            let task = cx.background_spawn(async move { PlayerController::with_libmpv(settings, Some(store), init) });
+            let task = cx.background_spawn(async move {
+                match PlayerController::with_libmpv(settings.clone(), Some(store.clone()), init) {
+                    Ok(ctl) => Ok(ctl),
+                    // Плоскость или нативная поверхность не завелись — тот же плеер без неё, через память.
+                    Err(e) if wants_plane => {
+                        eprintln!("anilot: плеер с видеоплоскостью не создан ({e}); вывод через память");
+                        PlayerController::with_libmpv(settings, Some(store), memory_init).map_err(|e2| format!("{e}; вывод через память: {e2}"))
+                    }
+                    Err(e) => Err(e.to_string()),
+                }
+            });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 this.update(cx, |this, cx| {
-                    let Some(emb) = &mut this.embedded else {
-                        // Экран закрыт, пока mpv создавался.
-                        if let Ok(ctl) = result {
-                            cx.background_spawn(async move { ctl.shutdown() }).detach();
+                    let current = this.embedded.as_ref().is_some_and(|e| e.generation == generation);
+                    if !current {
+                        // Экран закрыт (или открыт заново), пока mpv создавался: результат никому не нужен. Освобождаем
+                        // его в фоне, а нативную поверхность — в потоке интерфейса и только ПОСЛЕ `shutdown`.
+                        let plane = slot.borrow_mut().plane.take();
+                        match result {
+                            Ok(ctl) => {
+                                let task = cx.background_spawn(async move { ctl.shutdown() });
+                                cx.spawn(async move |_, _| {
+                                    task.await;
+                                    drop(plane);
+                                })
+                                .detach();
+                            }
+                            Err(_) => drop(plane),
                         }
                         return;
-                    };
+                    }
+                    let Some(emb) = &mut this.embedded else { return };
                     emb.creating = false;
                     match result {
                         Ok(ctl) => {
+                            // Плоскость запрашивалась, но плеер работает через память: интерфейс перестаёт держать «дыру».
+                            let plane_unused = emb.slot.borrow().plane.is_some() && ctl.plane().is_none();
+                            if plane_unused {
+                                if let Some(reason) = ctl.plane_fallback() {
+                                    eprintln!("anilot: видеоплоскость не создана ({reason}); вывод через память");
+                                }
+                                // Поверхность не использована ни mpv, ни потоком видео: можно освобождать (в потоке интерфейса).
+                                let unused = emb.slot.borrow_mut().plane.take();
+                                drop(unused);
+                            }
                             if let Some(v) = ctl.video() {
                                 let (w, h) = emb.slot.borrow().size;
                                 v.set_target_size(w, h);
@@ -402,18 +461,27 @@ impl AniLotApp {
         if let Some(img) = emb.slot.borrow_mut().image.take() {
             GRAVEYARD.with(|g| g.borrow_mut().push(img));
         }
+        // Область видео больше не должна быть прозрачной, даже если сама поверхность ещё жива.
+        if let Some(p) = emb.slot.borrow_mut().plane.as_mut() {
+            p.set_visible(false);
+            p.release_hole();
+        }
         // Нативное окно видео нельзя уничтожать, пока mpv его использует, и обязательно в потоке интерфейса:
         // удерживаем плоскость до конца `shutdown`.
-        let plane = emb.slot.borrow_mut().plane.take();
         if let Some(ctl) = emb.controller {
+            let plane = emb.slot.borrow_mut().plane.take();
             let task = cx.background_spawn(async move { ctl.shutdown() });
             cx.spawn(async move |_, _| {
                 task.await;
                 drop(plane);
             })
             .detach();
+        } else if emb.creating {
+            // Плеер ещё создаётся в фоне и использует поверхность (`wid` / `wl_surface`): поверхность остаётся в слоте, на
+            // который держит ссылку задача создания. Она сама освободит плоскость после `shutdown` созданного плеера
+            // (см. ветку «Экран закрыт» в `embedded_tick`).
         } else {
-            drop(plane);
+            drop(emb.slot.borrow_mut().plane.take());
         }
         if !emb.finished && pos > 0.0 {
             match emb.track {

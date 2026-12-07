@@ -26,6 +26,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub mod ring;
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), feature = "dynamic"))]
@@ -72,6 +74,9 @@ pub struct SinkTarget {
 pub enum PlaneFrame {
     /// Поверхность уже показана (Wayland: `eglSwapBuffers`).
     Presented,
+    /// Кадр не рисовался: нет свободного буфера (macOS: Metal ещё читает все буферы кольца). Предыдущий кадр остаётся
+    /// на экране, попытка повторяется на следующем ходе.
+    Skipped,
     /// Готовый буфер для `gpui::surface` (macOS). Содержимое — IOSurface, в котором GPU уже закончил запись.
     #[cfg(target_os = "macos")]
     PixelBuffer(macos::SharedPixelBuffer),
@@ -82,8 +87,9 @@ pub trait GlSink: Send {
     fn proc_address(&self, name: &CStr) -> *mut c_void;
     /// Делает контекст текущим в вызывающем потоке.
     fn make_current(&mut self) -> Result<()>;
-    /// Готовит цель размером `w × h` (создаёт/пересоздаёт буферы) и привязывает её.
-    fn begin(&mut self, w: u32, h: u32) -> Result<SinkTarget>;
+    /// Готовит цель размером `w × h` (создаёт/пересоздаёт буферы) и привязывает её. `Ok(None)` — свободного буфера нет
+    /// (его ещё читает показ): кадр пропускается, ничего не рисуется и не публикуется.
+    fn begin(&mut self, w: u32, h: u32) -> Result<Option<SinkTarget>>;
     /// Завершает кадр: преобразование формата, `eglSwapBuffers`, публикация буфера.
     fn end(&mut self) -> Result<PlaneFrame>;
     fn native_display(&self) -> NativeDisplay {
@@ -95,10 +101,30 @@ pub trait GlSink: Send {
 pub trait PlaneRenderer: Send {
     /// `mpv_render_context_update` — флаги ([`RENDER_UPDATE_FRAME`]).
     fn update(&self) -> u64;
-    fn render(&mut self, w: u32, h: u32) -> Result<PlaneFrame>;
+    fn render(&mut self, w: u32, h: u32) -> std::result::Result<PlaneFrame, RenderError>;
     /// `mpv_render_context_report_swap`: кадр отдан на показ.
     fn report_swap(&self);
 }
+
+/// Почему кадр не нарисован. Различие нужно, чтобы не путать «ещё нет кадра» с поломкой приёмника.
+#[derive(Debug)]
+pub enum RenderError {
+    /// libmpv нечего рисовать (файл ещё не открыт, видеодорожки нет) — ожидаемо, плоскость исправна.
+    NoFrame(PlayerError),
+    /// Сбой приёмника: EGL/OpenGL/IOSurface. Повторяющийся сбой означает, что плоскость неработоспособна.
+    Sink(PlayerError),
+}
+
+impl std::fmt::Display for RenderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RenderError::NoFrame(e) | RenderError::Sink(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Сколько подряд сбоев приёмника допускается, прежде чем плоскость объявляется неработоспособной (~0.5 с кадров).
+pub const SINK_FAILURE_LIMIT: u32 = 30;
 
 /// Общее состояние плоскости между потоком интерфейса и потоком отрисовки.
 pub struct PlaneShared {
@@ -110,6 +136,11 @@ pub struct PlaneShared {
     serial: AtomicU64,
     latest: Mutex<Option<PlaneFrame>>,
     force: AtomicBool,
+    /// Ограда показа буферов (macOS, см. [`ring`]): интерфейс отмечает показ и считает кадры, рендер спрашивает.
+    pub fences: ring::Fences,
+    /// Причина, по которой плоскость перестала работать на ходу (повторные сбои приёмника). Хост переключается на вывод
+    /// через память.
+    failure: Mutex<Option<String>>,
 }
 
 impl std::fmt::Debug for PlaneShared {
@@ -135,6 +166,8 @@ impl PlaneShared {
             serial: AtomicU64::new(0),
             latest: Mutex::new(None),
             force: AtomicBool::new(true),
+            fences: ring::Fences::default(),
+            failure: Mutex::new(None),
         })
     }
 
@@ -177,18 +210,49 @@ impl PlaneShared {
         self.serial.load(Ordering::Acquire)
     }
 
-    /// Забирает последний опубликованный кадр (macOS: `CVPixelBuffer` для `gpui::surface`).
+    /// Забирает последний опубликованный кадр для показа (macOS: `CVPixelBuffer` для `gpui::surface`) вместе с его
+    /// номером. Номер и буфер читаются под одной блокировкой, поэтому хост не может «потерять» кадр, опубликованный
+    /// между чтением буфера и чтением счётчика. Буфер **отмечается как показанный**: рендер не перепишет его, пока
+    /// Metal не закончит чтение (см. [`ring`]).
     #[cfg(target_os = "macos")]
-    pub fn latest_pixel_buffer(&self) -> Option<core_video::pixel_buffer::CVPixelBuffer> {
-        match self.latest.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            Some(PlaneFrame::PixelBuffer(b)) => Some(b.0.clone()),
+    pub fn present_pixel_buffer(&self) -> Option<(u64, core_video::pixel_buffer::CVPixelBuffer)> {
+        let guard = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        match guard.as_ref() {
+            Some(PlaneFrame::PixelBuffer(b)) => {
+                self.fences.mark_shown(b.generation, b.slot);
+                Some((self.serial.load(Ordering::Acquire), b.buffer.clone()))
+            }
             _ => None,
         }
     }
 
+    /// Нужно ли разбудить интерфейс: есть кадр, который он ещё не нарисовал (`seen` — номер последнего нарисованного),
+    /// или libmpv сообщил о новом кадре, а ритм (цепочка тиков) спит. Второе условие одно не годится: поток видео
+    /// забирает сигнал libmpv до рендера, поэтому готовый кадр после остановки цепочки ловится только по номеру.
+    pub fn wake_needed(&self, seen: u64) -> bool {
+        self.pacer.mode() == PaceMode::Host
+            && self.failure().is_none()
+            && (self.serial() != seen || self.pacer.has_update() || self.force.load(Ordering::Acquire))
+    }
+
     fn publish(&self, frame: PlaneFrame) {
-        *self.latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
+        let mut slot = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(frame);
+        // Номер растёт под той же блокировкой, под которой лежит кадр (см. `present_pixel_buffer`).
         self.serial.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// Плоскость неработоспособна: поток отрисовки остановлен, хост должен перейти на вывод через память.
+    pub fn failure(&self) -> Option<String> {
+        self.failure.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn fail(&self, reason: String) {
+        *self.failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
+    }
+
+    fn retry_soon(&self) {
+        self.force.store(true, Ordering::Release);
     }
 
     fn take_force(&self) -> bool {
@@ -210,6 +274,7 @@ pub fn create_sink(shared: &Arc<PlaneShared>) -> Result<Box<dyn GlSink>> {
 /// Цикл потока отрисовки: ждёт ход от [`Pacer`], проверяет у libmpv новый кадр, рисует и публикует.
 pub fn run(mut renderer: Box<dyn PlaneRenderer>, shared: Arc<PlaneShared>, stop: Arc<AtomicBool>, set_display_fps: impl Fn(f64)) {
     let mut reported_error = false;
+    let mut sink_failures = 0u32;
     while !stop.load(Ordering::Acquire) {
         let turn = shared.pacer.wait_turn(Duration::from_millis(100));
         if turn == Turn::Closed {
@@ -234,17 +299,38 @@ pub fn run(mut renderer: Box<dyn PlaneRenderer>, shared: Arc<PlaneShared>, stop:
             continue;
         }
         match renderer.render(rect.w, rect.h) {
+            Ok(PlaneFrame::Skipped) => {
+                // Свободного буфера нет: на экране остаётся прошлый кадр, новый рисуем на следующем ходе.
+                shared.retry_soon();
+                shared.pacer.note_rendered(false);
+            }
             Ok(frame) => {
+                sink_failures = 0;
                 shared.publish(frame);
                 renderer.report_swap();
                 shared.pacer.note_rendered(true);
             }
             // Кадра может ещё не быть (файл не открыт): сообщаем об ошибке один раз, чтобы не засорять журнал.
-            Err(e) if !reported_error => {
-                reported_error = true;
-                eprintln!("anilot-player: кадр не нарисован: {e}");
+            Err(RenderError::NoFrame(e)) => {
+                if !reported_error {
+                    reported_error = true;
+                    eprintln!("anilot-player: кадр не нарисован: {e}");
+                }
             }
-            Err(_) => {}
+            // Сбой приёмника (EGL/GL/IOSurface). Единичный — пережидаем; повторяющийся — плоскость мертва, и плеер
+            // не должен молча замереть: хост получит причину и перейдёт на вывод через память.
+            Err(RenderError::Sink(e)) => {
+                sink_failures += 1;
+                if sink_failures == 1 {
+                    eprintln!("anilot-player: сбой видеоплоскости: {e}");
+                }
+                shared.retry_soon();
+                if sink_failures >= SINK_FAILURE_LIMIT {
+                    shared.fail(e.to_string());
+                    eprintln!("anilot-player: видеоплоскость остановлена после {sink_failures} сбоев подряд: {e}");
+                    break;
+                }
+            }
         }
     }
     shared.pacer.close();
@@ -252,6 +338,8 @@ pub fn run(mut renderer: Box<dyn PlaneRenderer>, shared: Arc<PlaneShared>, stop:
 
 /// Тик «после отрисовки» от интерфейса (удобная обёртка для хоста).
 pub fn after_render(shared: &PlaneShared) {
+    // Сначала тик ограды: к ходу рендера, который запускает `host_tick`, счётчик кадров уже обновлён.
+    shared.fences.tick();
     shared.pacer.host_tick(Instant::now());
 }
 
@@ -274,7 +362,7 @@ mod tests {
                 0
             }
         }
-        fn render(&mut self, _w: u32, _h: u32) -> Result<PlaneFrame> {
+        fn render(&mut self, _w: u32, _h: u32) -> std::result::Result<PlaneFrame, RenderError> {
             self.renders.fetch_add(1, Ordering::AcqRel);
             Ok(PlaneFrame::Presented)
         }
@@ -357,5 +445,146 @@ mod tests {
         stop.store(true, Ordering::Release);
         shared.pacer.close();
         h.join().unwrap();
+    }
+
+    /// Приёмник, отвечающий по сценарию.
+    struct Scripted {
+        script: std::collections::VecDeque<std::result::Result<PlaneFrame, RenderError>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl PlaneRenderer for Scripted {
+        fn update(&self) -> u64 {
+            RENDER_UPDATE_FRAME
+        }
+        fn render(&mut self, _w: u32, _h: u32) -> std::result::Result<PlaneFrame, RenderError> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            self.script.pop_front().unwrap_or(Ok(PlaneFrame::Presented))
+        }
+        fn report_swap(&self) {}
+    }
+
+    fn sink_err() -> std::result::Result<PlaneFrame, RenderError> {
+        Err(RenderError::Sink(PlayerError::Mpv("EGL: тест".into())))
+    }
+
+    #[test]
+    fn published_frame_wakes_a_sleeping_ui_even_without_mpv_signal() {
+        // Регрессия: поток видео забирает сигнал libmpv до рендера, поэтому после остановки цепочки тиков готовый кадр
+        // ловился только по номеру. Раньше хост проверял один `has_update()` и такой кадр не показывался.
+        let shared = PlaneShared::new(NativeParent::AppKit);
+        shared.set_rect(Rect { x: 0, y: 0, w: 64, h: 64 }, 1.0);
+        let seen = shared.serial();
+        let _ = shared.take_force();
+        let _ = shared.pacer.take_update(); // `set_rect` будит libmpv: считаем, что поток видео этот сигнал уже забрал
+        assert!(!shared.wake_needed(seen), "ничего нового — окно спит");
+        shared.publish(PlaneFrame::Presented);
+        assert!(!shared.pacer.has_update(), "сигнала libmpv уже нет");
+        assert!(shared.wake_needed(seen), "кадр опубликован — окно нужно перерисовать");
+        assert!(!shared.wake_needed(shared.serial()), "после показа будить больше не нужно");
+    }
+
+    #[test]
+    fn wake_covers_pending_resize_and_mpv_signal_and_stops_after_failure() {
+        let shared = PlaneShared::new(NativeParent::AppKit);
+        let seen = shared.serial();
+        let _ = shared.take_force();
+        shared.set_rect(Rect { x: 0, y: 0, w: 10, h: 10 }, 1.0); // новый размер → принудительный проход
+        assert!(shared.wake_needed(seen));
+        let _ = shared.take_force();
+        shared.pacer.mpv_wake();
+        assert!(shared.wake_needed(seen));
+        shared.fail("мертва".into());
+        assert!(!shared.wake_needed(seen), "после отказа плоскости перерисовка не нужна — хост переключается на память");
+    }
+
+    #[test]
+    fn skipped_frame_is_retried_and_not_published() {
+        let shared = PlaneShared::new(NativeParent::AppKit);
+        shared.set_rect(Rect { x: 0, y: 0, w: 64, h: 64 }, 1.0);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let script = [Ok(PlaneFrame::Skipped), Ok(PlaneFrame::Skipped), Ok(PlaneFrame::Presented)].into_iter().collect();
+        let r = Scripted { script, calls: calls.clone() };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sh, st) = (shared.clone(), stop.clone());
+        let h = std::thread::spawn(move || run(Box::new(r), sh, st, |_| {}));
+        for _ in 0..3 {
+            let before = calls.load(Ordering::Acquire);
+            after_render(&shared);
+            assert!(wait_for(|| calls.load(Ordering::Acquire) > before));
+        }
+        assert!(wait_for(|| shared.serial() == 1), "опубликован ровно один кадр — тот, что нарисован, а не пропущенные");
+        stop.store(true, Ordering::Release);
+        shared.pacer.close();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn repeated_sink_failures_declare_the_plane_dead_but_missing_frames_do_not() {
+        // «Кадра ещё нет» — не сбой: сколько бы раз ни повторялось, плоскость остаётся рабочей.
+        let shared = PlaneShared::new(parent());
+        shared.set_rect(Rect { x: 0, y: 0, w: 64, h: 64 }, 1.0);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let script = (0..SINK_FAILURE_LIMIT * 2).map(|_| Err(RenderError::NoFrame(PlayerError::Mpv("нет кадра".into())))).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sh, st, c) = (shared.clone(), stop.clone(), calls.clone());
+        let h = std::thread::spawn(move || run(Box::new(Scripted { script, calls: c }), sh, st, |_| {}));
+        for _ in 0..SINK_FAILURE_LIMIT * 2 {
+            shared.pacer.mpv_wake();
+            after_render(&shared);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(shared.failure().is_none());
+        stop.store(true, Ordering::Release);
+        shared.pacer.close();
+        h.join().unwrap();
+
+        // Сбои приёмника подряд — плоскость объявляется мёртвой, поток завершается сам, причина доступна хосту.
+        let shared = PlaneShared::new(parent());
+        shared.set_rect(Rect { x: 0, y: 0, w: 64, h: 64 }, 1.0);
+        let script = (0..SINK_FAILURE_LIMIT + 5).map(|_| sink_err()).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sh, st) = (shared.clone(), stop.clone());
+        let h = std::thread::spawn(move || run(Box::new(Scripted { script, calls: Arc::new(AtomicUsize::new(0)) }), sh, st, |_| {}));
+        assert!(wait_for_long(|| {
+            shared.pacer.mpv_wake();
+            after_render(&shared);
+            shared.failure().is_some()
+        }));
+        h.join().unwrap();
+        assert!(shared.failure().unwrap().contains("EGL"));
+    }
+
+    #[test]
+    fn a_good_frame_resets_the_failure_streak() {
+        let shared = PlaneShared::new(parent());
+        shared.set_rect(Rect { x: 0, y: 0, w: 64, h: 64 }, 1.0);
+        let mut script: std::collections::VecDeque<_> = (0..SINK_FAILURE_LIMIT - 1).map(|_| sink_err()).collect();
+        script.push_back(Ok(PlaneFrame::Presented));
+        script.extend((0..SINK_FAILURE_LIMIT - 1).map(|_| sink_err()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let total = script.len();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sh, st, c) = (shared.clone(), stop.clone(), calls.clone());
+        let h = std::thread::spawn(move || run(Box::new(Scripted { script, calls: c }), sh, st, |_| {}));
+        assert!(wait_for_long(|| {
+            shared.pacer.mpv_wake();
+            after_render(&shared);
+            calls.load(Ordering::Acquire) >= total
+        }));
+        assert!(shared.failure().is_none(), "две серии по LIMIT-1 сбоев, разделённые удачным кадром, — не отказ");
+        stop.store(true, Ordering::Release);
+        shared.pacer.close();
+        h.join().unwrap();
+    }
+
+    fn wait_for_long(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..1000 {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        false
     }
 }

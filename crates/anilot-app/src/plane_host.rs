@@ -18,11 +18,23 @@ use anilot_player::surface::{self, NativeParent, Rect, VideoSurface};
 use anilot_player::InitOptions;
 use gpui::{Bounds, Pixels, Window};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 static PARENT: Mutex<Option<NativeParent>> = Mutex::new(None);
-static HOLE: AtomicBool = AtomicBool::new(false);
+/// Сколько плоскостей сейчас требуют «дыры» в интерфейсе. Счётчик, а не флаг: закрытая плоскость освобождается в фоне,
+/// уже после того, как открыта следующая, — её освобождение не должно гасить «дыру» новой.
+static HOLES: AtomicUsize = AtomicUsize::new(0);
+/// Видеоплоскость отключена до конца запуска: она отказала на ходу (повторные сбои EGL/OpenGL/IOSurface), новые плееры
+/// сразу работают через память.
+static DISABLED: AtomicBool = AtomicBool::new(false);
+
+/// Отключает видеоплоскость до конца запуска (причина — в журнал).
+pub fn disable(reason: &str) {
+    if !DISABLED.swap(true, Ordering::AcqRel) {
+        eprintln!("anilot: видеоплоскость отключена, вывод через память: {reason}");
+    }
+}
 
 /// Запоминает родительское окно (вызывается из `render`, где есть `&Window`).
 pub fn remember(window: &Window) {
@@ -54,7 +66,7 @@ pub fn wants_transparent_window() -> bool {
 
 /// Видеоплоскость сейчас активна и требует «дыры» в интерфейсе (оболочка не должна закрашивать область видео).
 pub fn hole_active() -> bool {
-    HOLE.load(Ordering::Acquire)
+    HOLES.load(Ordering::Acquire) > 0
 }
 
 /// Состояние плоскости на стороне интерфейса.
@@ -68,25 +80,30 @@ pub struct PlaneUi {
 
 impl Drop for PlaneUi {
     fn drop(&mut self) {
-        if self.hole {
-            HOLE.store(false, Ordering::Release);
-        }
+        self.release_hole();
     }
 }
 
 /// Параметры инициализации плеера и состояние интерфейса. `None` — плоскость недоступна, используется путь через память.
 pub fn prepare(init: &mut InitOptions) -> Option<PlaneUi> {
-    if std::env::var_os("ANILOT_SOFTWARE_VIDEO").is_some() {
+    if std::env::var_os("ANILOT_SOFTWARE_VIDEO").is_some() || DISABLED.load(Ordering::Acquire) {
         return None;
     }
     let parent = (*PARENT.lock().unwrap_or_else(|e| e.into_inner()))?;
     match plane::kind_for(&parent) {
         PlaneKind::Underlay => {
-            let surface = surface::create(parent, Rect { x: 0, y: 0, w: 2, h: 2 }).ok()?;
+            // Нативную поверхность создать не удалось — прежний путь через память (`None`), а не остановка плеера.
+            let surface = match surface::create(parent, Rect { x: 0, y: 0, w: 2, h: 2 }) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("anilot: нативная видеоповерхность недоступна ({e}); вывод через память");
+                    return None;
+                }
+            };
             init.wid = Some(surface.wid());
             init.software_video = false;
             init.gpu_video = false;
-            HOLE.store(true, Ordering::Release);
+            HOLES.fetch_add(1, Ordering::AcqRel);
             Some(PlaneUi { shared: None, surface: Some(surface), idle: 0, last_serial: 0, hole: true })
         }
         PlaneKind::Sink => {
@@ -96,7 +113,7 @@ pub fn prepare(init: &mut InitOptions) -> Option<PlaneUi> {
             init.gpu_video = false;
             let hole = !matches!(parent, NativeParent::AppKit);
             if hole {
-                HOLE.store(true, Ordering::Release);
+                HOLES.fetch_add(1, Ordering::AcqRel);
             }
             Some(PlaneUi { shared: Some(shared), surface: None, idle: 0, last_serial: 0, hole })
         }
@@ -104,6 +121,19 @@ pub fn prepare(init: &mut InitOptions) -> Option<PlaneUi> {
 }
 
 impl PlaneUi {
+    /// Плоскость больше не закрывает интерфейс: оболочка снова закрашивает область видео. Вызывается при закрытии плеера
+    /// сразу (сама плоскость может жить ещё до конца `shutdown`) и при откате на вывод через память. Безопасно повторять.
+    pub fn release_hole(&mut self) {
+        if std::mem::take(&mut self.hole) {
+            HOLES.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Причина отказа плоскости на ходу (повторные сбои приёмника), если она отказала.
+    pub fn failure(&self) -> Option<String> {
+        self.shared.as_ref().and_then(|s| s.failure())
+    }
+
     /// Прямоугольник видео в физических пикселях клиентской области окна. Вызывается при каждой раскладке.
     pub fn layout(&mut self, bounds: Bounds<Pixels>, window: &Window) {
         let s = window.scale_factor();
@@ -125,12 +155,21 @@ impl PlaneUi {
     /// Рисование видео в сцене GPUI и тик «после отрисовки».
     pub fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
         let Some(shared) = self.shared.clone() else { return };
+        // Номер кадра фиксируется вместе с буфером, который уходит на показ (под одной блокировкой): кадр, опубликованный
+        // между чтением буфера и чтением счётчика, не будет принят за уже показанный.
         #[cfg(target_os = "macos")]
-        if let Some(buffer) = shared.latest_pixel_buffer() {
-            window.paint_surface(bounds, buffer);
-        }
+        let serial = match shared.present_pixel_buffer() {
+            Some((serial, buffer)) => {
+                window.paint_surface(bounds, buffer);
+                serial
+            }
+            None => shared.serial(),
+        };
         #[cfg(not(target_os = "macos"))]
-        let _ = bounds;
+        let serial = {
+            let _ = bounds;
+            shared.serial()
+        };
         if shared.pacer.mode() != PaceMode::Host {
             return;
         }
@@ -138,7 +177,6 @@ impl PlaneUi {
         // рендера mpv на кадр дисплея. Пока кадры идут, держим цепочку; на паузе она засыпает (см. `wake_if_pending`).
         let tick = shared.clone();
         window.on_next_frame(move |_, _| plane::after_render(&tick));
-        let serial = shared.serial();
         if serial != self.last_serial {
             self.last_serial = serial;
             self.idle = 0;
@@ -150,9 +188,11 @@ impl PlaneUi {
         }
     }
 
-    /// Нужна ли перерисовка окна, чтобы запустить цепочку тиков (новый кадр появился, а окно «спит»).
+    /// Нужна ли перерисовка окна: есть кадр, которого интерфейс ещё не рисовал, либо libmpv сообщил о новом кадре, а цепочка
+    /// тиков спит. Раньше проверялся только сигнал libmpv — поток видео забирает его до рендера, и кадр, опубликованный
+    /// после остановки цепочки (перемотка на паузе, смена размера), оставался на экране невидимым до следующего сигнала.
     pub fn wake_if_pending(&self) -> bool {
-        self.shared.as_ref().is_some_and(|s| s.pacer.mode() == PaceMode::Host && s.pacer.has_update())
+        self.shared.as_ref().is_some_and(|s| s.wake_needed(self.last_serial))
     }
 
     pub fn set_visible(&mut self, visible: bool) {

@@ -13,7 +13,7 @@
 //! | Linux Wayland | EGL через `wl_egl_window` и render API; mpv получает `wl_display` | то же |
 //! | macOS | OpenGL → IOSurface | `videotoolbox` |
 
-use crate::gpu::{self, GpuInfo, GpuVendor};
+use crate::gpu::{self, GpuInfo, GpuPrefs, GpuVendor, PickReason};
 use crate::settings::{HwDecodeMode, Platform};
 use std::path::PathBuf;
 
@@ -67,8 +67,14 @@ pub fn is_zero_copy(hwdec: &str) -> bool {
     hwdec != "no" && !hwdec.is_empty() && hwdec.split(',').all(|h| !h.trim().ends_with("-copy") && h.trim() != "no")
 }
 
-/// Чистая функция выбора (для тестов и для [`auto_value`]).
+/// Выбор без учёта переменных окружения гибридной графики (карта с дисплеем).
 pub fn select(platform: Platform, gpus: &[GpuInfo], session: DisplayServer) -> HwPlan {
+    select_with(platform, gpus, session, &GpuPrefs::default())
+}
+
+/// Чистая функция выбора (для тестов и для [`auto_value`]): `prefs` — `DRI_PRIME`, `__NV_PRIME_RENDER_OFFLOAD`,
+/// `ANILOT_GPU` (см. [`gpu::render_gpu`]).
+pub fn select_with(platform: Platform, gpus: &[GpuInfo], session: DisplayServer, prefs: &GpuPrefs) -> HwPlan {
     let mut plan = HwPlan {
         hwdec: String::new(),
         gpu_api: None,
@@ -93,7 +99,8 @@ pub fn select(platform: Platform, gpus: &[GpuInfo], session: DisplayServer) -> H
             plan.note = "MediaCodec → Surface".into();
         }
         Platform::Linux => {
-            let gpu = gpu::primary(gpus);
+            let picked = gpu::render_gpu(gpus, prefs);
+            let gpu = picked.map(|(g, _)| g);
             let (list, why) = match gpu.map(|g| (g.vendor, g.driver.as_deref())) {
                 Some((GpuVendor::Nvidia, Some("nouveau"))) => ("vaapi", "nouveau: VA-API"),
                 Some((GpuVendor::Nvidia, _)) => ("nvdec,vaapi", "NVIDIA: NVDEC, затем VA-API (nvidia-vaapi-driver)"),
@@ -103,12 +110,22 @@ pub fn select(platform: Platform, gpus: &[GpuInfo], session: DisplayServer) -> H
             };
             plan.hwdec = list.into();
             plan.note = why.into();
+            if let Some((g, reason)) = picked.filter(|_| gpus.len() > 1) {
+                let how = match reason {
+                    PickReason::Explicit => "ANILOT_GPU",
+                    PickReason::NvOffload => "NVIDIA PRIME offload",
+                    PickReason::DriPrime => "DRI_PRIME",
+                    PickReason::Display => "карта с дисплеем",
+                    PickReason::Fallback => "дисплей не определён, загрузочная/первая",
+                };
+                plan.note = format!("{why}; гибрид: {} ({how})", g.name);
+            }
             // EGL — единственный путь, на котором mpv умеет импортировать кадры VA-API и NVDEC без копии.
             if session == DisplayServer::X11 {
                 plan.gpu_api = Some("opengl");
                 plan.gpu_context = Some("x11egl");
             }
-            // Гибрид (iGPU + dGPU): декодировать там, где выводится картинка.
+            // Гибрид (iGPU + dGPU): декодировать там, где рисуется картинка (карта с дисплеем или выбранная через PRIME).
             if gpus.len() > 1 {
                 if let Some(node) = gpu.and_then(|g| g.render_node.clone()) {
                     plan.vaapi_device = Some(node);
@@ -122,7 +139,7 @@ pub fn select(platform: Platform, gpus: &[GpuInfo], session: DisplayServer) -> H
 
 /// Значение `hwdec` для режима «Авто» на текущей машине.
 pub fn auto_value(platform: Platform) -> String {
-    select(platform, gpu::detect(), DisplayServer::from_env()).hwdec
+    select_with(platform, gpu::detect(), DisplayServer::from_env(), &GpuPrefs::from_env()).hwdec
 }
 
 /// Дополнительные опции инициализации, вытекающие из выбора (только для режима «Авто»).
@@ -130,7 +147,7 @@ pub fn init_extras(platform: Platform, mode: &HwDecodeMode) -> Vec<(&'static str
     if !matches!(mode, HwDecodeMode::Auto) {
         return Vec::new();
     }
-    let plan = select(platform, gpu::detect(), DisplayServer::from_env());
+    let plan = select_with(platform, gpu::detect(), DisplayServer::from_env(), &GpuPrefs::from_env());
     let mut o = Vec::new();
     if let Some(api) = plan.gpu_api {
         o.push(("gpu-api", api.to_string()));
@@ -151,10 +168,19 @@ mod tests {
     fn gpu(vendor: GpuVendor, primary: bool, driver: Option<&str>, node: Option<&str>) -> GpuInfo {
         GpuInfo {
             vendor,
+            vendor_id: match vendor {
+                GpuVendor::Nvidia => 0x10DE,
+                GpuVendor::Amd => 0x1002,
+                GpuVendor::Intel => 0x8086,
+                _ => 0,
+            },
             device_id: 1,
             name: vendor.name().into(),
             discrete: matches!(vendor, GpuVendor::Nvidia),
             primary,
+            boot_vga: primary,
+            display_connected: primary,
+            pci_slot: None,
             driver: driver.map(Into::into),
             render_node: node.map(PathBuf::from),
         }
@@ -222,5 +248,33 @@ mod tests {
         assert_eq!(DisplayServer::from_vars(Some("x11"), true, false), DisplayServer::Wayland);
         assert_eq!(DisplayServer::from_vars(None, false, true), DisplayServer::X11);
         assert_eq!(DisplayServer::from_vars(None, false, false), DisplayServer::None);
+    }
+
+    #[test]
+    fn prime_offload_decodes_on_the_nvidia_card_not_the_display_card() {
+        let gpus = [
+            gpu(GpuVendor::Intel, true, Some("i915"), Some("/dev/dri/renderD128")),
+            gpu(GpuVendor::Nvidia, false, Some("nvidia"), Some("/dev/dri/renderD129")),
+        ];
+        let prefs = GpuPrefs { nv_offload: true, ..Default::default() };
+        let p = select_with(Platform::Linux, &gpus, DisplayServer::X11, &prefs);
+        assert_eq!(p.hwdec, "nvdec,vaapi");
+        assert_eq!(p.vaapi_device, Some(PathBuf::from("/dev/dri/renderD129")));
+        assert!(p.note.contains("NVIDIA PRIME offload"), "{}", p.note);
+        // Без PRIME — прежнее поведение: карта с дисплеем.
+        let d = select_with(Platform::Linux, &gpus, DisplayServer::X11, &GpuPrefs::default());
+        assert_eq!((d.hwdec.as_str(), d.vaapi_device), ("vaapi", Some(PathBuf::from("/dev/dri/renderD128"))));
+    }
+
+    #[test]
+    fn dri_prime_moves_vaapi_to_the_other_card() {
+        let gpus = [
+            gpu(GpuVendor::Intel, true, Some("i915"), Some("/dev/dri/renderD128")),
+            gpu(GpuVendor::Amd, false, Some("amdgpu"), Some("/dev/dri/renderD129")),
+        ];
+        let prefs = GpuPrefs { dri_prime: Some("1".into()), ..Default::default() };
+        let p = select_with(Platform::Linux, &gpus, DisplayServer::Wayland, &prefs);
+        assert_eq!(p.hwdec, "vaapi");
+        assert_eq!(p.vaapi_device, Some(PathBuf::from("/dev/dri/renderD129")));
     }
 }

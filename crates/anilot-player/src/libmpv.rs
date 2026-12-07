@@ -8,7 +8,7 @@
 //! и поздний вызов вернёт [`PlayerError::Closed`], а не обратится к освобождённой памяти.
 
 use crate::backend::{EndReason, MpvBackend, PropKind, PropValue, RawEvent, SwRenderer};
-use crate::plane::{GlSink, NativeDisplay, PlaneFrame, PlaneRenderer};
+use crate::plane::{GlSink, NativeDisplay, PlaneFrame, PlaneRenderer, RenderError};
 use crate::glctx::GlContext;
 use crate::error::{PlayerError, Result};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
@@ -989,9 +989,13 @@ impl PlaneRenderer for LibPlaneRenderer {
         unsafe { (self.fns.update)(self.ctx) }
     }
 
-    fn render(&mut self, w: u32, h: u32) -> Result<PlaneFrame> {
-        self.sink.make_current()?;
-        let t = self.sink.begin(w, h)?;
+    fn render(&mut self, w: u32, h: u32) -> std::result::Result<PlaneFrame, RenderError> {
+        // Ошибки приёмника (контекст, буферы, показ) и ошибки libmpv различаются: «кадра ещё нет» — норма, сбой GPU — нет.
+        self.sink.make_current().map_err(RenderError::Sink)?;
+        // `None` — все буферы ещё читает показ: кадр пропускается, libmpv не вызывается (его кадр остаётся в очереди).
+        let Some(t) = self.sink.begin(w, h).map_err(RenderError::Sink)? else {
+            return Ok(PlaneFrame::Skipped);
+        };
         let mut fbo = OpenGlFbo { fbo: t.fbo, w: t.w as c_int, h: t.h as c_int, internal_format: t.internal_format };
         let mut flip: c_int = t.flip_y as c_int;
         let mut block: c_int = 0;
@@ -1003,9 +1007,9 @@ impl PlaneRenderer for LibPlaneRenderer {
         ];
         let code = unsafe { (self.fns.render)(self.ctx, params.as_mut_ptr()) };
         if code < 0 {
-            return Err(PlayerError::Mpv(format!("mpv_render_context_render: {code}")));
+            return Err(RenderError::NoFrame(PlayerError::Mpv(format!("mpv_render_context_render: {code}"))));
         }
-        self.sink.end()
+        self.sink.end().map_err(RenderError::Sink)
     }
 
     fn report_swap(&self) {

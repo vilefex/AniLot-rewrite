@@ -14,9 +14,16 @@
 //! (`CGLTexImageIOSurface2D`: плоскость 0 — `R8`, плоскость 1 — `RG8`), то есть шейдер пишет прямо в память
 //! буфера, который затем читает Metal.
 //!
-//! Буферы берутся из кольца в три штуки: пока GPUI читает последний опубликованный, GPU пишет в следующий;
-//! перед публикацией выполняется `glFinish` (общий IOSurface между OpenGL и Metal не синхронизируется неявно).
+//! Синхронизация OpenGL ↔ Metal (общий IOSurface не синхронизируется неявно) состоит из двух половин:
+//!
+//! * **запись закончена до чтения** — перед публикацией выполняется `glFinish`: Metal увидит только готовый кадр;
+//! * **чтение закончено до новой записи** — `glFinish` этого не обеспечивает (он ждёт GPU-работу OpenGL, а не чтение
+//!   Metal). Поэтому буфер переписывается только после того, как показ его гарантированно отпустил: кольцо из
+//!   [`RING_SLOTS`] буферов и «ограда показа» ([`super::ring`]) — интерфейс отмечает показ буфера, каждый кадр GPUI
+//!   считается тиком, а переписать буфер можно через [`super::ring::HOLD_TICKS`] тиков после показа (не больше трёх
+//!   drawable у `CAMetalLayer`). Нет свободного буфера — кадр пропускается, на экране остаётся предыдущий.
 
+use super::ring::{Ring, RING_SLOTS};
 use super::{GlSink, PlaneFrame, PlaneShared, SinkTarget};
 use crate::error::{PlayerError, Result};
 use core_foundation::base::{CFType, TCFType};
@@ -32,7 +39,12 @@ fn err(msg: impl Into<String>) -> PlayerError {
 }
 
 /// `CVPixelBuffer` можно передавать между потоками: это потокобезопасный объект с подсчётом ссылок.
-pub struct SharedPixelBuffer(pub CVPixelBuffer);
+pub struct SharedPixelBuffer {
+    pub buffer: CVPixelBuffer,
+    /// Номер буфера в кольце и поколение кольца: по ним интерфейс отмечает показ (`Fences::mark_shown`).
+    pub slot: usize,
+    pub generation: u64,
+}
 unsafe impl Send for SharedPixelBuffer {}
 unsafe impl Sync for SharedPixelBuffer {}
 
@@ -238,7 +250,11 @@ pub struct IoSurfaceSink {
     rgb_fbo: u32,
     conv_fbo: u32,
     slots: Vec<Slot>,
-    next: usize,
+    /// Выбор буфера для записи; свободен ли буфер, решает `shared.fences`.
+    ring: Ring,
+    generation: u64,
+    /// Буфер, выбранный в `begin` для преобразования в `end`.
+    pending: Option<usize>,
     size: (u32, u32),
 }
 
@@ -286,7 +302,9 @@ impl IoSurfaceSink {
                 rgb_fbo: 0,
                 conv_fbo: 0,
                 slots: Vec::new(),
-                next: 0,
+                ring: Ring::new(RING_SLOTS),
+                generation: 0,
+                pending: None,
                 size: (0, 0),
             };
             // При ошибке ниже `Drop` освободит уже созданное.
@@ -340,6 +358,11 @@ impl IoSurfaceSink {
 
     unsafe fn resize(&mut self, w: u32, h: u32) -> Result<()> {
         self.free_slots();
+        // Старые буферы (их ещё может читать Metal — `CVPixelBuffer` живёт, пока на него есть ссылки) выходят из оборота:
+        // новое поколение делает их отметки недействительными, а новые буферы — другие IOSurface.
+        self.pending = None;
+        self.generation = self.shared.fences.reset(0);
+        self.ring.reset(0);
         let (w, h) = (even(w), even(h));
         (self.gl.bind_texture)(GL_TEXTURE_2D, self.rgb_tex);
         (self.gl.tex_image_2d)(GL_TEXTURE_2D, 0, GL_RGBA8, w as i32, h as i32, 0, GL_RGBA, GL_UNSIGNED_BYTE, std::ptr::null());
@@ -354,14 +377,15 @@ impl IoSurfaceSink {
         if (self.gl.check_framebuffer_status)(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE {
             return Err(err("FBO libmpv не завершён"));
         }
-        for _ in 0..3 {
+        for _ in 0..RING_SLOTS {
             let buffer = Self::nv12_buffer(w, h)?;
             let tex_y = self.bind_plane(&buffer, 0)?;
             let tex_uv = self.bind_plane(&buffer, 1)?;
             self.slots.push(Slot { buffer, tex_y, tex_uv });
         }
+        self.generation = self.shared.fences.reset(self.slots.len());
+        self.ring.reset(self.slots.len());
         self.size = (w, h);
-        self.next = 0;
         Ok(())
     }
 }
@@ -378,21 +402,30 @@ impl GlSink for IoSurfaceSink {
         Ok(())
     }
 
-    fn begin(&mut self, w: u32, h: u32) -> Result<SinkTarget> {
+    fn begin(&mut self, w: u32, h: u32) -> Result<Option<SinkTarget>> {
         let (w, h) = (even(w), even(h));
         unsafe {
             if self.size != (w, h) {
                 self.resize(w, h)?;
             }
-            (self.gl.bind_framebuffer)(GL_FRAMEBUFFER, self.rgb_fbo);
         }
+        // Буфер под запись: не последний опубликованный и уже отпущенный показом. Нет такого — пропускаем кадр целиком
+        // (не рисуем даже в промежуточную текстуру): лучше повторить предыдущий кадр, чем показать разорванный.
+        let Some(slot) = self.ring.acquire(&self.shared.fences) else {
+            return Ok(None);
+        };
+        self.pending = Some(slot);
+        unsafe { (self.gl.bind_framebuffer)(GL_FRAMEBUFFER, self.rgb_fbo) };
         // Текстура OpenGL хранится «снизу вверх» — libmpv рисует в неё без переворота, а переворот делает проход преобразования.
-        Ok(SinkTarget { fbo: self.rgb_fbo as i32, w, h, flip_y: false, internal_format: GL_RGBA8 })
+        Ok(Some(SinkTarget { fbo: self.rgb_fbo as i32, w, h, flip_y: false, internal_format: GL_RGBA8 }))
     }
 
     fn end(&mut self) -> Result<PlaneFrame> {
         let (w, h) = self.size;
-        let slot = &self.slots[self.next];
+        let Some(slot_index) = self.pending.take() else {
+            return Err(err("end без begin"));
+        };
+        let slot = &self.slots[slot_index];
         unsafe {
             let g = &self.gl;
             (g.bind_vertex_array)(self.vao);
@@ -420,12 +453,13 @@ impl GlSink for IoSurfaceSink {
             (g.uniform1i)((g.get_uniform_location)(self.prog_uv, c"src".as_ptr()), 0);
             (g.draw_arrays)(GL_TRIANGLES, 0, 3);
 
-            // OpenGL и Metal делят IOSurface без неявной синхронизации: дожидаемся конца записи до публикации.
+            // OpenGL и Metal делят IOSurface без неявной синхронизации: дожидаемся конца ЗАПИСИ до публикации. Это только
+            // половина дела: что Metal уже закончил ЧТЕНИЕ этого буфера, гарантирует выбор буфера в `begin` (`super::ring`).
             (g.finish)();
             (g.bind_framebuffer)(GL_FRAMEBUFFER, 0);
         }
-        let frame = PlaneFrame::PixelBuffer(SharedPixelBuffer(slot.buffer.clone()));
-        self.next = (self.next + 1) % self.slots.len();
+        let frame = PlaneFrame::PixelBuffer(SharedPixelBuffer { buffer: slot.buffer.clone(), slot: slot_index, generation: self.generation });
+        self.ring.published(slot_index);
         Ok(frame)
     }
 }

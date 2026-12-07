@@ -17,6 +17,7 @@ mod queue;
 pub mod backend;
 pub mod error;
 pub mod glctx;
+pub mod glversion;
 pub mod gpu;
 pub mod hwdec;
 pub mod pacing;

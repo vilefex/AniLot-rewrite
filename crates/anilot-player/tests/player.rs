@@ -1349,3 +1349,42 @@ fn software_video_is_absent_by_default() {
     assert!(fake.option("vo").map(|v| v != "libmpv").unwrap_or(true));
     c.shutdown();
 }
+
+#[test]
+fn plane_creation_failure_falls_back_to_memory_output_and_keeps_playing() {
+    use anilot_player::plane::PlaneShared;
+    use anilot_player::surface::NativeParent;
+    // Для Win32-родителя приёмника render API нет → создание плоскости отказывает (безопасно, без обращений к GPU).
+    let fake = Arc::new(FakeMpv::new());
+    let shared = PlaneShared::new(NativeParent::Win32(1));
+    let init = InitOptions { platform: Some(Platform::Linux), plane: Some(shared), ..Default::default() };
+    let c = PlayerController::new(fake.clone(), PlayerSettings::default(), None, init).expect("плеер не должен падать");
+
+    assert!(c.plane().is_none(), "плоскости нет");
+    let why = c.plane_fallback().expect("причина отката сообщена");
+    assert!(!why.is_empty());
+    // Прежний путь: libmpv отдаёт кадры в память, декодер — только `*-copy` (нет интеропа с GPU).
+    assert_eq!(fake.option("vo").as_deref(), Some("libmpv"));
+    if fake.option("hwdec").is_some() {
+        let hw = fake.prop("hwdec").expect("hwdec переключён на copy-вариант при откате");
+        assert!(hw.split(',').all(|h| h == "no" || h.ends_with("-copy")), "hwdec = {hw}");
+    }
+    let video = c.video().expect("видеовыход через память");
+    video.set_target_size(64, 36);
+    let f = wait_frame(&video, 64, 36);
+    assert_eq!(f.bgra.len(), 64 * 36 * 4);
+
+    // Управление работает как обычно.
+    open_wait(&c, &fake, PlayerSession::new("https://example.test/v.m3u8", "t"));
+    c.shutdown();
+    assert!(fake.is_closed());
+}
+
+#[test]
+fn plane_fallback_is_absent_when_plane_was_not_requested() {
+    let fake = Arc::new(FakeMpv::new());
+    let init = InitOptions { platform: Some(Platform::Linux), software_video: true, ..Default::default() };
+    let c = PlayerController::new(fake.clone(), PlayerSettings::default(), None, init).expect("controller");
+    assert!(c.plane_fallback().is_none());
+    c.shutdown();
+}
