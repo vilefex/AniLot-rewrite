@@ -4,6 +4,7 @@
 //! (AnixartJS / anixart.py). Токен передаётся параметром `token`.
 
 use super::models::*;
+use super::routes;
 use crate::external::{self, Catalog as ExtCatalog, Layout, Query};
 use crate::http::{Http, ANIXART_USER_AGENT};
 use crate::{Error, Result};
@@ -131,6 +132,22 @@ impl AnixartClient {
     /// Нужен тестам (локальный сервер) и пользователям собственного сервера.
     pub fn with_fixed_base(http: Http, base: &str) -> Self {
         Self { http, base: base.trim_end_matches('/').to_string(), token: None, fixed: true }
+    }
+
+    /// Универсальный вызов маршрута из таблицы [`routes`]: подставляет `args` в путь, добавляет токен и `query`,
+    /// для POST отправляет `body` (JSON; `None` — `{}`). Возвращает разобранный JSON ответа (`code != 0` — ошибка).
+    pub fn call(
+        &self,
+        route: &routes::Route,
+        args: &[&dyn std::fmt::Display],
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> Result<Value> {
+        let path = route.path(args).map_err(Error::msg)?;
+        match route.method {
+            routes::Method::Get => self.get_value(&path, query),
+            routes::Method::Post => self.post_value_q(&path, query, body.unwrap_or(&json!({}))),
+        }
     }
 
     pub fn with_token(mut self, token: Option<String>) -> Self {
