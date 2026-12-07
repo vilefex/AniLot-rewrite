@@ -34,3 +34,7 @@ wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 core-video = "0.4.3"
 core-foundation = "0.10"
+# Подтверждение завершения GPU-команд Metal (completion handler MTLCommandBuffer, см. `plane/macos/completion.rs`).
+# Версии уже в Cargo.lock: их использует GPUI.
+block = "0.1.6"
+objc = "0.2.7"

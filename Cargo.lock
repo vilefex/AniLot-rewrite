@@ -121,9 +121,11 @@ name = "anilot-player"
 version = "0.1.0"
 dependencies = [
  "anilot-core",
+ "block",
  "core-foundation 0.10.0",
  "core-video",
  "libloading",
+ "objc",
  "serde",
  "serde_json",
  "thiserror 2.0.21",

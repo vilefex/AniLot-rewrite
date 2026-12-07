@@ -18,16 +18,20 @@
 //!
 //! * **запись закончена до чтения** — перед публикацией выполняется `glFinish`: Metal увидит только готовый кадр;
 //! * **чтение закончено до новой записи** — `glFinish` этого не обеспечивает (он ждёт GPU-работу OpenGL, а не чтение
-//!   Metal). Поэтому буфер переписывается только после того, как показ его гарантированно отпустил: кольцо из
-//!   [`RING_SLOTS`] буферов и «ограда показа» ([`super::ring`]) — интерфейс отмечает показ буфера, каждый кадр GPUI
-//!   считается тиком, а переписать буфер можно через [`super::ring::HOLD_TICKS`] тиков после показа (не больше трёх
-//!   drawable у `CAMetalLayer`). Нет свободного буфера — кадр пропускается, на экране остаётся предыдущий.
+//!   Metal). Поэтому буфер переписывается только после **подтверждения GPU**: на каждый командный буфер Metal, который
+//!   GPUI коммитит после показа буфера, вешается completion handler (`MTLCommandBuffer addCompletedHandler:`, см.
+//!   [`completion`]); он срабатывает, когда GPU закончил выполнение команд, и только тогда буфер возвращается в
+//!   кольцо ([`super::ring`]). Тики кадров интерфейса, таймауты и `IOSurfaceIsInUse` подтверждением не считаются.
 //!
-//! Тики - лишь нижняя граница. Поверх них буфер проверяется признаком ОС `IOSurfaceIsInUse` (документированный Apple сигнал
-//! «поверхность можно переиспользовать»). Что Metal держит use count на время выполнения команд GPUI, документация не
-//! гарантирует, поэтому признак откалиброван на месте: если свежий, ни разу не показанный буфер уже «используется», или
-//! признак «застревает» (`OVERDUE_LIMIT` просроченных освобождений), он отключается и остаются только тики.
-//! Формального доказательства для пути GPUI → Metal нет; проверка - на железе (`docs/HARDWARE_TEST_PLAN.md`).
+//! Нет свободного буфера — кадр пропускается, на экране остаётся предыдущий. Если подтверждения не приходят при живом
+//! интерфейсе ([`super::STALL_TICKS`]) или перехват commit-а Metal установить не удалось, плоскость объявляется
+//! неработоспособной и хост переключается на вывод через память: буфер никогда не переписывается принудительно.
+//!
+//! `IOSurfaceIsInUse` Apple описывает как «поверхность используется каким-либо процессом» (use count, Mach-порт); как
+//! признак завершения чтения Metal он не документирован, поэтому решений не принимает: после подтверждения GPU его
+//! значение лишь сверяется для диагностики (см. [`IoSurfaceSink::note_os_in_use`]).
+
+mod completion;
 
 use super::ring::{Ring, RING_SLOTS};
 use super::{GlSink, PlaneFrame, PlaneShared, SinkTarget};
@@ -251,10 +255,8 @@ struct Slot {
     tex_uv: u32,
 }
 
-/// Сколько «застрявших» освобождений (по `MAX_HOLD_TICKS`) допускается, прежде чем признак ОС отключается насовсем.
-const OVERDUE_LIMIT: u64 = 3;
-
 /// Использует ли кто-нибудь IOSurface буфера по данным ОС (`IOSurfaceIsInUse`: use count или Mach-порт в любом процессе).
+/// Только диагностика: это НЕ подтверждение того, что Metal дочитал буфер (см. документацию модуля).
 fn surface_in_use(slot: &Slot) -> bool {
     // SAFETY: `slot.buffer` жив, IOSurface принадлежит ему (get-правило); вызов только читает счётчик использования.
     unsafe {
@@ -280,8 +282,8 @@ pub struct IoSurfaceSink {
     /// Буфер, выбранный в `begin` для преобразования в `end`.
     pending: Option<usize>,
     size: (u32, u32),
-    /// Признак ОС (`IOSurfaceIsInUse`) признан негодным на этом Mac: самокалибровка или «застрявшие» буферы. Решают только тики.
-    gate_disabled: bool,
+    /// Сколько раз `IOSurfaceIsInUse` оставался истинным у буфера, чьё чтение GPU уже подтвердил (диагностика).
+    os_in_use_after_completion: u64,
 }
 
 unsafe impl Send for IoSurfaceSink {}
@@ -292,6 +294,8 @@ fn even(v: u32) -> u32 {
 
 impl IoSurfaceSink {
     pub fn new(shared: Arc<PlaneShared>) -> Result<IoSurfaceSink> {
+        // Без подтверждений завершения GPU-команд буфер переписывать нельзя: нет перехвата — нет плоскости (хост уйдёт на память).
+        completion::install(&shared)?;
         unsafe {
             // Core profile 3.2 с аппаратным ускорением (kCGLPFAAccelerated, kCGLPFAOpenGLProfile = kCGLOGLPVersion_3_2_Core).
             let attrs = [73, 99, 0x3200, 0];
@@ -332,7 +336,7 @@ impl IoSurfaceSink {
                 generation: 0,
                 pending: None,
                 size: (0, 0),
-                gate_disabled: false,
+                os_in_use_after_completion: 0,
             };
             // При ошибке ниже `Drop` освободит уже созданное.
             s.prog_y = s.gl.program(VS, FS_Y)?;
@@ -377,6 +381,18 @@ impl IoSurfaceSink {
         Ok(tex)
     }
 
+    /// Диагностика: у буфера, который GPU подтвердил как прочитанный, `IOSurfaceIsInUse` всё ещё истинно. Решений это не
+    /// меняет (признак не документирован как подтверждение чтения), но показывает, что поверхность держит кто-то ещё
+    /// (захват экрана, привязка OpenGL) — полезно при разборе артефактов.
+    fn note_os_in_use(&mut self, slot: usize) {
+        if self.slots.get(slot).is_some_and(surface_in_use) {
+            self.os_in_use_after_completion += 1;
+            if self.os_in_use_after_completion == 1 {
+                eprintln!("anilot-player: IOSurface буфера {slot} помечен ОС как используемый, хотя GPU подтвердил конец чтения (на решения не влияет)");
+            }
+        }
+    }
+
     unsafe fn free_slots(&mut self) {
         for s in self.slots.drain(..) {
             (self.gl.delete_textures)(2, [s.tex_y, s.tex_uv].as_ptr());
@@ -412,12 +428,6 @@ impl IoSurfaceSink {
         }
         self.generation = self.shared.fences.reset(self.slots.len());
         self.ring.reset(self.slots.len());
-        // Самокалибровка признака ОС: у свежесозданной, ни разу не показанной Metal поверхности использования быть не должно.
-        // Если оно есть (поверхность держит привязка OpenGL), `IOSurfaceIsInUse` на этом Mac бесполезен - остаются тики.
-        if !self.gate_disabled && self.slots.iter().any(surface_in_use) {
-            self.gate_disabled = true;
-            eprintln!("anilot-player: IOSurfaceIsInUse истинно у нового буфера (его держит привязка OpenGL); синхронизация только по тикам");
-        }
         self.size = (w, h);
         Ok(())
     }
@@ -442,20 +452,13 @@ impl GlSink for IoSurfaceSink {
                 self.resize(w, h)?;
             }
         }
-        // Буфер под запись: не последний опубликованный и уже отпущенный показом. Нет такого — пропускаем кадр целиком
-        // (не рисуем даже в промежуточную текстуру): лучше повторить предыдущий кадр, чем показать разорванный.
-        // Кроме тиков ограды, отпускание подтверждает ОС: `IOSurfaceIsInUse` ложно, когда поверхность никто не использует.
-        // Признак отключается самокалибровкой (`resize`) или когда «застревает» (`OVERDUE_LIMIT`); тогда решают только тики.
-        let gate = !self.gate_disabled;
-        let slots = &self.slots;
-        let acquired = self.ring.acquire_with(&self.shared.fences, |i| gate && slots.get(i).is_some_and(surface_in_use));
-        if !self.gate_disabled && self.shared.fences.overdue_releases() >= OVERDUE_LIMIT {
-            self.gate_disabled = true;
-            eprintln!("anilot-player: IOSurfaceIsInUse не отпускает буферы (просрочено освобождений: {OVERDUE_LIMIT}); синхронизация только по тикам");
-        }
-        let Some(slot) = acquired else {
+        // Буфер под запись: не последний опубликованный и с подтверждённым завершением чтения (completion handler Metal).
+        // Нет такого — пропускаем кадр целиком (не рисуем даже в промежуточную текстуру): лучше повторить предыдущий кадр,
+        // чем показать разорванный. Принудительного освобождения нет: при затяжной нехватке буферов плоскость отказывает.
+        let Some(slot) = self.ring.acquire(&self.shared.fences) else {
             return Ok(None);
         };
+        self.note_os_in_use(slot);
         self.pending = Some(slot);
         unsafe { (self.gl.bind_framebuffer)(GL_FRAMEBUFFER, self.rgb_fbo) };
         // Текстура OpenGL хранится «снизу вверх» — libmpv рисует в неё без переворота, а переворот делает проход преобразования.
@@ -525,10 +528,6 @@ impl Drop for IoSurfaceSink {
                 CGLSetCurrentContext(std::ptr::null_mut());
             }
             CGLDestroyContext(self.ctx);
-        }
-        let overdue = self.shared.fences.overdue_releases();
-        if overdue > 0 {
-            eprintln!("anilot-player: IOSurface: {overdue} раз буфер освобождён по MAX_HOLD_TICKS, хотя ОС считала его используемым");
         }
     }
 }

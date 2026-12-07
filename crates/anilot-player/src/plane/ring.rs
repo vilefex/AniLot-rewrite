@@ -1,4 +1,4 @@
-//! Кольцо буферов видеоплоскости и «ограда» показа: когда буфер можно переписать.
+//! Кольцо буферов видеоплоскости и «ограда показа»: когда буфер можно переписать.
 //!
 //! Проблема (macOS). Кадр кладётся в `IOSurface`, который читает Metal (`gpui::surface`). OpenGL и Metal делят
 //! поверхность без неявной синхронизации. `glFinish` в конце записи гарантирует лишь одно: **запись OpenGL закончена**
@@ -6,55 +6,67 @@
 //! уже отправлены, но GPU их не выполнил), следующий проход OpenGL не должен писать в этот же буфер — иначе на экране
 //! разрыв кадра (половина старого, половина нового).
 //!
-//! Решение — **никогда не писать в буфер, чьё чтение Metal не завершено**:
+//! Решение — **никогда не писать в буфер, чьё чтение Metal не подтверждено как завершённое**:
 //!
 //! * интерфейс (поток GPUI) при каждой отрисовке отмечает, какой буфер он отдал на показ ([`Fences::mark_shown`]);
-//! * каждый кадр GPUI завершается колбэком «после отрисовки» — это тик ([`Fences::tick`]);
-//! * тики дают лишь нижнюю границу: `HOLD_TICKS` кадров GPUI сами по себе не доказывают, что GPU закончил чтение
-//!   (у `CAMetalLayer` не больше трёх drawable ([`IN_FLIGHT_FRAMES`]), но очередь команд может отстать от интерфейса);
-//! * поверх тиков буфер должен пройти проверку ОС: `IOSurfaceIsInUse` - документированный Apple признак «поверхность
-//!   можно переиспользовать» (его же применяют пулы CoreVideo), см. [`Ring::acquire_with`]. Держит ли Metal use count на
-//!   время выполнения команд GPUI, документация не говорит: это проверяется на железе, а при недоверии признак отключается;
+//!   отметка получает сквозной номер показа;
+//! * когда GPUI коммитит командный буфер Metal, хост снимает номер последнего показа ([`Fences::submitted`]) и вешает
+//!   на `MTLCommandBuffer` completion handler, который по завершении выполнения команд на GPU вызывает
+//!   [`Fences::complete_through`] (см. `macos/completion.rs`);
+//! * буфер свободен, только если его не показывали или номер завершённых показов не меньше номера его последнего
+//!   показа ([`Fences::is_free`]). Ни число кадров интерфейса (тики), ни время, ни `IOSurfaceIsInUse` подтверждением
+//!   завершения чтения не считаются;
 //! * последний опубликованный буфер не переписывается никогда (его могут показывать повторно);
 //! * нет свободного буфера — кадр **пропускается** ([`Ring::acquire`] → `None`), а предыдущий остаётся на экране.
+//!   Если подтверждения не приходят слишком долго при живом интерфейсе ([`STALL_TICKS`]), плоскость объявляется
+//!   неработоспособной и хост переключается на вывод через память, а не перезаписывает буфер.
+//!
+//! Тики ([`Fences::tick`]) остаются только счётчиком кадров интерфейса: по ним определяется «застой» подтверждений.
 //!
 //! Модуль не зависит от платформы: логику проверяют тесты на любой ОС, macOS-код ([`super::macos`]) только вызывает её.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::thread::ThreadId;
 
-/// Сколько кадров GPUI одновременно может быть «в полёте» у Metal (максимум drawable у `CAMetalLayer`).
-pub const IN_FLIGHT_FRAMES: u64 = 3;
+/// Через сколько тиков интерфейса без единого подтверждения GPU (при том, что кадры пропускаются из-за занятых буферов)
+/// плоскость считается неработоспособной: ~4 с при 60 Гц. Перезаписывать буфер вместо этого нельзя — хост уходит на
+/// вывод через память.
+pub const STALL_TICKS: u64 = 240;
 
-/// Через сколько тиков после показа буфер можно переписывать: `IN_FLIGHT_FRAMES` кадров плюс кадр, в котором он
-/// был показан (тик этого кадра приходит уже после того, как он отправлен GPU).
-pub const HOLD_TICKS: u64 = IN_FLIGHT_FRAMES + 1;
-
-/// Через сколько тиков после показа буфер освобождается, даже если ОС всё ещё считает его используемым: «застрявший»
-/// признак не должен останавливать показ навсегда (каждое такое освобождение считается в [`Fences::overdue_releases`]).
-pub const MAX_HOLD_TICKS: u64 = 120;
-
-/// Размер кольца: опубликованный + буферы под защитой (`HOLD_TICKS`) + один пишется + запас на частоту 120 Гц.
+/// Размер кольца: опубликованный + буферы, которые GPU ещё читает (до трёх drawable у `CAMetalLayer` и кадр в
+/// подготовке) + один пишется + запас на частоту 120 Гц.
 pub const RING_SLOTS: usize = 6;
 
 struct FenceState {
     /// Номер поколения буферов: при смене размера кольцо создаётся заново, старые отметки недействительны.
     generation: u64,
-    /// `shown[slot]` = значение эпохи в момент последнего показа + 1 (0 — буфер ещё не показывали).
+    /// `shown[slot]` = номер последнего показа буфера (0 — буфер ещё не показывали).
     shown: Vec<u64>,
+    /// Поток, который отмечает показ (поток интерфейса): только его командные буферы Metal несут чтение кадров.
+    ui_thread: Option<ThreadId>,
 }
 
-/// Ограда показа. Общая для потока интерфейса (отмечает показ, считает тики) и потока отрисовки (спрашивает).
+/// Ограда показа. Общая для потока интерфейса (отмечает показ, считает тики), потока отрисовки (спрашивает) и
+/// completion handler-ов Metal (подтверждают завершение).
 pub struct Fences {
+    /// Счётчик кадров интерфейса (тики).
     epoch: AtomicU64,
+    /// Сквозной номер последнего показа.
+    show_seq: AtomicU64,
+    /// Все показы с номером не больше этого GPU уже закончил читать.
+    completed_seq: AtomicU64,
     state: Mutex<FenceState>,
-    /// Сколько раз буфер пришлось освободить по `MAX_HOLD_TICKS`, хотя ОС ещё считала его используемым.
-    overdue: AtomicU64,
 }
 
 impl Default for Fences {
     fn default() -> Self {
-        Fences { epoch: AtomicU64::new(0), state: Mutex::new(FenceState { generation: 0, shown: Vec::new() }), overdue: AtomicU64::new(0) }
+        Fences {
+            epoch: AtomicU64::new(0),
+            show_seq: AtomicU64::new(0),
+            completed_seq: AtomicU64::new(0),
+            state: Mutex::new(FenceState { generation: 0, shown: Vec::new(), ui_thread: None }),
+        }
     }
 }
 
@@ -80,43 +92,55 @@ impl Fences {
         self.epoch.load(Ordering::Acquire)
     }
 
-    /// Интерфейс отдал буфер `slot` поколения `generation` на показ (вызывать до публикации чтения Metal).
-    pub fn mark_shown(&self, generation: u64, slot: usize) {
+    /// Интерфейс отдал буфер `slot` поколения `generation` на показ (вызывать до коммита команд Metal).
+    /// Возвращает номер показа; `None` — отметка чужого поколения или несуществующий буфер.
+    pub fn mark_shown(&self, generation: u64, slot: usize) -> Option<u64> {
         let mut st = self.lock();
-        if st.generation == generation {
-            if let Some(s) = st.shown.get_mut(slot) {
-                *s = self.epoch() + 1;
-            }
+        st.ui_thread = Some(std::thread::current().id());
+        if st.generation != generation {
+            return None;
         }
+        let cell = st.shown.get_mut(slot)?;
+        let seq = self.show_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        *cell = seq;
+        Some(seq)
     }
 
-    /// Можно ли писать в буфер: его не показывали или после последнего показа прошло [`HOLD_TICKS`] тиков.
+    /// Номер последнего показа: снимается в момент коммита командного буфера Metal. Все показы с номером не больше
+    /// этого уже записаны в команды, которые уйдут на GPU вместе с этим коммитом или раньше.
+    pub fn submitted(&self) -> u64 {
+        self.show_seq.load(Ordering::Acquire)
+    }
+
+    /// Есть показы, чьё завершение ещё не подтверждено.
+    pub fn has_pending(&self) -> bool {
+        self.submitted() > self.completed()
+    }
+
+    /// Вызывающий поток — тот, что отмечает показ (поток интерфейса).
+    pub fn on_ui_thread(&self) -> bool {
+        self.lock().ui_thread == Some(std::thread::current().id())
+    }
+
+    /// GPU закончил выполнение команд, записанных до снимка `seq` ([`Fences::submitted`]): completion handler
+    /// `MTLCommandBuffer`. Подтверждения могут приходить не по порядку — номер только растёт.
+    pub fn complete_through(&self, seq: u64) {
+        self.completed_seq.fetch_max(seq, Ordering::AcqRel);
+    }
+
+    /// Номер последнего подтверждённого показа.
+    pub fn completed(&self) -> u64 {
+        self.completed_seq.load(Ordering::Acquire)
+    }
+
+    /// Можно ли писать в буфер: его не показывали или GPU подтвердил завершение чтения после последнего показа.
     pub fn is_free(&self, slot: usize) -> bool {
         let st = self.lock();
         match st.shown.get(slot) {
             None => false,
             Some(0) => true,
-            Some(&mark) => self.epoch() + 1 >= mark + HOLD_TICKS,
+            Some(&seq) => self.completed() >= seq,
         }
-    }
-
-    /// Буфер показан давно (не меньше [`MAX_HOLD_TICKS`] тиков): «используется ОС» больше не повод ждать.
-    pub fn is_overdue(&self, slot: usize) -> bool {
-        let st = self.lock();
-        match st.shown.get(slot) {
-            Some(&mark) if mark != 0 => self.epoch() + 1 >= mark + MAX_HOLD_TICKS,
-            _ => false,
-        }
-    }
-
-    /// Отмечает освобождение «застрявшего» буфера; возвращает общее число таких освобождений.
-    pub fn note_overdue(&self) -> u64 {
-        self.overdue.fetch_add(1, Ordering::AcqRel) + 1
-    }
-
-    /// Сколько раз буфер освобождался по `MAX_HOLD_TICKS`, хотя ОС считала его используемым.
-    pub fn overdue_releases(&self) -> u64 {
-        self.overdue.load(Ordering::Acquire)
     }
 
     pub fn generation(&self) -> u64 {
@@ -136,27 +160,14 @@ impl Ring {
         Ring { slots, next: 0, latest: None }
     }
 
-    /// Свободный буфер: не последний опубликованный и с законченным чтением. `None` — все заняты, кадр пропускается.
+    /// Свободный буфер: не последний опубликованный и с подтверждённым завершением чтения. `None` — все заняты,
+    /// кадр пропускается (буфер никогда не отдаётся «по таймауту»).
     pub fn acquire(&mut self, fences: &Fences) -> Option<usize> {
-        self.acquire_with(fences, |_| false)
-    }
-
-    /// Как [`Ring::acquire`], но буфер, который ОС ещё считает используемым (`gpu_busy(slot)`), пропускается, пока он не
-    /// «просрочен» ([`MAX_HOLD_TICKS`]): застрявший признак не должен останавливать показ навсегда, а освобождение по тикам
-    /// фиксируется в [`Fences::overdue_releases`].
-    pub fn acquire_with(&mut self, fences: &Fences, gpu_busy: impl Fn(usize) -> bool) -> Option<usize> {
         for i in 0..self.slots {
             let slot = (self.next + i) % self.slots;
-            if Some(slot) == self.latest || !fences.is_free(slot) {
-                continue;
+            if Some(slot) != self.latest && fences.is_free(slot) {
+                return Some(slot);
             }
-            if gpu_busy(slot) {
-                if !fences.is_overdue(slot) {
-                    continue;
-                }
-                fences.note_overdue();
-            }
-            return Some(slot);
         }
         None
     }
@@ -187,12 +198,30 @@ mod tests {
         (f, Ring::new(n), g)
     }
 
-    /// Один «кадр интерфейса»: показ последнего опубликованного буфера, затем тик.
-    fn ui_frame(f: &Fences, r: &Ring, g: u64) {
-        if let Some(l) = r.latest() {
-            f.mark_shown(g, l);
+    /// Модель Metal: каждый кадр интерфейса коммитит командный буфер; GPU подтверждает его не сразу, а через `lag` кадров.
+    struct Gpu {
+        lag: usize,
+        queue: std::collections::VecDeque<u64>,
+    }
+
+    impl Gpu {
+        fn new(lag: usize) -> Gpu {
+            Gpu { lag, queue: Default::default() }
         }
-        f.tick();
+
+        /// Один «кадр интерфейса»: показ последнего опубликованного буфера, коммит (снимок номера) и тик;
+        /// затем GPU завершает самый старый кадр, если отстаёт не больше `lag`.
+        fn ui_frame(&mut self, f: &Fences, r: &Ring, g: u64) {
+            if let Some(l) = r.latest() {
+                f.mark_shown(g, l);
+            }
+            self.queue.push_back(f.submitted());
+            f.tick();
+            while self.queue.len() > self.lag {
+                let seq = self.queue.pop_front().unwrap();
+                f.complete_through(seq);
+            }
+        }
     }
 
     #[test]
@@ -206,94 +235,101 @@ mod tests {
     }
 
     #[test]
-    fn a_shown_buffer_is_held_until_metal_is_done() {
+    fn a_shown_buffer_is_held_until_the_gpu_confirms_completion() {
         let (f, mut r, g) = setup(2);
         let a = r.acquire(&f).unwrap();
         r.published(a);
-        f.mark_shown(g, a); // интерфейс отдал буфер Metal
+        let seq = f.mark_shown(g, a).unwrap(); // интерфейс отдал буфер Metal
         let b = r.acquire(&f).unwrap();
         r.published(b); // теперь `a` уже не последний, но Metal мог ещё его читать
         assert_ne!(b, a);
+        let commit = f.submitted(); // GPUI закоммитил командный буфер
+        assert_eq!(commit, seq);
         assert_eq!(r.acquire(&f), None, "оба буфера заняты: кадр пропускается, а не пишется поверх читаемого");
-        for _ in 0..HOLD_TICKS - 1 {
+        for _ in 0..10_000 {
             f.tick();
-            assert_eq!(r.acquire(&f), None, "до окончания защиты буфер недоступен");
         }
-        f.tick();
+        assert_eq!(r.acquire(&f), None, "сколько бы кадров интерфейса ни прошло, без подтверждения GPU буфер не освобождается");
+        f.complete_through(commit); // сработал completion handler
         assert_eq!(r.acquire(&f), Some(a));
     }
 
     #[test]
-    fn a_buffer_the_os_still_reports_in_use_is_not_reused_even_after_hold_ticks() {
-        // Тики - только нижняя граница: GPU мог отстать. Пока `IOSurfaceIsInUse` истинно, буфер переписывать нельзя.
+    fn completion_of_an_older_commit_does_not_release_a_newer_show() {
+        let (f, mut r, g) = setup(3);
+        let a = r.acquire(&f).unwrap();
+        r.published(a);
+        f.mark_shown(g, a);
+        let first_commit = f.submitted();
+        let b = r.acquire(&f).unwrap();
+        r.published(b);
+        f.mark_shown(g, a); // `a` показан повторно уже новым кадром
+        f.mark_shown(g, b);
+        f.complete_through(first_commit);
+        assert!(!f.is_free(a), "повторный показ ещё не подтверждён");
+        f.complete_through(f.submitted());
+        assert!(f.is_free(a));
+    }
+
+    #[test]
+    fn completions_out_of_order_never_move_the_watermark_back() {
+        let f = Fences::default();
+        f.reset(1);
+        f.complete_through(7);
+        f.complete_through(3);
+        assert_eq!(f.completed(), 7);
+    }
+
+    #[test]
+    fn there_is_no_timeout_release_for_stuck_buffers() {
+        // Раньше буфер освобождался принудительно через MAX_HOLD_TICKS даже при занятой поверхности.
         let (f, mut r, g) = setup(2);
         let a = r.acquire(&f).unwrap();
         r.published(a);
         f.mark_shown(g, a);
         let b = r.acquire(&f).unwrap();
         r.published(b);
-        for _ in 0..HOLD_TICKS {
+        for _ in 0..STALL_TICKS * 10 {
             f.tick();
+            assert_eq!(r.acquire(&f), None);
         }
-        assert_eq!(r.acquire(&f), Some(a), "по тикам буфер уже свободен");
-        assert_eq!(r.acquire_with(&f, |s| s == a), None, "но ОС ещё видит использование - кадр пропускается");
-        assert_eq!(r.acquire_with(&f, |_| false), Some(a), "ОС отпустила поверхность - можно писать");
-        assert_eq!(f.overdue_releases(), 0);
     }
 
     #[test]
-    fn a_stuck_in_use_flag_cannot_stall_the_ring_forever() {
-        let (f, mut r, g) = setup(2);
-        let a = r.acquire(&f).unwrap();
-        r.published(a);
-        f.mark_shown(g, a);
-        let b = r.acquire(&f).unwrap();
-        r.published(b);
-        for _ in 0..MAX_HOLD_TICKS - 1 {
-            f.tick();
-        }
-        assert_eq!(r.acquire_with(&f, |s| s == a), None, "ещё не просрочен");
-        f.tick();
-        assert_eq!(r.acquire_with(&f, |s| s == a), Some(a), "просрочен - освобождается по тикам");
-        assert_eq!(f.overdue_releases(), 1);
-    }
-
-    #[test]
-    fn steady_state_at_display_rate_never_blocks() {
-        // Каждый тик интерфейса — новый кадр и показ последнего: кольца RING_SLOTS хватает без пропусков.
+    fn steady_state_with_a_lagging_gpu_never_blocks() {
+        // GPU отстаёт на три кадра (три drawable): кольца RING_SLOTS хватает без пропусков.
         let (f, mut r, g) = setup(RING_SLOTS);
+        let mut gpu = Gpu::new(3);
         for frame in 0..600 {
             let slot = r.acquire(&f).unwrap_or_else(|| panic!("кадр {frame} пропущен"));
             r.published(slot);
-            ui_frame(&f, &r, g);
+            gpu.ui_frame(&f, &r, g);
         }
     }
 
     #[test]
-    fn writes_never_touch_a_buffer_still_in_flight() {
-        // Моделируем Metal: буфер «читается» от показа до HOLD_TICKS тиков. Запись в читаемый буфер — ошибка.
+    fn writes_never_touch_a_buffer_the_gpu_may_still_read() {
+        // Модель: буфер «читается» от показа до подтверждения. Запись в читаемый буфер — ошибка.
         let (f, mut r, g) = setup(RING_SLOTS);
-        let mut reading: Vec<(usize, u64)> = Vec::new(); // (слот, эпоха показа)
+        let mut gpu = Gpu::new(2);
+        let mut shown_at: Vec<Option<u64>> = vec![None; RING_SLOTS];
         for _ in 0..1000 {
             if let Some(slot) = r.acquire(&f) {
-                let now = f.epoch();
-                assert!(
-                    !reading.iter().any(|&(s, shown)| s == slot && now < shown + HOLD_TICKS - 1),
-                    "запись в буфер {slot}, который Metal ещё читает"
-                );
+                if let Some(seq) = shown_at[slot] {
+                    assert!(f.completed() >= seq, "запись в буфер {slot}, который GPU ещё читает");
+                }
                 r.published(slot);
             }
-            ui_frame(&f, &r, g);
+            gpu.ui_frame(&f, &r, g);
             if let Some(l) = r.latest() {
-                reading.push((l, f.epoch() - 1));
+                shown_at[l] = Some(f.submitted());
             }
-            reading.retain(|&(_, shown)| f.epoch() < shown + HOLD_TICKS + 2);
         }
     }
 
     #[test]
     fn stalled_display_skips_frames_instead_of_overwriting() {
-        // Интерфейс остановился (окно свёрнуто): тиков нет, буферы кончаются — рендер пропускает кадры.
+        // Интерфейс остановился (окно свёрнуто): подтверждений нет, буферы кончаются — рендер пропускает кадры.
         let (f, mut r, g) = setup(3);
         let mut published = 0;
         for _ in 0..20 {
@@ -303,7 +339,7 @@ mod tests {
                 published += 1;
             }
         }
-        assert!(published <= 3, "без тиков интерфейса переписывать показанные буферы нельзя ({published})");
+        assert!(published <= 3, "без подтверждений GPU переписывать показанные буферы нельзя ({published})");
     }
 
     #[test]
@@ -312,9 +348,9 @@ mod tests {
         let old = f.reset(2);
         let new = f.reset(2);
         assert_ne!(old, new);
-        f.mark_shown(old, 0); // кадр от прежнего размера кольца
+        assert_eq!(f.mark_shown(old, 0), None); // кадр от прежнего размера кольца
         assert!(f.is_free(0), "отметка чужого поколения не должна блокировать новый буфер");
-        f.mark_shown(new, 1);
+        assert!(f.mark_shown(new, 1).is_some());
         assert!(!f.is_free(1));
     }
 
@@ -323,5 +359,26 @@ mod tests {
         let f = Fences::default();
         f.reset(2);
         assert!(!f.is_free(5));
+    }
+
+    #[test]
+    fn ui_thread_is_the_one_that_marks_shown() {
+        let f = std::sync::Arc::new(Fences::default());
+        let g = f.reset(2);
+        assert!(!f.on_ui_thread(), "показ ещё не отмечали");
+        f.mark_shown(g, 0);
+        assert!(f.on_ui_thread());
+        let f2 = f.clone();
+        assert!(!std::thread::spawn(move || f2.on_ui_thread()).join().unwrap(), "чужой поток не поток интерфейса");
+    }
+
+    #[test]
+    fn pending_tracks_unconfirmed_shows() {
+        let (f, _, g) = setup(2);
+        assert!(!f.has_pending());
+        f.mark_shown(g, 0);
+        assert!(f.has_pending());
+        f.complete_through(f.submitted());
+        assert!(!f.has_pending());
     }
 }

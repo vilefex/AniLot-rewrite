@@ -1094,8 +1094,12 @@ impl gpui::Render for AniLotApp {
         };
 
         // ПК, полный экран плеера: без боковой панели и отступов — видео занимает всё окно.
+        // Если видео лежит ПОД прозрачным окном (Wayland `wl_subsurface`, X11, Windows — `plane_host::hole_active`), корень
+        // нельзя закрашивать: чёрный фон перекрыл бы видео, и в полном экране осталась бы одна чёрная картинка.
         if !mobile && fullscreen && matches!(screen, Some(Screen::Video)) && self.embedded.is_some() {
-            return div().size_full().bg(gpui::rgb(0x000000)).child(body).into_any_element();
+            let root = div().size_full();
+            let root = if crate::plane_host::hole_active() { root } else { root.bg(gpui::rgb(0x000000)) };
+            return root.child(body).into_any_element();
         }
         // ПК: боковая панель + контент во всю ширину окна (см. `desktop.rs`).
         if !mobile {

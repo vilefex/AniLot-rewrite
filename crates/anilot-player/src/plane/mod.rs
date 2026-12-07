@@ -128,6 +128,10 @@ impl std::fmt::Display for RenderError {
 /// Сколько подряд сбоев приёмника допускается, прежде чем плоскость объявляется неработоспособной (~0.5 с кадров).
 pub const SINK_FAILURE_LIMIT: u32 = 30;
 
+/// Сколько кадров интерфейса подряд можно пропускать из-за занятых буферов, прежде чем плоскость объявляется
+/// неработоспособной: см. [`ring::STALL_TICKS`]. Буфер при этом не перезаписывается — хост выводит видео через память.
+pub const STALL_TICKS: u64 = ring::STALL_TICKS;
+
 /// Общее состояние плоскости между потоком интерфейса и потоком отрисовки.
 pub struct PlaneShared {
     pub pacer: Arc<Pacer>,
@@ -138,7 +142,11 @@ pub struct PlaneShared {
     serial: AtomicU64,
     latest: Mutex<Option<PlaneFrame>>,
     force: AtomicBool,
-    /// Ограда показа буферов (macOS, см. [`ring`]): интерфейс отмечает показ и считает кадры, рендер спрашивает.
+    /// Номер поколения воспроизведения: растёт при каждом открытии серии (новая серия, смена качества, повтор после
+    /// ошибки). Поток отрисовки по нему сбрасывает «кадр уже был» и не рисует, пока не появится первый кадр новой серии.
+    playback: AtomicU64,
+    /// Ограда показа буферов (macOS, см. [`ring`]): интерфейс отмечает показ, GPU подтверждает завершение чтения,
+    /// рендер спрашивает.
     pub fences: ring::Fences,
     /// Причина, по которой плоскость перестала работать на ходу (повторные сбои приёмника). Хост переключается на вывод
     /// через память.
@@ -168,6 +176,7 @@ impl PlaneShared {
             serial: AtomicU64::new(0),
             latest: Mutex::new(None),
             force: AtomicBool::new(true),
+            playback: AtomicU64::new(0),
             fences: ring::Fences::default(),
             failure: Mutex::new(None),
         })
@@ -253,6 +262,18 @@ impl PlaneShared {
         *self.failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
     }
 
+    /// Начинается новое поколение воспроизведения (открыта другая серия или другое качество). До первого кадра
+    /// новой серии поток отрисовки ничего не рисует: состояние libmpv от прежнего файла к нему не относится.
+    pub fn begin_playback(&self) {
+        self.playback.fetch_add(1, Ordering::AcqRel);
+        self.pacer.mpv_wake(); // поток отрисовки должен заметить смену поколения, даже если кадров нет
+    }
+
+    /// Номер текущего поколения воспроизведения (см. [`PlaneShared::begin_playback`]).
+    pub fn playback_generation(&self) -> u64 {
+        self.playback.load(Ordering::Acquire)
+    }
+
     fn retry_soon(&self) {
         self.force.store(true, Ordering::Release);
     }
@@ -280,6 +301,9 @@ pub fn run(mut renderer: Box<dyn PlaneRenderer>, shared: Arc<PlaneShared>, stop:
     // До первого кадра libmpv рисовать нечего: `mpv_render_context_render` без видео может вернуть ошибку, а ошибка рендера -
     // сбой плоскости. Принудительные проходы (первый размер, видимость) начинаются только после первого флага кадра.
     let mut frame_seen = false;
+    let mut playback = shared.playback_generation();
+    // Эпоха интерфейса, с которой подряд пропускаются кадры (нет свободного буфера); `None` — пропусков нет.
+    let mut skipping_since: Option<u64> = None;
     while !stop.load(Ordering::Acquire) {
         let turn = shared.pacer.wait_turn(Duration::from_millis(100));
         if turn == Turn::Closed {
@@ -292,6 +316,14 @@ pub fn run(mut renderer: Box<dyn PlaneRenderer>, shared: Arc<PlaneShared>, stop:
         }
         if let Some(fps) = shared.pacer.take_display_fps() {
             set_display_fps(fps);
+        }
+        // Новая серия / новое качество: «кадр уже был» относилось к прежнему файлу. Флаг сбрасывается ДО опроса libmpv,
+        // чтобы кадр новой серии, пришедший сразу, засчитался, а принудительные проходы до него — нет.
+        let current = shared.playback_generation();
+        if current != playback {
+            playback = current;
+            frame_seen = false;
+            skipping_since = None;
         }
         let flags = renderer.update();
         let pending = shared.pacer.take_update();
@@ -311,12 +343,23 @@ pub fn run(mut renderer: Box<dyn PlaneRenderer>, shared: Arc<PlaneShared>, stop:
         }
         match renderer.render(rect.w, rect.h) {
             Ok(PlaneFrame::Skipped) => {
-                // Свободного буфера нет: на экране остаётся прошлый кадр, новый рисуем на следующем ходе.
+                // Свободного буфера нет (GPU ещё не подтвердил конец чтения): на экране остаётся прошлый кадр, новый
+                // рисуем на следующем ходе. Буфер не освобождается ни по таймауту, ни принудительно: если подтверждения
+                // не приходят, пока интерфейс продолжает рисовать кадры, плоскость мертва, и хост уходит на память.
+                let now = shared.fences.epoch();
+                let since = *skipping_since.get_or_insert(now);
+                if now.saturating_sub(since) >= STALL_TICKS {
+                    let reason = format!("GPU не подтверждает завершение чтения буферов ({} кадров интерфейса подряд)", now - since);
+                    shared.fail(reason.clone());
+                    eprintln!("anilot-player: видеоплоскость остановлена: {reason}");
+                    break;
+                }
                 shared.retry_soon();
                 shared.pacer.note_rendered(false);
             }
             Ok(frame) => {
                 sink_failures = 0;
+                skipping_since = None;
                 shared.publish(frame);
                 renderer.report_swap();
                 shared.pacer.note_rendered(true);
@@ -623,5 +666,93 @@ mod tests {
             std::thread::sleep(Duration::from_millis(3));
         }
         false
+    }
+
+    /// Рендерер, который запоминает, с какого поколения воспроизведения его вызвали.
+    fn spawn_mock(shared: &Arc<PlaneShared>, flag: &Arc<AtomicBool>) -> (Arc<AtomicUsize>, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
+        let renders = Arc::new(AtomicUsize::new(0));
+        let mock = Mock { renders: renders.clone(), swaps: Arc::new(AtomicUsize::new(0)), frame_flag: flag.clone() };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sh, st) = (shared.clone(), stop.clone());
+        let h = std::thread::spawn(move || run(Box::new(mock), sh, st, |_| {}));
+        (renders, stop, h)
+    }
+
+    #[test]
+    fn reopening_a_file_waits_for_the_first_frame_of_the_new_playback() {
+        // Регрессия: `frame_seen` устанавливался один раз и оставался истинным до конца потока отрисовки, поэтому после
+        // повторного открытия (новая серия, смена качества) принудительный проход рисовал кадр ещё до первого кадра нового файла.
+        let shared = PlaneShared::new(NativeParent::AppKit);
+        shared.set_rect(Rect { x: 0, y: 0, w: 640, h: 360 }, 1.0);
+        let flag = Arc::new(AtomicBool::new(true)); // первый кадр первой серии
+        let (renders, stop, h) = spawn_mock(&shared, &flag);
+        after_render(&shared);
+        assert!(wait_for(|| renders.load(Ordering::Acquire) == 1), "первая серия рисуется");
+
+        // Открыта другая серия. Размер окна меняется (принудительный проход), кадра libmpv ещё нет.
+        shared.begin_playback();
+        shared.set_rect(Rect { x: 0, y: 0, w: 800, h: 450 }, 1.0);
+        for _ in 0..3 {
+            after_render(&shared);
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_eq!(renders.load(Ordering::Acquire), 1, "до первого кадра новой серии рисовать нельзя");
+
+        // Первый кадр новой серии — рисуем.
+        flag.store(true, Ordering::Release);
+        shared.pacer.mpv_wake();
+        after_render(&shared);
+        assert!(wait_for(|| renders.load(Ordering::Acquire) == 2), "кадр новой серии нарисован");
+
+        // И новая серия снова может перерисовываться принудительно (размер) — кадр уже был.
+        shared.set_rect(Rect { x: 0, y: 0, w: 1024, h: 576 }, 1.0);
+        after_render(&shared);
+        assert!(wait_for(|| renders.load(Ordering::Acquire) == 3));
+
+        stop.store(true, Ordering::Release);
+        shared.pacer.close();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn every_reopen_resets_the_frame_seen_state() {
+        let shared = PlaneShared::new(NativeParent::AppKit);
+        let before = shared.playback_generation();
+        shared.begin_playback();
+        shared.begin_playback();
+        assert_eq!(shared.playback_generation(), before + 2);
+    }
+
+    /// Рендерер, у которого всегда нет свободного буфера.
+    struct AlwaysSkipped(Arc<AtomicUsize>);
+
+    impl PlaneRenderer for AlwaysSkipped {
+        fn update(&self) -> u64 {
+            RENDER_UPDATE_FRAME
+        }
+        fn render(&mut self, _w: u32, _h: u32) -> std::result::Result<PlaneFrame, RenderError> {
+            self.0.fetch_add(1, Ordering::AcqRel);
+            Ok(PlaneFrame::Skipped)
+        }
+        fn report_swap(&self) {}
+    }
+
+    #[test]
+    fn buffers_that_never_free_up_switch_to_the_memory_fallback_instead_of_being_overwritten() {
+        let shared = PlaneShared::new(parent());
+        shared.set_rect(Rect { x: 0, y: 0, w: 64, h: 64 }, 1.0);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sh, st, c) = (shared.clone(), stop.clone(), calls.clone());
+        let h = std::thread::spawn(move || run(Box::new(AlwaysSkipped(c)), sh, st, |_| {}));
+        assert!(wait_for_long(|| {
+            shared.pacer.mpv_wake();
+            after_render(&shared);
+            shared.failure().is_some()
+        }));
+        assert!(shared.failure().unwrap().contains("GPU"), "причина — нет подтверждения от GPU");
+        assert_eq!(shared.serial(), 0, "ни один кадр при этом не опубликован");
+        shared.pacer.close();
+        h.join().unwrap();
     }
 }

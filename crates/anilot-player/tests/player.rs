@@ -1251,6 +1251,56 @@ fn resume_point_reports_position_and_user_pause() {
 }
 
 #[test]
+fn pause_pressed_during_a_seek_is_remembered_as_the_users_choice() {
+    // Регрессия: пауза определялась по `PlaybackState::Paused` / `Playing`, но `Seeking` перекрывает `Paused`, поэтому
+    // пауза, поставленная во время перемотки, терялась, а запасной вывод возобновлял воспроизведение.
+    let (c, fake) = make(PlayerSettings::default(), None);
+    open_wait(&c, &fake, episode_session(3, 2));
+    fake.finish_loading(1440.0);
+    wait_for("playing", || c.snapshot().state == PlaybackState::Playing);
+    assert!(!c.user_paused());
+
+    fake.prop_event("seeking", PropValue::Flag(true));
+    wait_for("Seeking", || c.snapshot().state == PlaybackState::Seeking);
+    c.pause().unwrap();
+    wait_for("команда pause выполнена", || c.user_paused());
+    wait_for("mpv на паузе", || fake.prop("pause").as_deref() == Some("yes"));
+    // Состояние по-прежнему `Seeking`: по снимку паузу не увидеть.
+    wait_for("свойство pause обработано", || c.snapshot().state == PlaybackState::Seeking);
+    let (_, paused) = c.resume_point().unwrap();
+    assert!(paused, "пауза, поставленная во время перемотки, не теряется");
+
+    fake.prop_event("seeking", PropValue::Flag(false));
+    wait_for("Paused после перемотки", || c.snapshot().state == PlaybackState::Paused);
+    assert!(c.user_paused());
+
+    // Снятие паузы во время следующей перемотки тоже запоминается.
+    fake.prop_event("seeking", PropValue::Flag(true));
+    wait_for("Seeking", || c.snapshot().state == PlaybackState::Seeking);
+    c.play().unwrap();
+    wait_for("пауза снята", || !c.user_paused());
+    assert!(!c.resume_point().unwrap().1);
+}
+
+#[test]
+fn toggle_pause_updates_the_users_choice_and_a_new_episode_starts_unpaused() {
+    let (c, fake) = make(PlayerSettings::default(), None);
+    open_wait(&c, &fake, episode_session(1, 0));
+    fake.finish_loading(1440.0);
+    wait_for("playing", || c.snapshot().state == PlaybackState::Playing);
+    c.toggle_pause().unwrap();
+    wait_for("пауза", || c.user_paused());
+    wait_for("Paused", || c.snapshot().state == PlaybackState::Paused);
+    c.toggle_pause().unwrap();
+    wait_for("пауза снята", || !c.user_paused());
+    c.pause().unwrap();
+    wait_for("пауза", || c.user_paused());
+    // Открытие другой серии заканчивается `pause=no`: желание паузы сбрасывается.
+    open_wait(&c, &fake, episode_session(2, 1));
+    wait_for("новая серия без паузы", || !c.user_paused());
+}
+
+#[test]
 fn unreadable_current_vo_is_an_error_not_a_confirmation() {
     let (c, fake) = make(PlayerSettings::default(), None);
     // Нет видеовыхода (mpv ответил «свойство недоступно») — это подтверждение.

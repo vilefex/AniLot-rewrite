@@ -55,6 +55,10 @@ pub(crate) struct Core {
     pub revision: u64,
     /// Монотонный счётчик поколений воспроизведения (`PlayerSnapshot::session_id`).
     pub session_seq: u64,
+    /// Пауза, которую запросил пользователь, — выставляется прямо при обработке команд `Play` / `Pause` /
+    /// `TogglePause`, а не выводится из состояния. `PlaybackState` для этого не годится: `Seeking` и `Buffering`
+    /// имеют приоритет над `Paused`, и пауза, поставленная во время перемотки, из снимка не видна.
+    pub user_paused: bool,
 }
 
 impl Core {
@@ -93,6 +97,7 @@ impl Core {
             last_publish: Instant::now() - PUBLISH_INTERVAL,
             revision: 0,
             session_seq: 0,
+            user_paused: false,
         }
     }
 
@@ -165,6 +170,8 @@ impl Core {
         };
         self.session_seq += 1;
         self.snap.session_id = self.session_seq;
+        // Открытие серии заканчивается командой `pause=no`: новая серия начинается без паузы.
+        self.user_paused = false;
         self.recompute();
         self.dirty = true;
     }
@@ -264,6 +271,8 @@ pub(crate) struct Engine {
     pub vo_signal: (Mutex<u64>, std::sync::Condvar),
     /// Видео рисует GPU-рендерер libmpv через OpenGL (`vo=libmpv`, невидимый контекст): GLSL-шейдеры доступны.
     pub gl_video: std::sync::atomic::AtomicBool,
+    /// Видеоплоскость (macOS, Wayland): ей сообщается о начале каждого нового воспроизведения.
+    pub plane: Mutex<Option<Arc<crate::plane::PlaneShared>>>,
 }
 
 impl Engine {
@@ -285,7 +294,20 @@ impl Engine {
             queue: Mutex::new(None),
             vo_signal: (Mutex::new(0), std::sync::Condvar::new()),
             gl_video: std::sync::atomic::AtomicBool::new(false),
+            plane: Mutex::new(None),
         })
+    }
+
+    /// Серия открывается заново (новая серия, смена качества, повтор): видеоплоскость начинает новое поколение.
+    pub fn begin_playback(&self) {
+        if let Some(p) = lock(&self.plane).as_ref() {
+            p.begin_playback();
+        }
+    }
+
+    /// Пауза, которую запросил пользователь (см. [`Core::user_paused`]).
+    pub fn user_paused(&self) -> bool {
+        lock(&self.core).user_paused
     }
 
     /// Поток событий сообщает: видеовыход мог измениться (`video-reconfig`, `file-loaded`, `end-file`).

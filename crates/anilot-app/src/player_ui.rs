@@ -149,19 +149,62 @@ pub struct EmbeddedPlayer {
     ui_shown: bool,
     /// Видео рисует GPU-рендерер (OpenGL): шейдеры доступны.
     gpu: bool,
-    /// Пользователь поставил паузу. Обновляется по снимкам (`track_pause`) и переживает перемотку на паузе, когда
-    /// состояние временно `Seeking`; нужно, чтобы при переходе на запасной вывод воспроизведение не возобновилось.
+    /// Пауза, с которой серия запускается (запасной вывод после отказа видеоплоскости продолжает серию на паузе). Пока
+    /// плеер работает, желание паузы хранит сам движок (`PlayerController::user_paused`): он запоминает его при
+    /// обработке команд Play / Pause, а не выводит из состояния, которое во время перемотки — `Seeking`, а не `Paused`.
     paused: bool,
 }
 
-impl EmbeddedPlayer {
-    /// Запоминает состояние паузы по последнему снимку: `Paused` / `Playing` меняют его, переходные состояния - нет.
-    fn track_pause(&mut self) {
-        match self.snap.state {
-            PlaybackState::Paused => self.paused = true,
-            PlaybackState::Playing => self.paused = false,
-            _ => {}
+/// Итог обработки очереди событий плеера.
+#[derive(Default, Debug, PartialEq, Eq)]
+struct EventEffects {
+    /// Интерфейс нужно перерисовать.
+    changed: bool,
+    /// Получено `EndReached`.
+    ended: bool,
+}
+
+/// Применяет событие плеера. Ни одно событие не отбрасывается: снимок обновляет состояние, окончание серии и фатальная
+/// ошибка запоминаются и не теряются, даже если за ними (или перед ними) в очереди есть другие события.
+fn apply_player_event(snap: &mut PlayerSnapshot, error: &mut Option<String>, ev: PlayerEvent, fx: &mut EventEffects) {
+    match ev {
+        PlayerEvent::Snapshot(s) => {
+            *snap = s;
+            fx.changed = true;
         }
+        PlayerEvent::PlaybackError { message, will_retry, .. } => {
+            if !will_retry {
+                *error = Some(message);
+            }
+            fx.changed = true;
+        }
+        PlayerEvent::EndReached { .. } => fx.ended = true,
+        PlayerEvent::CommandFailed { .. } | PlayerEvent::ShaderError { .. } | PlayerEvent::Skipped { .. } | PlayerEvent::WatchedThreshold { .. } | PlayerEvent::Closed => {}
+    }
+}
+
+/// Забирает и применяет всю очередь событий (см. [`apply_player_event`]).
+fn drain_player_events(rx: &Receiver<PlayerEvent>, snap: &mut PlayerSnapshot, error: &mut Option<String>) -> EventEffects {
+    let mut fx = EventEffects::default();
+    for ev in rx.try_iter() {
+        apply_player_event(snap, error, ev, &mut fx);
+    }
+    fx
+}
+
+impl EmbeddedPlayer {
+    /// Забирает всю накопленную очередь событий плеера.
+    fn drain_events(&mut self) -> EventEffects {
+        match &self.events {
+            Some(rx) => drain_player_events(rx, &mut self.snap, &mut self.error),
+            None => EventEffects::default(),
+        }
+    }
+
+    /// Хочет ли пользователь паузу: пока есть контроллер, это его запомненное желание (оно не теряется во время
+    /// перемотки и буферизации), иначе — пауза, с которой серия запускалась.
+    fn wants_paused(&self) -> bool {
+        self.controller.as_ref().map_or(self.paused, |c| c.user_paused())
     }
 }
 
@@ -325,25 +368,23 @@ impl AniLotApp {
         if emb.generation != generation {
             return false; // этот цикл опроса принадлежит закрытому плееру
         }
-        // Состояние паузы фиксируется на каждом опросе: к моменту отказа плоскости оно уже известно, даже если идёт перемотка.
-        emb.track_pause();
+        // Вся очередь событий обрабатывается сразу и целиком — в том числе перед запасным выводом: `EndReached`,
+        // `PlaybackError` и свежий снимок (позиция, состояние) не должны теряться.
+        let EventEffects { mut changed, ended } = emb.drain_events();
         // Видеоплоскость отказала на ходу (повторные сбои EGL/OpenGL/IOSurface): плеер не должен замереть — серия
         // открывается заново с текущей позиции, уже через память.
         let plane_failure = emb.slot.borrow().plane.as_ref().and_then(|p| p.failure());
         if let Some(reason) = plane_failure {
             crate::plane_host::disable(&reason);
-            // Самые свежие снимки: пользователь мог нажать паузу между опросами. Серия откроется на паузе, если она стояла.
-            if let Some(rx) = &emb.events {
-                let latest = rx.try_iter().filter_map(|ev| if let PlayerEvent::Snapshot(s) = ev { Some(s) } else { None }).last();
-                if let Some(s) = latest {
-                    emb.snap = s;
-                }
+            // Серия закончилась или остановилась фатальной ошибкой, пока плоскость отказывала: переоткрывать нечего,
+            // конец серии (автопереход, «просмотрено») и ошибка обрабатываются обычным путём ниже.
+            if !ended && emb.error.is_none() {
+                // Желание паузы берётся у движка, а не из снимка: во время перемотки состояние — `Seeking`.
+                let (fb, pos, track, paused) = (emb.fallback.clone(), emb.snap.position, emb.track, emb.wants_paused());
+                let start = if pos > 1.0 { pos } else { fb.start };
+                self.launch_builtin_inner(fb.media, fb.url, fb.title, start, fb.speed, fb.subs, fb.markers, track, paused, cx);
+                return false; // `launch_builtin` запустил новые циклы опроса
             }
-            emb.track_pause();
-            let (fb, pos, track, paused) = (emb.fallback.clone(), emb.snap.position, emb.track, emb.paused);
-            let start = if pos > 1.0 { pos } else { fb.start };
-            self.launch_builtin_inner(fb.media, fb.url, fb.title, start, fb.speed, fb.subs, fb.markers, track, paused, cx);
-            return false; // `launch_builtin` запустил новые циклы опроса
         }
         if emb.controller.is_none() && !emb.creating && emb.error.is_none() {
             emb.creating = true;
@@ -451,26 +492,6 @@ impl AniLotApp {
             .detach();
         }
 
-        let mut changed = false;
-        let mut ended = false;
-        if let Some(rx) = &emb.events {
-            for ev in rx.try_iter() {
-                match ev {
-                    PlayerEvent::Snapshot(s) => {
-                        emb.snap = s;
-                        changed = true;
-                    }
-                    PlayerEvent::PlaybackError { message, will_retry, .. } => {
-                        if !will_retry {
-                            emb.error = Some(message);
-                        }
-                        changed = true;
-                    }
-                    PlayerEvent::EndReached { .. } => ended = true,
-                    PlayerEvent::CommandFailed { .. } | PlayerEvent::ShaderError { .. } | PlayerEvent::Skipped { .. } | PlayerEvent::WatchedThreshold { .. } | PlayerEvent::Closed => {}
-                }
-            }
-        }
         if emb.fullscreen {
             let visible = emb.last_activity.elapsed() < Duration::from_secs(3);
             if visible != emb.ui_shown {
@@ -1116,4 +1137,62 @@ fn panel_info(s: &PlayerSnapshot, p: &theme::Palette) -> AnyElement {
         c = c.child(theme::muted(line, p));
     }
     c.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    fn snap(position: f64, state: PlaybackState) -> PlayerSnapshot {
+        PlayerSnapshot { position, state, ..Default::default() }
+    }
+
+    fn end() -> PlayerEvent {
+        PlayerEvent::EndReached { session_id: 1, episode: None, next_episode: false }
+    }
+
+    fn error(will_retry: bool) -> PlayerEvent {
+        PlayerEvent::PlaybackError { session_id: 1, message: "обрыв".into(), will_retry, close: false }
+    }
+
+    #[test]
+    fn draining_the_queue_keeps_end_reached_even_when_snapshots_follow() {
+        // Регрессия: `filter_map(Snapshot).last()` брал все события, но сохранял только снимок — `EndReached` терялся.
+        let (tx, rx) = channel();
+        tx.send(PlayerEvent::Snapshot(snap(10.0, PlaybackState::Playing))).unwrap();
+        tx.send(end()).unwrap();
+        tx.send(PlayerEvent::Snapshot(snap(1440.0, PlaybackState::Ended))).unwrap();
+        let (mut s, mut e) = (PlayerSnapshot::default(), None);
+        let fx = drain_player_events(&rx, &mut s, &mut e);
+        assert!(fx.ended, "конец серии не потерян");
+        assert!(fx.changed);
+        assert_eq!(s.position, 1440.0, "применён самый свежий снимок");
+        assert!(rx.try_iter().next().is_none(), "очередь выбрана целиком");
+    }
+
+    #[test]
+    fn a_fatal_playback_error_survives_later_snapshots_but_a_retried_one_does_not_stick() {
+        let (tx, rx) = channel();
+        tx.send(error(true)).unwrap();
+        tx.send(PlayerEvent::Snapshot(snap(5.0, PlaybackState::Loading))).unwrap();
+        let (mut s, mut e) = (PlayerSnapshot::default(), None);
+        let fx = drain_player_events(&rx, &mut s, &mut e);
+        assert!(fx.changed && e.is_none(), "ошибка с повтором не показывается");
+
+        tx.send(error(false)).unwrap();
+        tx.send(PlayerEvent::Snapshot(snap(6.0, PlaybackState::Error))).unwrap();
+        drain_player_events(&rx, &mut s, &mut e);
+        assert_eq!(e.as_deref(), Some("обрыв"), "фатальная ошибка запомнена, снимок после неё её не стирает");
+        assert_eq!(s.position, 6.0);
+    }
+
+    #[test]
+    fn other_events_are_consumed_without_side_effects() {
+        let (tx, rx) = channel();
+        tx.send(PlayerEvent::CommandFailed { command: "seek".into(), message: "x".into() }).unwrap();
+        tx.send(PlayerEvent::Closed).unwrap();
+        let (mut s, mut e) = (PlayerSnapshot::default(), None);
+        assert_eq!(drain_player_events(&rx, &mut s, &mut e), EventEffects::default());
+    }
 }

@@ -258,6 +258,8 @@ impl PlayerController {
 
         let engine = Engine::new(backend, settings, store, platform, init.shader_dir.clone());
         engine.gl_video.store(gl_video, Ordering::Release);
+        // Каждое открытие серии начинает новое поколение воспроизведения на плоскости (см. `PlaneShared::begin_playback`).
+        *lock(&engine.plane) = plane_shared.clone();
 
         let e2 = engine.clone();
         let queue = CommandQueue::spawn("anilot-mpv-commands", move |cmd| commands::run(&e2, cmd))
@@ -398,6 +400,11 @@ impl PlayerController {
     pub fn toggle_pause(&self) -> Result<()> {
         self.send(Cmd::TogglePause)
     }
+    /// Пауза, которую запросил пользователь: запоминается при обработке команд `play` / `pause` / `toggle_pause`
+    /// и поэтому не теряется во время перемотки и буферизации (в снимке в это время `Seeking` / `Buffering`).
+    pub fn user_paused(&self) -> bool {
+        self.inner.engine.user_paused()
+    }
     pub fn stop(&self) -> Result<()> {
         self.send(Cmd::Stop)
     }
@@ -516,8 +523,8 @@ impl PlayerController {
         if c.snap.position >= 5.0 {
             s.start = c.snap.position;
         }
-        let paused = matches!(c.snap.state, PlaybackState::Paused);
-        Some((s, paused))
+        // Желание пользователя, а не состояние: во время перемотки состояние — `Seeking`, а не `Paused`.
+        Some((s, c.user_paused))
     }
 
     /// Останавливает потоки и освобождает mpv. Идемпотентно; вызывается и из `Drop`.

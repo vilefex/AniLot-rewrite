@@ -116,26 +116,40 @@ fn set(e: &Engine, name: &str, value: &str) -> Result<()> {
     e.backend.set_property(name, value)
 }
 
+/// Ставит или снимает паузу по желанию пользователя и запоминает это желание **в момент обработки команды**.
+/// Состояние воспроизведения для этого не годится: `Seeking` и `Buffering` перекрывают `Paused`, поэтому пауза,
+/// поставленная во время перемотки, в снимке не видна, а запасной вывод по ней возобновил бы воспроизведение.
+fn set_user_pause(e: &Engine, paused: bool) -> Result<()> {
+    set(e, "pause", if paused { "yes" } else { "no" })?;
+    lock(&e.core).user_paused = paused;
+    Ok(())
+}
+
 fn execute(e: &Arc<Engine>, cmd: Cmd) -> Result<()> {
     let be = &e.backend;
     match cmd {
         Cmd::Open(s) => open(e, *s),
-        Cmd::Play => set(e, "pause", "no"),
-        Cmd::Pause => set(e, "pause", "yes"),
+        Cmd::Play => set_user_pause(e, false),
+        Cmd::Pause => set_user_pause(e, true),
         Cmd::TogglePause => {
             let paused = lock(&e.core).flags.paused;
             // При Ended «пуск» запускает серию сначала.
             if lock(&e.core).flags.eof {
                 be.command(&["seek", "0", "absolute"])?;
             }
-            set(e, "pause", if paused { "no" } else { "yes" })
+            set_user_pause(e, !paused)
         }
         Cmd::Seek {
             value,
             relative,
             precision,
         } => seek(e, value, relative, precision),
-        Cmd::FrameStep => be.command(&["frame-step"]),
+        Cmd::FrameStep => {
+            be.command(&["frame-step"])?;
+            // Покадровый шаг оставляет mpv на паузе.
+            lock(&e.core).user_paused = true;
+            Ok(())
+        }
         Cmd::FrameBackStep => {
             // `frame-back-step` не поддерживается некоторыми форматами/декодерами — тогда
             // сдвигаемся на длительность кадра точной перемоткой (без зависания интерфейса).
@@ -145,8 +159,10 @@ fn execute(e: &Arc<Engine>, cmd: Cmd) -> Result<()> {
                     .and_then(|v| v.parse::<f64>().ok())
                     .filter(|f| *f > 1.0)
                     .unwrap_or(24.0);
-                set(e, "pause", "yes")?;
+                set_user_pause(e, true)?;
                 be.command(&["seek", &format!("{:.5}", -1.0 / fps), "relative+exact"])?;
+            } else {
+                lock(&e.core).user_paused = true; // шаг назад тоже оставляет mpv на паузе
             }
             Ok(())
         }
@@ -381,7 +397,7 @@ fn seek(e: &Engine, value: f64, relative: bool, precision: SeekPrecision) -> Res
             c.end_fired = false;
             c.recompute();
         });
-        let _ = set(e, "pause", "no");
+        let _ = set_user_pause(e, false);
     }
     e.backend.command(&["seek", &format!("{value:.3}"), &flag])
 }
@@ -500,6 +516,8 @@ fn open_inner(e: &Arc<Engine>, mut s: PlayerSession, reset_retries: bool) -> Res
         }
     }
 
+    // Новое поколение воспроизведения: видеоплоскость забывает кадры прежнего файла и ждёт первый кадр нового.
+    e.begin_playback();
     if s.start >= 5.0 {
         be.command(&[
             "loadfile",
@@ -512,4 +530,37 @@ fn open_inner(e: &Arc<Engine>, mut s: PlayerSession, reset_retries: bool) -> Res
         be.command(&["loadfile", &s.url, "replace"])?;
     }
     set(e, "pause", "no")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::FakeMpv;
+    use crate::plane::PlaneShared;
+    use crate::settings::{Platform, PlayerSettings};
+    use crate::surface::NativeParent;
+
+    #[test]
+    fn every_open_starts_a_new_plane_playback_generation() {
+        // Открытие серии, смена качества и повтор идут через `open_inner`: плоскость сбрасывает «кадр уже был».
+        let engine = Engine::new(Arc::new(FakeMpv::new()), PlayerSettings::default(), None, Platform::Linux, std::path::PathBuf::new());
+        let plane = PlaneShared::new(NativeParent::AppKit);
+        *lock(&engine.plane) = Some(plane.clone());
+        let before = plane.playback_generation();
+
+        let mut s = PlayerSession::new("https://example.test/1.m3u8", "Серия 1");
+        s.quality = "720".into();
+        s.variants = vec![
+            crate::state::QualityVariant { label: "720".into(), url: "https://example.test/1.m3u8".into() },
+            crate::state::QualityVariant { label: "1080".into(), url: "https://example.test/1080.m3u8".into() },
+        ];
+        assert!(run(&engine, Cmd::Open(Box::new(s))));
+        assert_eq!(plane.playback_generation(), before + 1, "новая серия");
+        assert!(run(&engine, Cmd::Quality("1080".into())));
+        assert_eq!(plane.playback_generation(), before + 2, "смена качества");
+        assert!(run(&engine, Cmd::Retry));
+        assert_eq!(plane.playback_generation(), before + 3, "повтор после ошибки");
+        assert!(run(&engine, Cmd::Pause));
+        assert_eq!(plane.playback_generation(), before + 3, "пауза не начинает новое воспроизведение");
+    }
 }
