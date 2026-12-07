@@ -24,3 +24,13 @@ libloading = { version = "0.8", optional = true }
 [[test]]
 name = "player"
 required-features = ["testing"]
+
+# Видеоплоскость без копий через CPU (см. `plane`): Wayland-подповерхность и IOSurface для `gpui::surface`.
+# Версии совпадают с теми, что уже использует GPUI, поэтому Cargo.lock почти не растёт.
+[target.'cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))'.dependencies]
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-video = "0.4.3"
+core-foundation = "0.10"

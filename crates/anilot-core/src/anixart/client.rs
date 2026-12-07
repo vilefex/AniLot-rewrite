@@ -4,6 +4,7 @@
 //! (AnixartJS / anixart.py). Токен передаётся параметром `token`.
 
 use super::models::*;
+use super::routes;
 use crate::external::{self, Catalog as ExtCatalog, Layout, Query};
 use crate::http::{Http, ANIXART_USER_AGENT};
 use crate::{Error, Result};
@@ -113,6 +114,8 @@ pub struct AnixartClient {
     http: Http,
     base: String,
     token: Option<String>,
+    /// Адрес зафиксирован: без проверки зеркал и повторов на других адресах (локальные тесты, свой сервер).
+    fixed: bool,
 }
 
 fn enc(s: &str) -> String {
@@ -122,7 +125,29 @@ fn enc(s: &str) -> String {
 impl AnixartClient {
     pub fn new(http: Http, alternative: bool) -> Self {
         let base = if alternative { BASE_URL_ALT } else { BASE_URL };
-        Self { http, base: base.to_string(), token: None }
+        Self { http, base: base.to_string(), token: None, fixed: false }
+    }
+
+    /// Клиент для одного заданного адреса: зеркала не проверяются и запрос не повторяется на других адресах.
+    /// Нужен тестам (локальный сервер) и пользователям собственного сервера.
+    pub fn with_fixed_base(http: Http, base: &str) -> Self {
+        Self { http, base: base.trim_end_matches('/').to_string(), token: None, fixed: true }
+    }
+
+    /// Универсальный вызов маршрута из таблицы [`routes`]: подставляет `args` в путь, добавляет токен и `query`,
+    /// для POST отправляет `body` (JSON; `None` — `{}`). Возвращает разобранный JSON ответа (`code != 0` — ошибка).
+    pub fn call(
+        &self,
+        route: &routes::Route,
+        args: &[&dyn std::fmt::Display],
+        query: &[(&str, String)],
+        body: Option<&Value>,
+    ) -> Result<Value> {
+        let path = route.path(args).map_err(Error::msg)?;
+        match route.method {
+            routes::Method::Get => self.get_value(&path, query),
+            routes::Method::Post => self.post_value_q(&path, query, body.unwrap_or(&json!({}))),
+        }
     }
 
     pub fn with_token(mut self, token: Option<String>) -> Self {
@@ -221,6 +246,9 @@ impl AnixartClient {
         &self,
         op: impl Fn(&AnixartClient) -> Result<crate::http::Response>,
     ) -> Result<crate::http::Response> {
+        if self.fixed {
+            return op(self);
+        }
         let preferred = self.base.trim_end_matches('/').to_string();
         let fast = self.pick_base();
         let mut bases: Vec<String> = Vec::new();

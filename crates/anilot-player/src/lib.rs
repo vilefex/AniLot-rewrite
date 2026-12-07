@@ -17,6 +17,11 @@ mod queue;
 pub mod backend;
 pub mod error;
 pub mod glctx;
+pub mod gpu;
+pub mod hwdec;
+pub mod pacing;
+pub mod plane;
+pub mod subs;
 #[cfg(any(test, feature = "testing"))]
 pub mod fake;
 pub mod libmpv;

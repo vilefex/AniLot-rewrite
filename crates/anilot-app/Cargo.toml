@@ -22,3 +22,6 @@ image = { version = "0.25", default-features = false }
 
 # GPUI — только Windows / Linux / macOS. Android и iOS используют нативные клиенты (platform/).
 gpui = "0.2.2"
+
+# Родительское окно для видеоплоскости (HWND / XID / wl_surface / NSView) — тот же crate, что у GPUI.
+raw-window-handle = "0.6"

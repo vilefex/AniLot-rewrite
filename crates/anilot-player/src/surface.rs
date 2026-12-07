@@ -1,16 +1,20 @@
-//! Нативные видеоповерхности desktop.
+//! Нативная видеоповерхность **под** окном приложения (Windows, X11).
 //!
-//! GPUI рисует интерфейс собственным GPU-конвейером (Blade) и не умеет импортировать внешние
-//! GL/D3D-текстуры, а копировать каждый кадр через CPU нельзя. Поэтому libmpv получает **нативное
-//! дочернее окно** внутри окна AniLot (`--wid`): mpv рисует в него напрямую на GPU с аппаратным
-//! декодированием, а GPUI размещает элементы управления рядом с прямоугольником видео.
-//! (Нативное дочернее окно всегда поверх содержимого GPUI — «проблема воздушного пространства»,
-//! поэтому панель управления не накладывается на видео, а стоит под ним.)
+//! GPUI рисует интерфейс собственным GPU-конвейером и не умеет импортировать внешние GL/D3D-текстуры, а
+//! копировать каждый кадр через CPU нельзя. Поэтому libmpv получает отдельное окно (`--wid`) и рисует в него
+//! напрямую на GPU с аппаратным декодированием, а **окно GPUI стоит над ним и прозрачно в месте видео**.
+//! Дочернее окно поверх swap-chain GPUI («воздушное пространство») не используется: видео не перекрывает
+//! интерфейс, а элементы управления накладываются на него обычным альфа-смешиванием.
 //!
-//! * Windows — дочерний HWND (`user32`);
-//! * Linux/X11 — дочернее окно Xlib (`libX11` загружается динамически);
-//! * Linux/Wayland и macOS — встроенной поверхности нет: libmpv открывает собственное окно
-//!   под управлением того же `PlayerController` ([`InitOptions::detached_window`]).
+//! * Windows — безрамочное окно `WS_POPUP`, без активации и без кнопки в панели задач; в Z-порядке стоит
+//!   непосредственно под окном приложения;
+//! * Linux/X11 — окно с `override_redirect` на корне экрана (`libX11` загружается динамически), в стопке окон
+//!   стоит под рамкой окна приложения;
+//! * Wayland и macOS — окна нет: кадры идут через render API в [`crate::plane`].
+//!
+//! Положение окна считается относительно клиентской области родителя; [`VideoSurface::resize`] вызывается при
+//! каждой раскладке, а заодно возвращает окно на правильное место в Z-порядке (менеджер окон поднимает рамку
+//! приложения при активации, а наше окно при этом остаётся позади прочих окон).
 
 use crate::error::{PlayerError, Result};
 
@@ -20,7 +24,8 @@ pub enum NativeParent {
     Win32(isize),
     /// XID окна (из Xlib или XCB).
     X11(u64),
-    Wayland,
+    /// `wl_display*` и `wl_surface*` окна GPUI (числами — чтобы тип оставался `Send`).
+    Wayland { display: usize, surface: usize },
     AppKit,
 }
 
@@ -36,24 +41,20 @@ pub struct Rect {
 pub trait VideoSurface {
     /// Значение для `wid` mpv.
     fn wid(&self) -> i64;
+    /// Положение и размер; заодно восстанавливает Z-порядок «под родителем».
     fn resize(&mut self, rect: Rect);
     fn set_visible(&mut self, visible: bool);
 }
 
-/// Создаёт дочернюю поверхность. `Err(Unsupported)` — нужно использовать отдельное окно libmpv.
+/// Создаёт нативную поверхность под окном. `Err(InvalidArgument)` — для этого родителя используется render API.
 pub fn create(parent: NativeParent, rect: Rect) -> Result<Box<dyn VideoSurface>> {
     match parent {
         #[cfg(windows)]
         NativeParent::Win32(hwnd) => Ok(Box::new(win32::Win32Surface::new(hwnd, rect)?)),
-        #[cfg(all(
-            unix,
-            not(target_vendor = "apple"),
-            not(target_os = "android"),
-            feature = "dynamic"
-        ))]
+        #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), feature = "dynamic"))]
         NativeParent::X11(window) => Ok(Box::new(x11::X11Surface::new(window, rect)?)),
         other => Err(PlayerError::InvalidArgument(format!(
-            "встроенная поверхность для {other:?} не поддерживается — используется окно libmpv"
+            "для {other:?} нет нативной поверхности под окном — кадры идут через render API (plane)"
         ))),
     }
 }
@@ -62,6 +63,12 @@ pub fn create(parent: NativeParent, rect: Rect) -> Result<Box<dyn VideoSurface>>
 mod win32 {
     use super::*;
     use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
 
     #[link(name = "user32")]
     extern "system" {
@@ -79,28 +86,25 @@ mod win32 {
             inst: isize,
             param: *mut c_void,
         ) -> isize;
-        fn SetWindowPos(
-            hwnd: isize,
-            after: isize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            flags: u32,
-        ) -> i32;
+        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
         fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         fn DestroyWindow(hwnd: isize) -> i32;
+        fn ClientToScreen(hwnd: isize, p: *mut Point) -> i32;
     }
 
-    const WS_CHILD: u32 = 0x4000_0000;
+    const WS_POPUP: u32 = 0x8000_0000;
     const WS_VISIBLE: u32 = 0x1000_0000;
-    const WS_CLIPSIBLINGS: u32 = 0x0400_0000;
     const WS_CLIPCHILDREN: u32 = 0x0200_0000;
-    const SWP_NOZORDER: u32 = 0x0004;
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+    const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
     const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
 
     pub struct Win32Surface {
         hwnd: isize,
+        parent: isize,
+        shown: bool,
     }
 
     impl Win32Surface {
@@ -108,26 +112,26 @@ mod win32 {
             let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
             let hwnd = unsafe {
                 CreateWindowExW(
-                    0,
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
                     class.as_ptr(),
                     std::ptr::null(),
-                    WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
-                    r.x,
-                    r.y,
-                    r.w as i32,
-                    r.h as i32,
-                    parent,
+                    WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN,
+                    0,
+                    0,
+                    r.w.max(1) as i32,
+                    r.h.max(1) as i32,
+                    0, // без владельца: у owned-окна Z-порядок всегда выше владельца, а нам нужен ниже
                     0,
                     0,
                     std::ptr::null_mut(),
                 )
             };
             if hwnd == 0 {
-                return Err(PlayerError::Io(
-                    "CreateWindowExW не создал дочернее окно".into(),
-                ));
+                return Err(PlayerError::Io("CreateWindowExW не создал окно видео".into()));
             }
-            Ok(Self { hwnd })
+            let mut s = Self { hwnd, parent, shown: true };
+            s.resize(r);
+            Ok(s)
         }
     }
 
@@ -135,21 +139,27 @@ mod win32 {
         fn wid(&self) -> i64 {
             self.hwnd as i64
         }
+
         fn resize(&mut self, r: Rect) {
+            let mut origin = Point { x: r.x, y: r.y };
             unsafe {
+                ClientToScreen(self.parent, &mut origin);
+                // `after = parent`: окно ставится сразу ПОД родителем в Z-порядке.
                 SetWindowPos(
                     self.hwnd,
-                    0,
-                    r.x,
-                    r.y,
-                    r.w as i32,
-                    r.h as i32,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            };
+                    self.parent,
+                    origin.x,
+                    origin.y,
+                    r.w.max(1) as i32,
+                    r.h.max(1) as i32,
+                    SWP_NOACTIVATE | if self.shown { SWP_SHOWWINDOW } else { 0 },
+                );
+            }
         }
+
         fn set_visible(&mut self, visible: bool) {
-            unsafe { ShowWindow(self.hwnd, if visible { 5 } else { 0 }) };
+            self.shown = visible;
+            unsafe { ShowWindow(self.hwnd, if visible { 4 } else { 0 }) }; // SW_SHOWNOACTIVATE / SW_HIDE
         }
     }
 
@@ -161,32 +171,69 @@ mod win32 {
     }
 }
 
-#[cfg(all(
-    unix,
-    not(target_vendor = "apple"),
-    not(target_os = "android"),
-    feature = "dynamic"
-))]
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), feature = "dynamic"))]
 mod x11 {
     use super::*;
-    use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
+    use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
 
     type Display = *mut c_void;
 
-    pub struct X11Surface {
-        _lib: libloading::Library,
-        display: Display,
-        window: c_ulong,
-        f: Fns,
+    const CW_OVERRIDE_REDIRECT: c_ulong = 1 << 9;
+    const CW_SIBLING: c_uint = 1 << 5;
+    const CW_STACK_MODE: c_uint = 1 << 6;
+    const STACK_BELOW: c_int = 1;
+
+    #[repr(C)]
+    struct SetWindowAttributes {
+        background_pixmap: c_ulong,
+        background_pixel: c_ulong,
+        border_pixmap: c_ulong,
+        border_pixel: c_ulong,
+        bit_gravity: c_int,
+        win_gravity: c_int,
+        backing_store: c_int,
+        backing_planes: c_ulong,
+        backing_pixel: c_ulong,
+        save_under: c_int,
+        event_mask: c_long,
+        do_not_propagate_mask: c_long,
+        override_redirect: c_int,
+        colormap: c_ulong,
+        cursor: c_ulong,
+    }
+
+    #[repr(C)]
+    struct WindowChanges {
+        x: c_int,
+        y: c_int,
+        width: c_int,
+        height: c_int,
+        border_width: c_int,
+        sibling: c_ulong,
+        stack_mode: c_int,
     }
 
     struct Fns {
         map: unsafe extern "C" fn(Display, c_ulong) -> c_int,
         unmap: unsafe extern "C" fn(Display, c_ulong) -> c_int,
         move_resize: unsafe extern "C" fn(Display, c_ulong, c_int, c_int, c_uint, c_uint) -> c_int,
+        configure: unsafe extern "C" fn(Display, c_ulong, c_uint, *mut WindowChanges) -> c_int,
         destroy: unsafe extern "C" fn(Display, c_ulong) -> c_int,
         flush: unsafe extern "C" fn(Display) -> c_int,
         close: unsafe extern "C" fn(Display) -> c_int,
+        translate: unsafe extern "C" fn(Display, c_ulong, c_ulong, c_int, c_int, *mut c_int, *mut c_int, *mut c_ulong) -> c_int,
+        query_tree: unsafe extern "C" fn(Display, c_ulong, *mut c_ulong, *mut c_ulong, *mut *mut c_ulong, *mut c_uint) -> c_int,
+        free: unsafe extern "C" fn(*mut c_void) -> c_int,
+    }
+
+    pub struct X11Surface {
+        _lib: libloading::Library,
+        display: Display,
+        window: c_ulong,
+        root: c_ulong,
+        parent: c_ulong,
+        f: Fns,
+        visible: bool,
     }
 
     // Соединение Xlib используется только из потока интерфейса, в котором создано.
@@ -194,62 +241,61 @@ mod x11 {
 
     impl X11Surface {
         pub fn new(parent: u64, r: Rect) -> Result<Self> {
-            let lib = unsafe { libloading::Library::new("libX11.so.6") }
-                .map_err(|e| PlayerError::Io(format!("libX11: {e}")))?;
+            let lib = unsafe { libloading::Library::new("libX11.so.6") }.map_err(|e| PlayerError::Io(format!("libX11: {e}")))?;
             macro_rules! sym {
                 ($n:literal) => {
                     *unsafe { lib.get($n) }.map_err(|e| PlayerError::Io(format!("libX11: {e}")))?
                 };
             }
             let open: unsafe extern "C" fn(*const c_char) -> Display = sym!(b"XOpenDisplay\0");
-            let create: unsafe extern "C" fn(
-                Display,
-                c_ulong,
-                c_int,
-                c_int,
-                c_uint,
-                c_uint,
-                c_uint,
-                c_ulong,
-                c_ulong,
-            ) -> c_ulong = sym!(b"XCreateSimpleWindow\0");
+            let default_root: unsafe extern "C" fn(Display) -> c_ulong = sym!(b"XDefaultRootWindow\0");
+            let create: unsafe extern "C" fn(Display, c_ulong, c_int, c_int, c_uint, c_uint, c_uint, c_ulong, c_ulong) -> c_ulong =
+                sym!(b"XCreateSimpleWindow\0");
+            let change_attrs: unsafe extern "C" fn(Display, c_ulong, c_ulong, *mut SetWindowAttributes) -> c_int =
+                sym!(b"XChangeWindowAttributes\0");
             let f = Fns {
                 map: sym!(b"XMapWindow\0"),
                 unmap: sym!(b"XUnmapWindow\0"),
                 move_resize: sym!(b"XMoveResizeWindow\0"),
+                configure: sym!(b"XConfigureWindow\0"),
                 destroy: sym!(b"XDestroyWindow\0"),
                 flush: sym!(b"XFlush\0"),
                 close: sym!(b"XCloseDisplay\0"),
+                translate: sym!(b"XTranslateCoordinates\0"),
+                query_tree: sym!(b"XQueryTree\0"),
+                free: sym!(b"XFree\0"),
             };
             let display = unsafe { open(std::ptr::null()) };
             if display.is_null() {
-                return Err(PlayerError::Io(
-                    "XOpenDisplay: нет подключения к X-серверу".into(),
-                ));
+                return Err(PlayerError::Io("XOpenDisplay: нет подключения к X-серверу".into()));
             }
-            let window = unsafe {
-                create(
-                    display,
-                    parent as c_ulong,
-                    r.x,
-                    r.y,
-                    r.w.max(1),
-                    r.h.max(1),
-                    0,
-                    0,
-                    0,
-                )
-            };
-            unsafe {
-                (f.map)(display, window);
-                (f.flush)(display);
+            let root = unsafe { default_root(display) };
+            let window = unsafe { create(display, root, r.x, r.y, r.w.max(1), r.h.max(1), 0, 0, 0) };
+            // Окно вне власти менеджера окон: он не рисует рамку и не переставляет его в стопке.
+            let mut attrs: SetWindowAttributes = unsafe { std::mem::zeroed() };
+            attrs.override_redirect = 1;
+            unsafe { change_attrs(display, window, CW_OVERRIDE_REDIRECT, &mut attrs) };
+            let mut s = Self { _lib: lib, display, window, root, parent: parent as c_ulong, f, visible: true };
+            unsafe { (s.f.map)(display, window) };
+            s.resize(r);
+            Ok(s)
+        }
+
+        /// Верхнеуровневая рамка окна приложения (потомок корня): именно с ней сравнивается Z-порядок.
+        fn frame(&self) -> c_ulong {
+            let mut w = self.parent;
+            for _ in 0..16 {
+                let (mut root, mut par, mut kids, mut n) = (0, 0, std::ptr::null_mut(), 0);
+                let ok = unsafe { (self.f.query_tree)(self.display, w, &mut root, &mut par, &mut kids, &mut n) };
+                if !kids.is_null() {
+                    unsafe { (self.f.free)(kids as *mut c_void) };
+                }
+                if ok == 0 || par == 0 || par == self.root {
+                    return w;
+                }
+                w = par;
             }
-            Ok(Self {
-                _lib: lib,
-                display,
-                window,
-                f,
-            })
+            w
         }
     }
 
@@ -257,13 +303,22 @@ mod x11 {
         fn wid(&self) -> i64 {
             self.window as i64
         }
+
         fn resize(&mut self, r: Rect) {
             unsafe {
-                (self.f.move_resize)(self.display, self.window, r.x, r.y, r.w.max(1), r.h.max(1));
+                // Координаты клиентской области родителя → корень экрана.
+                let (mut x, mut y, mut child) = (0, 0, 0);
+                (self.f.translate)(self.display, self.parent, self.root, r.x, r.y, &mut x, &mut y, &mut child);
+                (self.f.move_resize)(self.display, self.window, x, y, r.w.max(1), r.h.max(1));
+                // Сразу под рамкой приложения.
+                let mut ch = WindowChanges { x: 0, y: 0, width: 0, height: 0, border_width: 0, sibling: self.frame(), stack_mode: STACK_BELOW };
+                (self.f.configure)(self.display, self.window, CW_SIBLING | CW_STACK_MODE, &mut ch);
                 (self.f.flush)(self.display);
             }
         }
+
         fn set_visible(&mut self, visible: bool) {
+            self.visible = visible;
             unsafe {
                 if visible {
                     (self.f.map)(self.display, self.window)

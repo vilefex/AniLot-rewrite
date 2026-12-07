@@ -94,6 +94,7 @@ dependencies = [
  "anilot-player",
  "gpui",
  "image",
+ "raw-window-handle",
  "url",
 ]
 
@@ -120,10 +121,14 @@ name = "anilot-player"
 version = "0.1.0"
 dependencies = [
  "anilot-core",
+ "core-foundation 0.10.0",
+ "core-video",
  "libloading",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "wayland-backend",
+ "wayland-client",
 ]
 
 [[package]]

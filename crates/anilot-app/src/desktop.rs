@@ -310,6 +310,20 @@ impl AniLotApp {
         let p = pal(cx);
         let vw = self.view_w;
         let sidebar_w = sidebar_width(vw);
+        // Видео под прозрачным окном: на экране плеера корень и область контента не закрашиваются, иначе фон
+        // перекрыл бы видео (см. `plane_host`). Боковая панель закрашена собственным фоном, а экран плеера
+        // раскладывает заголовок и элементы управления поверх видео сам.
+        if crate::plane_host::hole_active() && matches!(self.stack.last(), Some(Screen::Video)) {
+            let sidebar = self.desktop_sidebar(sidebar_w, cx);
+            return div()
+                .size_full()
+                .flex()
+                .flex_row()
+                .text_color(p.text)
+                .child(sidebar)
+                .child(div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(div().size_full().child(body)))
+                .into_any_element();
+        }
         let gap = gutter(vw);
         let max = max_content_width(self.stack.last(), self.tab);
 

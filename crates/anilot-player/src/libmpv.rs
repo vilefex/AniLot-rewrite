@@ -8,6 +8,7 @@
 //! и поздний вызов вернёт [`PlayerError::Closed`], а не обратится к освобождённой памяти.
 
 use crate::backend::{EndReason, MpvBackend, PropKind, PropValue, RawEvent, SwRenderer};
+use crate::plane::{GlSink, NativeDisplay, PlaneFrame, PlaneRenderer};
 use crate::glctx::GlContext;
 use crate::error::{PlayerError, Result};
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
@@ -99,6 +100,10 @@ const RENDER_PARAM_API_TYPE: c_int = 1;
 const RENDER_PARAM_OPENGL_INIT_PARAMS: c_int = 2;
 const RENDER_PARAM_OPENGL_FBO: c_int = 3;
 const RENDER_PARAM_FLIP_Y: c_int = 4;
+const RENDER_PARAM_X11_DISPLAY: c_int = 8;
+const RENDER_PARAM_WL_DISPLAY: c_int = 9;
+const RENDER_PARAM_ADVANCED_CONTROL: c_int = 10;
+const RENDER_PARAM_BLOCK_FOR_TARGET_TIME: c_int = 12;
 const RENDER_PARAM_SW_SIZE: c_int = 17;
 const RENDER_PARAM_SW_FORMAT: c_int = 18;
 const RENDER_PARAM_SW_STRIDE: c_int = 19;
@@ -115,6 +120,7 @@ struct RenderFns {
     update: unsafe extern "C" fn(RenderCtx) -> u64,
     render: unsafe extern "C" fn(RenderCtx, *mut RenderParam) -> c_int,
     free: unsafe extern "C" fn(RenderCtx),
+    report_swap: unsafe extern "C" fn(RenderCtx),
 }
 
 /// Таблица функций libmpv.
@@ -174,6 +180,7 @@ mod linked {
         pub fn mpv_render_context_update(c: RenderCtx) -> u64;
         pub fn mpv_render_context_render(c: RenderCtx, p: *mut RenderParam) -> c_int;
         pub fn mpv_render_context_free(c: RenderCtx);
+        pub fn mpv_render_context_report_swap(c: RenderCtx);
     }
 }
 
@@ -230,6 +237,7 @@ impl Api {
                 update: mpv_render_context_update,
                 render: mpv_render_context_render,
                 free: mpv_render_context_free,
+                report_swap: mpv_render_context_report_swap,
             },
         })
     }
@@ -270,6 +278,7 @@ impl Api {
                 update: sym!(b"mpv_render_context_update\0"),
                 render: sym!(b"mpv_render_context_render\0"),
                 free: sym!(b"mpv_render_context_free\0"),
+                report_swap: sym!(b"mpv_render_context_report_swap\0"),
             },
             _lib: std::mem::ManuallyDrop::new(lib),
         })
@@ -583,6 +592,47 @@ impl MpvBackend for LibMpv {
         }
         unsafe { (fns.set_update_callback)(ctx, Some(on_render_update), wake_ptr) };
         Ok(Box::new(LibGlRenderer { fns, ctx, wake: wake_ptr, gl, tex, fbo, size: (16, 16), _gl_ctx: gl_ctx }))
+    }
+
+    fn create_plane_renderer(&self, mut sink: Box<dyn GlSink>, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Box<dyn PlaneRenderer>> {
+        // Контекст OpenGL приёмника привязывается к ЭТОМУ потоку: `mpv_render_context_create/_render/_free`
+        // обязаны вызываться с активным контекстом.
+        sink.make_current()?;
+        let display = sink.native_display();
+        let mut sink: Box<Box<dyn GlSink>> = Box::new(sink);
+        let fns = self.api.render;
+        let wake_ptr = Box::into_raw(Box::new(wake)) as *mut c_void;
+        let release_wake = |p: *mut c_void| drop(unsafe { Box::from_raw(p as *mut Arc<dyn Fn() + Send + Sync>) });
+        let mut ctx: RenderCtx = std::ptr::null_mut();
+        let created = self.with(|h| {
+            let api_type = c"opengl";
+            let mut init = OpenGlInitParams {
+                get_proc_address: sink_get_proc_address,
+                ctx: &mut *sink as *mut Box<dyn GlSink> as *mut c_void,
+            };
+            let mut advanced: c_int = 1;
+            let mut params = vec![
+                RenderParam { kind: RENDER_PARAM_API_TYPE, data: api_type.as_ptr() as *mut c_void },
+                RenderParam { kind: RENDER_PARAM_OPENGL_INIT_PARAMS, data: &mut init as *mut OpenGlInitParams as *mut c_void },
+                // Рендер идёт по тактам интерфейса: libmpv сообщает о новом кадре, а не блокирует поток до «времени показа».
+                RenderParam { kind: RENDER_PARAM_ADVANCED_CONTROL, data: &mut advanced as *mut c_int as *mut c_void },
+            ];
+            // Дисплей нужен libmpv для импорта кадров VA-API / NVDEC в EGL без копии через память.
+            match display {
+                NativeDisplay::X11(d) => params.push(RenderParam { kind: RENDER_PARAM_X11_DISPLAY, data: d as *mut c_void }),
+                NativeDisplay::Wayland(d) => params.push(RenderParam { kind: RENDER_PARAM_WL_DISPLAY, data: d as *mut c_void }),
+                NativeDisplay::None => {}
+            }
+            params.push(RenderParam { kind: 0, data: std::ptr::null_mut() });
+            let code = unsafe { (fns.create)(&mut ctx, h, params.as_mut_ptr()) };
+            self.check(code)
+        });
+        if let Err(e) = created {
+            release_wake(wake_ptr);
+            return Err(e);
+        }
+        unsafe { (fns.set_update_callback)(ctx, Some(on_render_update), wake_ptr) };
+        Ok(Box::new(LibPlaneRenderer { fns, ctx, wake: wake_ptr, sink }))
     }
 
     fn observe(&self, id: u64, name: &str, kind: PropKind) -> Result<()> {
@@ -911,6 +961,65 @@ impl Drop for LibGlRenderer {
             (self.fns.set_update_callback)(self.ctx, None, std::ptr::null_mut());
             (self.fns.free)(self.ctx);
             self.gl.delete_target(self.tex, self.fbo);
+            drop(Box::from_raw(self.wake as *mut Arc<dyn Fn() + Send + Sync>));
+        }
+    }
+}
+
+/// `mpv_opengl_init_params::get_proc_address` для приёмника: `ctx` — указатель на `Box<dyn GlSink>`.
+unsafe extern "C" fn sink_get_proc_address(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    if ctx.is_null() || name.is_null() {
+        return std::ptr::null_mut();
+    }
+    (*(ctx as *const Box<dyn GlSink>)).proc_address(CStr::from_ptr(name))
+}
+
+/// Видеовыход render API в приёмник на GPU ([`GlSink`]): кадр рисуется в цель приёмника, без чтения в память.
+struct LibPlaneRenderer {
+    fns: RenderFns,
+    ctx: RenderCtx,
+    wake: *mut c_void,
+    sink: Box<Box<dyn GlSink>>,
+}
+
+unsafe impl Send for LibPlaneRenderer {}
+
+impl PlaneRenderer for LibPlaneRenderer {
+    fn update(&self) -> u64 {
+        unsafe { (self.fns.update)(self.ctx) }
+    }
+
+    fn render(&mut self, w: u32, h: u32) -> Result<PlaneFrame> {
+        self.sink.make_current()?;
+        let t = self.sink.begin(w, h)?;
+        let mut fbo = OpenGlFbo { fbo: t.fbo, w: t.w as c_int, h: t.h as c_int, internal_format: t.internal_format };
+        let mut flip: c_int = t.flip_y as c_int;
+        let mut block: c_int = 0;
+        let mut params = [
+            RenderParam { kind: RENDER_PARAM_OPENGL_FBO, data: &mut fbo as *mut OpenGlFbo as *mut c_void },
+            RenderParam { kind: RENDER_PARAM_FLIP_Y, data: &mut flip as *mut c_int as *mut c_void },
+            RenderParam { kind: RENDER_PARAM_BLOCK_FOR_TARGET_TIME, data: &mut block as *mut c_int as *mut c_void },
+            RenderParam { kind: 0, data: std::ptr::null_mut() },
+        ];
+        let code = unsafe { (self.fns.render)(self.ctx, params.as_mut_ptr()) };
+        if code < 0 {
+            return Err(PlayerError::Mpv(format!("mpv_render_context_render: {code}")));
+        }
+        self.sink.end()
+    }
+
+    fn report_swap(&self) {
+        unsafe { (self.fns.report_swap)(self.ctx) }
+    }
+}
+
+impl Drop for LibPlaneRenderer {
+    fn drop(&mut self) {
+        // libmpv освобождает свои GL-объекты внутри `free`: контекст должен быть текущим.
+        let _ = self.sink.make_current();
+        unsafe {
+            (self.fns.set_update_callback)(self.ctx, None, std::ptr::null_mut());
+            (self.fns.free)(self.ctx);
             drop(Box::from_raw(self.wake as *mut Arc<dyn Fn() + Send + Sync>));
         }
     }
