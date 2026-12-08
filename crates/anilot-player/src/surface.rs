@@ -8,8 +8,10 @@
 //!
 //! * Windows — безрамочное окно `WS_POPUP`, без активации и без кнопки в панели задач; в Z-порядке стоит
 //!   непосредственно под окном приложения;
-//! * Linux/X11 — окно с `override_redirect` на корне экрана (`libX11` загружается динамически), в стопке окон
-//!   стоит под рамкой окна приложения;
+//! * Linux/X11 — окно на корне экрана (`libX11` загружается динамически), в стопке окон стоит под рамкой окна
+//!   приложения. Режим зависит от менеджера окон (`ANILOT_X11_UNDERLAY=managed|override`): `override_redirect` с
+//!   собственным Z-порядком — по умолчанию; обычное окно без рамки с `_NET_WM_STATE_BELOW` — для Mutter (GNOME,
+//!   Cinnamon, Budgie, Pantheon), который рисует override-redirect окна выше всех остальных;
 //! * Wayland и macOS — окна нет: кадры идут через render API в [`crate::plane`].
 //!
 //! Положение окна считается относительно клиентской области родителя; [`VideoSurface::resize`] вызывается при
@@ -44,6 +46,8 @@ pub trait VideoSurface {
     /// Положение и размер; заодно восстанавливает Z-порядок «под родителем».
     fn resize(&mut self, rect: Rect);
     fn set_visible(&mut self, visible: bool);
+    /// Периодическая подгонка подложки под окно приложения (X11: окно передвинули, сменили рабочий стол, сбили стопку).
+    fn sync(&mut self) {}
 }
 
 /// Находит XID окна этого процесса (по `_NET_WM_PID` и заголовку) на X-сервере.
@@ -240,6 +244,10 @@ mod x11 {
         translate: unsafe extern "C" fn(Display, c_ulong, c_ulong, c_int, c_int, *mut c_int, *mut c_int, *mut c_ulong) -> c_int,
         query_tree: unsafe extern "C" fn(Display, c_ulong, *mut c_ulong, *mut c_ulong, *mut *mut c_ulong, *mut c_uint) -> c_int,
         free: unsafe extern "C" fn(*mut c_void) -> c_int,
+        intern: unsafe extern "C" fn(Display, *const c_char, c_int) -> c_ulong,
+        change_prop: unsafe extern "C" fn(Display, c_ulong, c_ulong, c_ulong, c_int, c_int, *const u8, c_int) -> c_int,
+        send_event: unsafe extern "C" fn(Display, c_ulong, c_int, c_long, *mut c_void) -> c_int,
+        get_prop: GetPropFn,
     }
 
     /// Поиск окна процесса среди потомков корня (корень → рамка менеджера окон → клиентское окно).
@@ -337,6 +345,84 @@ mod x11 {
         Ok(exact.or(any).map(|w| w as u64))
     }
 
+    /// Как именно окно видео оказывается под окном приложения.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mode {
+        /// `override_redirect` на корне, Z-порядок задаём сами (`XConfigureWindow` «ниже рамки приложения»).
+        /// Работает там, где композитор уважает порядок окон X-сервера (KWin, xfwm4, Openbox, i3, без композитора).
+        Override,
+        /// Обычное окно под управлением менеджера окон: без рамки, вне панели задач, `_NET_WM_STATE_BELOW`
+        /// (слой «снизу»). Нужен для Mutter (GNOME, Cinnamon, Budgie, Pantheon): он рисует ВСЕ override-redirect окна
+        /// выше любых обычных окон независимо от порядка в X-сервере — видео закрывало бы интерфейс целиком.
+        Managed,
+    }
+
+    /// Режим по имени менеджера окон; `ANILOT_X11_UNDERLAY=managed|override` переопределяет выбор.
+    fn pick_mode(wm: Option<&str>) -> Mode {
+        match std::env::var("ANILOT_X11_UNDERLAY").ok().as_deref() {
+            Some("managed") => return Mode::Managed,
+            Some("override") => return Mode::Override,
+            _ => {}
+        }
+        let name = wm.unwrap_or("").to_lowercase();
+        const HOISTS_OVERRIDE_REDIRECT: [&str; 6] = ["mutter", "gnome shell", "muffin", "gala", "budgie", "cinnamon"];
+        if HOISTS_OVERRIDE_REDIRECT.iter().any(|k| name.contains(k)) {
+            Mode::Managed
+        } else {
+            Mode::Override
+        }
+    }
+
+    type GetPropFn = unsafe extern "C" fn(
+        Display, c_ulong, c_ulong, c_long, c_long, c_int, c_ulong, *mut c_ulong, *mut c_int, *mut c_ulong, *mut c_ulong, *mut *mut u8,
+    ) -> c_int;
+
+    /// Читает свойство окна: (формат, байты). Для формата 32 данные лежат как `c_long`.
+    fn read_prop(f: &Fns, display: Display, w: c_ulong, atom: c_ulong, ty: c_ulong) -> Option<(c_int, Vec<u8>)> {
+        let (mut actual, mut fmt, mut n, mut after) = (0 as c_ulong, 0 as c_int, 0 as c_ulong, 0 as c_ulong);
+        let mut data: *mut u8 = std::ptr::null_mut();
+        let rc = unsafe { (f.get_prop)(display, w, atom, 0, 256, 0, ty, &mut actual, &mut fmt, &mut n, &mut after, &mut data) };
+        if rc != 0 || data.is_null() {
+            return None;
+        }
+        let unit = match fmt {
+            8 => 1,
+            16 => 2,
+            32 => std::mem::size_of::<c_long>(),
+            _ => 0,
+        };
+        let out = if actual == 0 || unit == 0 { None } else { Some((fmt, unsafe { std::slice::from_raw_parts(data, n as usize * unit) }.to_vec())) };
+        unsafe { (f.free)(data as *mut c_void) };
+        out
+    }
+
+    fn first_long(bytes: &[u8]) -> Option<c_long> {
+        let n = std::mem::size_of::<c_long>();
+        if bytes.len() < n {
+            return None;
+        }
+        let mut raw = [0u8; std::mem::size_of::<c_long>()];
+        raw.copy_from_slice(&bytes[..n]);
+        Some(c_long::from_ne_bytes(raw))
+    }
+
+    /// Имя менеджера окон (`_NET_SUPPORTING_WM_CHECK` → `_NET_WM_NAME`). `None` — менеджера окон нет или он не EWMH.
+    fn wm_name(f: &Fns, display: Display, root: c_ulong) -> Option<String> {
+        let atom = |name: &[u8], only_if_exists: c_int| unsafe { (f.intern)(display, name.as_ptr() as *const c_char, only_if_exists) };
+        let check = atom(b"_NET_SUPPORTING_WM_CHECK\0", 1);
+        if check == 0 {
+            return None;
+        }
+        let (fmt, bytes) = read_prop(f, display, root, check, 33 /* XA_WINDOW */)?;
+        let wm_window = if fmt == 32 { first_long(&bytes)? as c_ulong } else { return None };
+        let (name, utf8) = (atom(b"_NET_WM_NAME\0", 1), atom(b"UTF8_STRING\0", 1));
+        if name == 0 || utf8 == 0 {
+            return None;
+        }
+        let (_, raw) = read_prop(f, display, wm_window, name, utf8)?;
+        Some(String::from_utf8_lossy(&raw).into_owned())
+    }
+
     pub struct X11Surface {
         _lib: libloading::Library,
         display: Display,
@@ -345,6 +431,13 @@ mod x11 {
         parent: c_ulong,
         f: Fns,
         visible: bool,
+        mode: Mode,
+        /// Последний запрошенный прямоугольник (в координатах клиентской области родителя).
+        rect: Rect,
+        /// Последнее применённое положение на экране: x, y, ширина, высота.
+        placed: Option<(i32, i32, u32, u32)>,
+        /// Рабочий стол, на котором мы поставили окно видео (только `Mode::Managed`).
+        desktop: Option<c_long>,
     }
 
     // Соединение Xlib используется только из потока интерфейса, в котором создано.
@@ -375,21 +468,140 @@ mod x11 {
                 translate: sym!(b"XTranslateCoordinates\0"),
                 query_tree: sym!(b"XQueryTree\0"),
                 free: sym!(b"XFree\0"),
+                intern: sym!(b"XInternAtom\0"),
+                change_prop: sym!(b"XChangeProperty\0"),
+                send_event: sym!(b"XSendEvent\0"),
+                get_prop: sym!(b"XGetWindowProperty\0"),
             };
             let display = unsafe { open(std::ptr::null()) };
             if display.is_null() {
                 return Err(PlayerError::Io("XOpenDisplay: нет подключения к X-серверу".into()));
             }
             let root = unsafe { default_root(display) };
+            let wm = wm_name(&f, display, root);
+            let mode = pick_mode(wm.as_deref());
+            eprintln!("anilot: X11-подложка видео, режим {mode:?} (менеджер окон: {})", wm.as_deref().unwrap_or("не определён"));
             let window = unsafe { create(display, root, r.x, r.y, r.w.max(1), r.h.max(1), 0, 0, 0) };
-            // Окно вне власти менеджера окон: он не рисует рамку и не переставляет его в стопке.
-            let mut attrs: SetWindowAttributes = unsafe { std::mem::zeroed() };
-            attrs.override_redirect = 1;
-            unsafe { change_attrs(display, window, CW_OVERRIDE_REDIRECT, &mut attrs) };
-            let mut s = Self { _lib: lib, display, window, root, parent: parent as c_ulong, f, visible: true };
+            if mode == Mode::Override {
+                // Окно вне власти менеджера окон: он не рисует рамку и не переставляет его в стопке.
+                let mut attrs: SetWindowAttributes = unsafe { std::mem::zeroed() };
+                attrs.override_redirect = 1;
+                unsafe { change_attrs(display, window, CW_OVERRIDE_REDIRECT, &mut attrs) };
+            }
+            let mut s = Self { _lib: lib, display, window, root, parent: parent as c_ulong, f, visible: true, mode, rect: r, placed: None, desktop: None };
+            if mode == Mode::Managed {
+                s.desktop = s.app_desktop();
+                unsafe { s.setup_managed(r) };
+            }
             unsafe { (s.f.map)(display, window) };
-            s.resize(r);
+            s.place(true);
             Ok(s)
+        }
+
+        unsafe fn atom(&self, name: &[u8]) -> c_ulong {
+            (self.f.intern)(self.display, name.as_ptr() as *const c_char, 0)
+        }
+
+        unsafe fn set32(&self, prop: c_ulong, ty: c_ulong, vals: &[c_long]) {
+            (self.f.change_prop)(self.display, self.window, prop, ty, 32, 0, vals.as_ptr() as *const u8, vals.len() as c_int);
+        }
+
+        unsafe fn set8(&self, prop: c_ulong, ty: c_ulong, bytes: &[u8]) {
+            (self.f.change_prop)(self.display, self.window, prop, ty, 8, 0, bytes.as_ptr(), bytes.len() as c_int);
+        }
+
+        /// Свойства окна до `XMapWindow`: менеджер окон читает их при показе.
+        unsafe fn setup_managed(&self, r: Rect) {
+            const XA_ATOM: c_ulong = 4;
+            const XA_CARDINAL: c_ulong = 6;
+            const XA_STRING: c_ulong = 31;
+            const XA_WM_HINTS: c_ulong = 35;
+            const XA_WM_NAME: c_ulong = 39;
+            const XA_WM_NORMAL_HINTS: c_ulong = 40;
+            const XA_WM_SIZE_HINTS: c_ulong = 41;
+            const XA_WM_CLASS: c_ulong = 67;
+
+            // Обычный тип окна + слой «снизу»: приложение (слой «обычные») всегда выше, в том числе при активации и в
+            // полном экране. Вне панели задач, переключателя окон и обзора.
+            self.set32(self.atom(b"_NET_WM_WINDOW_TYPE\0"), XA_ATOM, &[self.atom(b"_NET_WM_WINDOW_TYPE_NORMAL\0") as c_long]);
+            self.set32(
+                self.atom(b"_NET_WM_STATE\0"),
+                XA_ATOM,
+                &[
+                    self.atom(b"_NET_WM_STATE_BELOW\0") as c_long,
+                    self.atom(b"_NET_WM_STATE_SKIP_TASKBAR\0") as c_long,
+                    self.atom(b"_NET_WM_STATE_SKIP_PAGER\0") as c_long,
+                ],
+            );
+            // Без рамки и заголовка (`_MOTIF_WM_HINTS`: flags = MWM_HINTS_DECORATIONS, decorations = 0).
+            let motif = self.atom(b"_MOTIF_WM_HINTS\0");
+            self.set32(motif, motif, &[2, 0, 0, 0, 0]);
+            // Фокус не берёт: ввод идёт только в окно приложения (иначе пропадёт клавиатура плеера).
+            let mut wm_hints = [0 as c_long; 9];
+            wm_hints[0] = 1; // InputHint; input = False
+            self.set32(XA_WM_HINTS, XA_WM_HINTS, &wm_hints);
+            self.set32(self.atom(b"_NET_WM_USER_TIME\0"), XA_CARDINAL, &[0]);
+            // Положение и размер задаёт программа (USPosition | USSize | PPosition | PSize).
+            let mut hints = [0 as c_long; 18];
+            hints[0] = 1 | 2 | 4 | 8;
+            hints[3] = r.w.max(1) as c_long;
+            hints[4] = r.h.max(1) as c_long;
+            self.set32(XA_WM_NORMAL_HINTS, XA_WM_SIZE_HINTS, &hints);
+            // Имя и класс — для правил в тайловых менеджерах окон. `_NET_WM_PID` намеренно не ставится:
+            // `find_window` ищет окно приложения по PID и не должен принять за него подложку.
+            self.set8(self.atom(b"_NET_WM_NAME\0"), self.atom(b"UTF8_STRING\0"), b"AniLot video");
+            self.set8(XA_WM_NAME, XA_STRING, b"AniLot video");
+            self.set8(XA_WM_CLASS, XA_STRING, b"anilot-video\0AniLot\0");
+            if let Some(d) = self.desktop {
+                self.set32(self.atom(b"_NET_WM_DESKTOP\0"), XA_CARDINAL, &[d]);
+            }
+        }
+
+        /// Рабочий стол окна приложения (`_NET_WM_DESKTOP`).
+        fn app_desktop(&self) -> Option<c_long> {
+            let atom = unsafe { self.atom(b"_NET_WM_DESKTOP\0") };
+            let (fmt, bytes) = read_prop(&self.f, self.display, self.parent, atom, 6 /* XA_CARDINAL */)?;
+            if fmt == 32 {
+                first_long(&bytes)
+            } else {
+                None
+            }
+        }
+
+        /// Просит менеджер окон перенести окно видео на рабочий стол `desktop` (EWMH `_NET_WM_DESKTOP`).
+        fn move_to_desktop(&self, desktop: c_long) {
+            #[repr(C)]
+            struct ClientMessage {
+                kind: c_int,
+                serial: c_ulong,
+                send_event: c_int,
+                display: Display,
+                window: c_ulong,
+                message_type: c_ulong,
+                format: c_int,
+                data: [c_long; 5],
+            }
+            const CLIENT_MESSAGE: c_int = 33;
+            const SUBSTRUCTURE_NOTIFY_REDIRECT: c_long = (1 << 19) | (1 << 20);
+            unsafe {
+                // `XEvent` — объединение размером 24 `long`.
+                let mut event = [0 as c_long; 24];
+                std::ptr::write(
+                    event.as_mut_ptr() as *mut ClientMessage,
+                    ClientMessage {
+                        kind: CLIENT_MESSAGE,
+                        serial: 0,
+                        send_event: 1,
+                        display: self.display,
+                        window: self.window,
+                        message_type: self.atom(b"_NET_WM_DESKTOP\0"),
+                        format: 32,
+                        data: [desktop, 1, 0, 0, 0],
+                    },
+                );
+                (self.f.send_event)(self.display, self.root, 0, SUBSTRUCTURE_NOTIFY_REDIRECT, event.as_mut_ptr() as *mut c_void);
+                (self.f.flush)(self.display);
+            }
         }
 
         /// Верхнеуровневая рамка окна приложения (потомок корня): именно с ней сравнивается Z-порядок.
@@ -408,6 +620,43 @@ mod x11 {
             }
             w
         }
+
+        /// Окно видео стоит в стопке X-сервера ниже рамки приложения (дети корня перечислены снизу вверх).
+        fn stacked_below_frame(&self) -> bool {
+            let (mut root, mut par, mut kids, mut n) = (0, 0, std::ptr::null_mut(), 0);
+            let ok = unsafe { (self.f.query_tree)(self.display, self.root, &mut root, &mut par, &mut kids, &mut n) };
+            if ok == 0 || kids.is_null() {
+                return true;
+            }
+            let list: Vec<c_ulong> = unsafe { std::slice::from_raw_parts(kids, n as usize) }.to_vec();
+            unsafe { (self.f.free)(kids as *mut c_void) };
+            let frame = self.frame();
+            match (list.iter().position(|w| *w == self.window), list.iter().position(|w| *w == frame)) {
+                (Some(video), Some(app)) => video < app,
+                _ => true,
+            }
+        }
+
+        /// Ставит окно на место. `force` — применить, даже если положение не менялось.
+        fn place(&mut self, force: bool) {
+            let r = self.rect;
+            unsafe {
+                // Координаты клиентской области родителя → корень экрана.
+                let (mut x, mut y, mut child) = (0, 0, 0);
+                (self.f.translate)(self.display, self.parent, self.root, r.x, r.y, &mut x, &mut y, &mut child);
+                let target = (x, y, r.w.max(1), r.h.max(1));
+                if force || self.placed != Some(target) {
+                    (self.f.move_resize)(self.display, self.window, target.0, target.1, target.2, target.3);
+                    self.placed = Some(target);
+                }
+                // Своё место в стопке есть только у override-redirect окна; обычным окном распоряжается менеджер окон.
+                if self.mode == Mode::Override && (force || !self.stacked_below_frame()) {
+                    let mut ch = WindowChanges { x: 0, y: 0, width: 0, height: 0, border_width: 0, sibling: self.frame(), stack_mode: STACK_BELOW };
+                    (self.f.configure)(self.display, self.window, CW_SIBLING | CW_STACK_MODE, &mut ch);
+                }
+                (self.f.flush)(self.display);
+            }
+        }
     }
 
     impl VideoSurface for X11Surface {
@@ -416,15 +665,25 @@ mod x11 {
         }
 
         fn resize(&mut self, r: Rect) {
-            unsafe {
-                // Координаты клиентской области родителя → корень экрана.
-                let (mut x, mut y, mut child) = (0, 0, 0);
-                (self.f.translate)(self.display, self.parent, self.root, r.x, r.y, &mut x, &mut y, &mut child);
-                (self.f.move_resize)(self.display, self.window, x, y, r.w.max(1), r.h.max(1));
-                // Сразу под рамкой приложения.
-                let mut ch = WindowChanges { x: 0, y: 0, width: 0, height: 0, border_width: 0, sibling: self.frame(), stack_mode: STACK_BELOW };
-                (self.f.configure)(self.display, self.window, CW_SIBLING | CW_STACK_MODE, &mut ch);
-                (self.f.flush)(self.display);
+            self.rect = r;
+            self.place(true);
+        }
+
+        /// Окно приложения могли передвинуть, перенести на другой рабочий стол или перестроить стопку без перерисовки
+        /// интерфейса — подгоняем подложку.
+        fn sync(&mut self) {
+            if !self.visible {
+                return;
+            }
+            self.place(false);
+            if self.mode == Mode::Managed {
+                let now = self.app_desktop();
+                if now != self.desktop {
+                    self.desktop = now;
+                    if let Some(d) = now {
+                        self.move_to_desktop(d);
+                    }
+                }
             }
         }
 
@@ -437,6 +696,9 @@ mod x11 {
                     (self.f.unmap)(self.display, self.window)
                 };
                 (self.f.flush)(self.display);
+            }
+            if visible {
+                self.place(true);
             }
         }
     }

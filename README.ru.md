@@ -435,6 +435,7 @@ bash scripts/build-ios-swiftui.sh
 | <code>ANILOT_EXTERNAL_SOURCES=0</code> | Отключает добавление источников AnimeLib, AnimeVost, SameBand и YummyAnime к списку серий Anixart |
 | <code>ANILOT_LIBMPV_DIR</code> | Дополнительный каталог для поиска динамической библиотеки libmpv |
 | <code>ANILOT_SOFTWARE_VIDEO=1</code> | Отключает desktop native video planes и принудительно включает memory video fallback |
+| <code>ANILOT_X11_UNDERLAY</code> | Режим подложки видео на X11: <code>managed</code> (обычное окно под приложением; автоматически в Mutter/GNOME) или <code>override</code> (override-redirect окно) |
 
 Проверка обновлений включается при сборке через <code>ANILOT_UPDATE_REPO</code>. Пример:
 

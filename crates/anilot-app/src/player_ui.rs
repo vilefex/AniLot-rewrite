@@ -368,6 +368,12 @@ impl AniLotApp {
         if emb.generation != generation {
             return false; // этот цикл опроса принадлежит закрытому плееру
         }
+        // Нативная подложка (X11): подгоняем под окно приложения, даже если интерфейс давно не перерисовывался.
+        if let Ok(mut slot) = emb.slot.try_borrow_mut() {
+            if let Some(plane) = slot.plane.as_mut() {
+                plane.sync();
+            }
+        }
         // Вся очередь событий обрабатывается сразу и целиком — в том числе перед запасным выводом: `EndReached`,
         // `PlaybackError` и свежий снимок (позиция, состояние) не должны теряться.
         let EventEffects { mut changed, ended } = emb.drain_events();

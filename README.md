@@ -435,6 +435,7 @@ To **export a list**, complete Shikimori authorization first. The progress synch
 | <code>ANILOT_EXTERNAL_SOURCES=0</code> | Disables merging AnimeLib, AnimeVost, SameBand and YummyAnime results into Anixart episode lists |
 | <code>ANILOT_LIBMPV_DIR</code> | Additional directory to search for the dynamically loaded libmpv library |
 | <code>ANILOT_SOFTWARE_VIDEO=1</code> | Disables desktop native video planes and forces the in-memory video fallback |
+| <code>ANILOT_X11_UNDERLAY</code> | X11 video underlay mode: <code>managed</code> (window-manager-managed window below the app; automatic on Mutter/GNOME) or <code>override</code> (override-redirect window) |
 
 Update checking is enabled at build time by setting <code>ANILOT_UPDATE_REPO</code>. For example:
 

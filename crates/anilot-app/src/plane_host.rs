@@ -177,6 +177,13 @@ impl PlaneUi {
         }
     }
 
+    /// Периодическая подгонка нативной подложки под окно приложения (X11: окно передвинули, сменили рабочий стол).
+    pub fn sync(&mut self) {
+        if let Some(surface) = &mut self.surface {
+            surface.sync();
+        }
+    }
+
     /// Рисование видео в сцене GPUI и тик «после отрисовки».
     pub fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
         let Some(shared) = self.shared.clone() else { return };
