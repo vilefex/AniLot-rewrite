@@ -221,6 +221,9 @@ mod x11 {
     /// редкие повторы (раз в `DRIFT_RETRY`): иначе менеджер окон и мы бесконечно перетягивали бы окно друг у друга.
     const DRIFT_FIXES: u32 = 5;
     const DRIFT_RETRY: Duration = Duration::from_millis(1000);
+    /// Минимальная пауза между двумя подгонками подряд: менеджер окон отвечает на `XMoveResizeWindow` не мгновенно, и
+    /// повтор до его ответа даёт лишний `ConfigureNotify` (а mpv на каждый перестраивает вывод — видео дёргается).
+    const DRIFT_SETTLE: Duration = Duration::from_millis(300);
     /// Сколько ждём ответа менеджера окон на запрос «снять состояние» (`clear_wm_states`), прежде чем повторить его.
     /// Запрос асинхронный: пока WM не ответил, повторная отправка и принудительное `XMoveResizeWindow` только
     /// перебивают друг друга (WM применяет состояние позже и снова растягивает окно — подложка «пляшет»).
@@ -328,6 +331,31 @@ mod x11 {
         } else {
             ResizeStep::Place
         }
+    }
+
+    /// Можно ли ещё раз подогнать окно, которое менеджер окон поставил не туда, куда просили.
+    ///
+    /// Muffin/Mutter в полном экране могут сами ограничить окно (рабочая область, «почти полноэкранное» окно) и
+    /// держать его чуть иным, чем мы просим. Раньше подгонка при этом повторялась раз в секунду бесконечно — каждый
+    /// повтор это `ConfigureNotify` и перестройка вывода mpv, то есть регулярный рывок. Теперь: между подгонками
+    /// выдерживается пауза `DRIFT_SETTLE`, а когда бюджет `DRIFT_FIXES` исчерпан, в полном экране подложку больше
+    /// не трогаем (геометрия снова проверяется, как только изменится прямоугольник видео).
+    fn drift_fix_allowed(fixes: u32, since_last: Option<Duration>, app_fullscreen: bool) -> bool {
+        if since_last.is_some_and(|el| el < DRIFT_SETTLE) {
+            return false;
+        }
+        if fixes < DRIFT_FIXES {
+            return true;
+        }
+        !app_fullscreen && since_last.map_or(true, |el| el >= DRIFT_RETRY)
+    }
+
+    /// Какие окна активировать, чтобы вернуть подложку под окно приложения.
+    /// `(поднять подложку, поднять приложение)`. В полном экране окно приложения закрывает весь экран, и порядок
+    /// остальных окон не виден: поднимать подложку «на мгновение наверх» нельзя — она закрыла бы интерфейс (вспышка
+    /// кадра без элементов управления) и дёрнула фокус. Достаточно поднять приложение над подложкой.
+    fn restack_plan(app_fullscreen: bool) -> (bool, bool) {
+        (!app_fullscreen, true)
     }
 
     /// Какие состояния подложки нужно снять: `(весь экран, развёрнуто)`. Пока приложение само на весь экран, полноэкранная
@@ -1106,9 +1134,14 @@ mod x11 {
             }
             self.restack_attempts += 1;
             self.restack_at = Some(Instant::now());
+            let (raise_video, raise_app) = restack_plan(self.app_fullscreen());
             unsafe {
-                self.activate(self.window);
-                self.activate(self.parent);
+                if raise_video {
+                    self.activate(self.window);
+                }
+                if raise_app {
+                    self.activate(self.parent);
+                }
                 (self.f.flush)(self.display);
             }
         }
@@ -1178,7 +1211,12 @@ mod x11 {
                     // полноэкранного режима, смена рабочего стола), и окно осталось бы на весь экран.
                     if actual == target {
                         self.drift_fixes = 0;
-                    } else if self.drift_fixes < DRIFT_FIXES || self.drift_at.map_or(true, |t| t.elapsed() >= DRIFT_RETRY) {
+                    } else if drift_fix_allowed(
+                        self.drift_fixes,
+                        self.drift_at.map(|t| t.elapsed()),
+                        // Окно приложения опрашивается только когда бюджет подгонок исчерпан (лишний запрос к X-серверу).
+                        self.drift_fixes >= DRIFT_FIXES && self.app_fullscreen(),
+                    ) {
                         self.drift_fixes += 1;
                         self.drift_at = Some(Instant::now());
                         apply = true;
@@ -1351,6 +1389,25 @@ mod x11 {
             // Приложение вышло из полного экрана: подложка обязана вернуться к обычному размеру.
             assert_eq!(states_to_clear(false, true, false), (true, false));
             assert_eq!(states_to_clear(false, false, false), (false, false));
+        }
+
+        #[test]
+        fn drift_fixes_are_spaced_and_stop_in_fullscreen() {
+            use std::time::Duration as D;
+            // Первая подгонка — сразу; следующая — не раньше паузы `DRIFT_SETTLE`.
+            assert!(drift_fix_allowed(0, None, false));
+            assert!(!drift_fix_allowed(1, Some(D::from_millis(100)), false));
+            assert!(drift_fix_allowed(1, Some(DRIFT_SETTLE), true));
+            // Бюджет исчерпан: в окне — редкие повторы, в полном экране — больше не трогаем.
+            assert!(!drift_fix_allowed(DRIFT_FIXES, Some(D::from_millis(500)), false));
+            assert!(drift_fix_allowed(DRIFT_FIXES, Some(DRIFT_RETRY), false));
+            assert!(!drift_fix_allowed(DRIFT_FIXES, Some(DRIFT_RETRY * 10), true));
+        }
+
+        #[test]
+        fn fullscreen_restack_never_raises_the_underlay() {
+            assert_eq!(restack_plan(true), (false, true));
+            assert_eq!(restack_plan(false), (true, true));
         }
 
         #[test]
