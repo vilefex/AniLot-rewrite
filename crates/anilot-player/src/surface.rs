@@ -208,7 +208,16 @@ mod x11 {
     /// Не чаще этого интервала подложку возвращают на место (см. `X11Surface::keep_under_app`).
     const RESTACK_RETRY: Duration = Duration::from_millis(400);
     /// Сколько попыток подряд без результата, прежде чем признать, что менеджер окон порядок окон не меняет.
-    const RESTACK_ATTEMPTS: u32 = 3;
+    /// Шесть попыток (≈2,4 с): Muffin/Mutter после выхода из полноэкранного режима и смены рабочего стола применяют
+    /// запрос порядка не с первого раза, а три попытки слишком быстро отправляли подложку в слой «снизу».
+    const RESTACK_ATTEMPTS: u32 = 6;
+    /// Маска событий подложки: нажатие кнопки мыши (`ButtonPressMask`) и тип события `ButtonPress`.
+    const BUTTON_PRESS_MASK: c_long = 1 << 2;
+    const BUTTON_PRESS: c_int = 4;
+    /// Сколько раз подряд подгоняется окно, которое менеджер окон упорно ставит не туда, прежде чем перейти на
+    /// редкие повторы (раз в `DRIFT_RETRY`): иначе менеджер окон и мы бесконечно перетягивали бы окно друг у друга.
+    const DRIFT_FIXES: u32 = 5;
+    const DRIFT_RETRY: Duration = Duration::from_millis(1000);
 
     #[repr(C)]
     struct SetWindowAttributes {
@@ -263,6 +272,9 @@ mod x11 {
         wm_state: c_ulong,
         wm_state_hidden: c_ulong,
         wm_state_below: c_ulong,
+        wm_state_fullscreen: c_ulong,
+        wm_state_max_vert: c_ulong,
+        wm_state_max_horz: c_ulong,
     }
 
     struct Fns {
@@ -280,6 +292,20 @@ mod x11 {
         change_prop: unsafe extern "C" fn(Display, c_ulong, c_ulong, c_ulong, c_int, c_int, *const u8, c_int) -> c_int,
         send_event: unsafe extern "C" fn(Display, c_ulong, c_int, c_long, *mut c_void) -> c_int,
         get_prop: GetPropFn,
+        get_geometry: unsafe extern "C" fn(Display, c_ulong, *mut c_ulong, *mut c_int, *mut c_int, *mut c_uint, *mut c_uint, *mut c_uint, *mut c_uint) -> c_int,
+        select_input: unsafe extern "C" fn(Display, c_ulong, c_long) -> c_int,
+        pending: unsafe extern "C" fn(Display) -> c_int,
+        next_event: unsafe extern "C" fn(Display, *mut c_long) -> c_int,
+    }
+
+    /// Окно видео вписывается в клиентскую область родителя: после выхода из полноэкранного режима прямоугольник
+    /// интерфейса может на момент раскладки оставаться «полноэкранным», а окно приложения уже стало меньше.
+    fn clamp_to_parent(r: Rect, parent_w: u32, parent_h: u32) -> (u32, u32) {
+        let fit = |size: u32, origin: i32, limit: u32| -> u32 {
+            let room = (limit as i64 - origin as i64).max(1) as u64;
+            (size.max(1) as u64).min(room) as u32
+        };
+        (fit(r.w, r.x, parent_w), fit(r.h, r.y, parent_h))
     }
 
     /// Поиск окна процесса среди потомков корня (корень → рамка менеджера окон → клиентское окно).
@@ -500,6 +526,9 @@ mod x11 {
         restack_attempts: u32,
         /// Запасной вариант: менеджер окон не меняет порядок окон — подложка уходит в слой «снизу».
         below_layer: bool,
+        /// Сколько раз подряд окно подгонялось из-за расхождения с запрошенным положением и когда в последний раз.
+        drift_fixes: u32,
+        drift_at: Option<Instant>,
     }
 
     // Соединение Xlib используется только из потока интерфейса, в котором создано.
@@ -534,6 +563,10 @@ mod x11 {
                 change_prop: sym!(b"XChangeProperty\0"),
                 send_event: sym!(b"XSendEvent\0"),
                 get_prop: sym!(b"XGetWindowProperty\0"),
+                get_geometry: sym!(b"XGetGeometry\0"),
+                select_input: sym!(b"XSelectInput\0"),
+                pending: sym!(b"XPending\0"),
+                next_event: sym!(b"XNextEvent\0"),
             };
             let display = unsafe { open(std::ptr::null()) };
             if display.is_null() {
@@ -567,12 +600,19 @@ mod x11 {
                 restack_at: None,
                 restack_attempts: 0,
                 below_layer: false,
+                drift_fixes: 0,
+                drift_at: None,
             };
+            // Атомы нужны в обоих режимах: по ним снимаются состояния «весь экран» и возвращается фокус приложению.
+            s.atoms = s.intern_atoms();
             if mode == Mode::Managed {
-                s.atoms = s.intern_atoms();
                 s.desktop = s.app_desktop();
                 unsafe { s.setup_managed(r) };
+            } else {
+                unsafe { s.forbid_focus() };
             }
+            // Нажатия мыши по подложке (она видна по краям «дыры» интерфейса) не должны пропадать: см. `on_click`.
+            unsafe { (s.f.select_input)(display, window, BUTTON_PRESS_MASK) };
             unsafe { (s.f.map)(display, window) };
             s.place(true);
             Ok(s)
@@ -590,12 +630,33 @@ mod x11 {
             (self.f.change_prop)(self.display, self.window, prop, ty, 8, 0, bytes.as_ptr(), bytes.len() as c_int);
         }
 
+        /// Запрещает окну видео принимать фокус ввода (ICCCM 4.1.7, «No Input»): `WM_HINTS.input = False` и нет
+        /// `WM_TAKE_FOCUS` в `WM_PROTOCOLS`, а `_NET_WM_USER_TIME = 0` просит не активировать окно при показе. Ввод идёт
+        /// только в окно приложения, иначе пропадает клавиатура плеера. Свойства стираются при каждом скрытии окна
+        /// менеджером, поэтому вызывается и при повторном показе.
+        unsafe fn forbid_focus(&self) {
+            const XA_ATOM: c_ulong = 4;
+            const XA_CARDINAL: c_ulong = 6;
+            const XA_WM_HINTS: c_ulong = 35;
+            const INPUT_HINT: c_long = 1;
+            const STATE_HINT: c_long = 2;
+            const NORMAL_STATE: c_long = 1;
+            // `XWMHints`: flags, input, initial_state, icon_pixmap, icon_window, icon_x, icon_y, icon_mask, window_group.
+            let mut wm_hints = [0 as c_long; 9];
+            wm_hints[0] = INPUT_HINT | STATE_HINT;
+            wm_hints[1] = 0; // input = False
+            wm_hints[2] = NORMAL_STATE;
+            self.set32(XA_WM_HINTS, XA_WM_HINTS, &wm_hints);
+            // Пустой список протоколов: ни `WM_TAKE_FOCUS`, ни `WM_DELETE_WINDOW`.
+            self.set32(self.atom(b"WM_PROTOCOLS\0"), XA_ATOM, &[]);
+            self.set32(self.atom(b"_NET_WM_USER_TIME\0"), XA_CARDINAL, &[0]);
+        }
+
         /// Свойства окна до `XMapWindow`: менеджер окон читает их при показе.
         unsafe fn setup_managed(&self, r: Rect) {
             const XA_ATOM: c_ulong = 4;
             const XA_CARDINAL: c_ulong = 6;
             const XA_STRING: c_ulong = 31;
-            const XA_WM_HINTS: c_ulong = 35;
             const XA_WM_NAME: c_ulong = 39;
             const XA_WM_NORMAL_HINTS: c_ulong = 40;
             const XA_WM_SIZE_HINTS: c_ulong = 41;
@@ -618,10 +679,7 @@ mod x11 {
             let motif = self.atom(b"_MOTIF_WM_HINTS\0");
             self.set32(motif, motif, &[2, 0, 0, 0, 0]);
             // Фокус не берёт: ввод идёт только в окно приложения (иначе пропадёт клавиатура плеера).
-            let mut wm_hints = [0 as c_long; 9];
-            wm_hints[0] = 1; // InputHint; input = False
-            self.set32(XA_WM_HINTS, XA_WM_HINTS, &wm_hints);
-            self.set32(self.atom(b"_NET_WM_USER_TIME\0"), XA_CARDINAL, &[0]);
+            self.forbid_focus();
             // Положение и размер задаёт программа (USPosition | USSize | PPosition | PSize).
             let mut hints = [0 as c_long; 18];
             hints[0] = 1 | 2 | 4 | 8;
@@ -708,8 +766,88 @@ mod x11 {
                     wm_state: self.atom(b"_NET_WM_STATE\0"),
                     wm_state_hidden: self.atom(b"_NET_WM_STATE_HIDDEN\0"),
                     wm_state_below: self.atom(b"_NET_WM_STATE_BELOW\0"),
+                    wm_state_fullscreen: self.atom(b"_NET_WM_STATE_FULLSCREEN\0"),
+                    wm_state_max_vert: self.atom(b"_NET_WM_STATE_MAXIMIZED_VERT\0"),
+                    wm_state_max_horz: self.atom(b"_NET_WM_STATE_MAXIMIZED_HORZ\0"),
                 }
             }
+        }
+
+        /// Забирает накопленные события окна видео; `true` — по нему кликнули. Очередь событий соединения нужно
+        /// разбирать в любом случае, иначе она росла бы без конца.
+        fn pump_events(&mut self) -> bool {
+            let mut clicked = false;
+            unsafe {
+                while (self.f.pending)(self.display) > 0 {
+                    // `XEvent` — объединение размером 24 `long`; первое поле — `int type`.
+                    let mut event = [0 as c_long; 24];
+                    (self.f.next_event)(self.display, event.as_mut_ptr());
+                    if std::ptr::read_unaligned(event.as_ptr() as *const c_int) == BUTTON_PRESS {
+                        clicked = true;
+                    }
+                }
+            }
+            clicked
+        }
+
+        /// Клик по подложке: интерфейс приложения лежит над ней, поэтому клик попал мимо него. Менеджер окон мог
+        /// при этом поднять подложку над окном приложения или отдать ей активность — возвращаем активность окну
+        /// приложения сразу (запрос от панели, защита от кражи фокуса его не отклоняет) и сбрасываем счётчик попыток
+        /// вернуть порядок окон, чтобы ближайшая синхронизация поправила стопку без задержки.
+        fn on_click(&mut self) {
+            self.restack_at = None;
+            self.restack_attempts = 0;
+            unsafe {
+                self.activate(self.parent);
+                (self.f.flush)(self.display);
+            }
+        }
+
+        /// Менеджер окон мог перевести подложку на весь экран или развернуть (так бывает, когда окно приложения
+        /// уходит в полноэкранный режим и возвращается обратно): подложка перестаёт слушаться `XMoveResizeWindow` и
+        /// остаётся большой. Снимает эти состояния; `true` — что-то снято.
+        fn clear_wm_states(&mut self) -> bool {
+            let Some(states) = read_longs(&self.f, self.display, self.window, self.atoms.wm_state, 4 /* XA_ATOM */) else {
+                return false;
+            };
+            let has = |a: c_ulong| a != 0 && states.iter().any(|s| *s as c_ulong == a);
+            let (full, vert, horz) = (self.atoms.wm_state_fullscreen, self.atoms.wm_state_max_vert, self.atoms.wm_state_max_horz);
+            let mut cleared = false;
+            unsafe {
+                // `_NET_WM_STATE`: [действие (0 — убрать), свойство, второе свойство, источник (1 — приложение), 0].
+                if has(full) {
+                    self.root_message(self.window, self.atoms.wm_state, [0, full as c_long, 0, 1, 0]);
+                    cleared = true;
+                }
+                if has(vert) || has(horz) {
+                    self.root_message(self.window, self.atoms.wm_state, [0, vert as c_long, horz as c_long, 1, 0]);
+                    cleared = true;
+                }
+                if cleared {
+                    (self.f.flush)(self.display);
+                }
+            }
+            cleared
+        }
+
+        /// Размер клиентской области родителя; `None` — узнать не удалось.
+        fn parent_size(&self) -> Option<(u32, u32)> {
+            let (mut root, mut x, mut y, mut w, mut h, mut border, mut depth) = (0, 0, 0, 0, 0, 0, 0);
+            let ok = unsafe { (self.f.get_geometry)(self.display, self.parent, &mut root, &mut x, &mut y, &mut w, &mut h, &mut border, &mut depth) };
+            (ok != 0).then_some((w, h))
+        }
+
+        /// Фактическое положение и размер окна видео на экране (то, что сделал менеджер окон, а не то, что мы просили).
+        fn actual_geometry(&self) -> Option<(i32, i32, u32, u32)> {
+            let (mut root, mut x, mut y, mut w, mut h, mut border, mut depth) = (0, 0, 0, 0, 0, 0, 0);
+            let ok = unsafe { (self.f.get_geometry)(self.display, self.window, &mut root, &mut x, &mut y, &mut w, &mut h, &mut border, &mut depth) };
+            if ok == 0 {
+                return None;
+            }
+            // Для окна в рамке менеджера окон (x, y) — внутри рамки: на экран переводим сами.
+            let (mut sx, mut sy, mut child) = (0, 0, 0);
+            let ok = unsafe { (self.f.translate)(self.display, self.window, self.root, 0, 0, &mut sx, &mut sy, &mut child) };
+            (ok != 0).then_some((sx, sy, w, h))
         }
 
         /// Окна под управлением менеджера в порядке стопки снизу вверх (`_NET_CLIENT_LIST_STACKING`).
@@ -858,8 +996,26 @@ mod x11 {
                 // Координаты клиентской области родителя → корень экрана.
                 let (mut x, mut y, mut child) = (0, 0, 0);
                 (self.f.translate)(self.display, self.parent, self.root, r.x, r.y, &mut x, &mut y, &mut child);
-                let target = (x, y, r.w.max(1), r.h.max(1));
-                if force || self.placed != Some(target) {
+                let (w, h) = match self.parent_size() {
+                    Some((pw, ph)) => clamp_to_parent(r, pw, ph),
+                    None => (r.w.max(1), r.h.max(1)),
+                };
+                let target = (x, y, w, h);
+                let mut apply = force || self.placed != Some(target);
+                if apply {
+                    self.drift_fixes = 0;
+                } else if let Some(actual) = self.actual_geometry() {
+                    // Положение «как просили» ещё не значит «как есть»: менеджер окон мог сам изменить окно (выход из
+                    // полноэкранного режима, смена рабочего стола), и окно осталось бы на весь экран.
+                    if actual == target {
+                        self.drift_fixes = 0;
+                    } else if self.drift_fixes < DRIFT_FIXES || self.drift_at.map_or(true, |t| t.elapsed() >= DRIFT_RETRY) {
+                        self.drift_fixes += 1;
+                        self.drift_at = Some(Instant::now());
+                        apply = true;
+                    }
+                }
+                if apply {
                     (self.f.move_resize)(self.display, self.window, target.0, target.1, target.2, target.3);
                     self.placed = Some(target);
                 }
@@ -889,8 +1045,21 @@ mod x11 {
             if !self.visible {
                 return;
             }
+            if self.pump_events() {
+                self.on_click();
+            }
+            if self.mode == Mode::Managed && self.clear_wm_states() {
+                self.placed = None; // положение применить заново
+            }
             self.place(false);
             if self.mode == Mode::Managed {
+                // Подложка не должна оставаться активным окном: клавиатура плеера работает только в окне приложения.
+                if self.active_window() == Some(self.window) {
+                    unsafe {
+                        self.activate(self.parent);
+                        (self.f.flush)(self.display);
+                    }
+                }
                 let now = self.app_desktop();
                 if now != self.desktop {
                     self.desktop = now;
@@ -909,6 +1078,8 @@ mod x11 {
                     if self.mode == Mode::Managed {
                         // Скрывая окно, менеджер окон стирает его `_NET_WM_STATE` (вне панели задач): ставим заново.
                         self.setup_managed(self.rect);
+                    } else {
+                        self.forbid_focus();
                     }
                     (self.f.map)(self.display, self.window)
                 } else {
@@ -929,6 +1100,28 @@ mod x11 {
                 (self.f.flush)(self.display);
                 (self.f.close)(self.display);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn video_never_exceeds_the_parent_window() {
+            // Обычный случай: прямоугольник внутри окна — без изменений.
+            assert_eq!(clamp_to_parent(Rect { x: 0, y: 40, w: 800, h: 450 }, 1280, 720), (800, 450));
+            // Окно вышло из полноэкранного режима, а раскладка ещё «полноэкранная»: размер урезается до окна.
+            assert_eq!(clamp_to_parent(Rect { x: 0, y: 0, w: 1920, h: 1080 }, 1280, 720), (1280, 720));
+            // Со смещением: остаётся только место от угла прямоугольника до края окна.
+            assert_eq!(clamp_to_parent(Rect { x: 200, y: 100, w: 1920, h: 1080 }, 1280, 720), (1080, 620));
+            // Вырожденные случаи не дают нулевого размера (X-сервер отвергает окно 0×0).
+            assert_eq!(clamp_to_parent(Rect { x: 2000, y: 0, w: 100, h: 0 }, 1280, 720), (1, 1));
+        }
+
+        #[test]
+        fn restack_budget_is_five_to_six_attempts() {
+            assert!((5..=6).contains(&RESTACK_ATTEMPTS));
         }
     }
 }
