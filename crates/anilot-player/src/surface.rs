@@ -15,6 +15,9 @@
 //!   приложения (не в слое «снизу» — тогда оно оказалось бы под всеми окнами), порядок держит `sync`;
 //! * Wayland и macOS — окна нет: кадры идут через render API в [`crate::plane`].
 //!
+//! Подложка не принимает мышь: на X11 у неё пустая область ввода (XShape, `libXext`), так что клик по видео всегда
+//! доходит до окна приложения, даже если менеджер окон на миг поднял подложку над ним.
+//!
 //! Положение окна считается относительно клиентской области родителя; [`VideoSurface::resize`] вызывается при
 //! каждой раскладке, а заодно возвращает окно на правильное место в Z-порядке (менеджер окон поднимает рамку
 //! приложения при активации, а наше окно при этом остаётся позади прочих окон).
@@ -218,6 +221,17 @@ mod x11 {
     /// редкие повторы (раз в `DRIFT_RETRY`): иначе менеджер окон и мы бесконечно перетягивали бы окно друг у друга.
     const DRIFT_FIXES: u32 = 5;
     const DRIFT_RETRY: Duration = Duration::from_millis(1000);
+    /// Сколько ждём ответа менеджера окон на запрос «снять состояние» (`clear_wm_states`), прежде чем повторить его.
+    /// Запрос асинхронный: пока WM не ответил, повторная отправка и принудительное `XMoveResizeWindow` только
+    /// перебивают друг друга (WM применяет состояние позже и снова растягивает окно — подложка «пляшет»).
+    const WM_REPLY_WAIT: Duration = Duration::from_millis(400);
+    /// Сколько запросов подряд отправляем с ожиданием ответа; дальше WM считается глухим к ним и запрос
+    /// повторяется редко (`WM_CLEAR_RETRY`), не блокируя размещение окна.
+    const WM_CLEAR_TRIES: u32 = 4;
+    const WM_CLEAR_RETRY: Duration = Duration::from_millis(2000);
+    /// XShape: область ввода окна (`ShapeInput`) и операция «заменить» (`ShapeSet`).
+    const SHAPE_INPUT: c_int = 2;
+    const SHAPE_SET: c_int = 0;
 
     #[repr(C)]
     struct SetWindowAttributes {
@@ -275,6 +289,57 @@ mod x11 {
         wm_state_fullscreen: c_ulong,
         wm_state_max_vert: c_ulong,
         wm_state_max_horz: c_ulong,
+    }
+
+    /// Результат `clear_wm_states`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum WmStates {
+        /// Снимать нечего.
+        Clean,
+        /// Запрос отправлен (или ещё не истёк срок ожидания ответа): окно пока не трогаем.
+        Pending,
+        /// Менеджер окон ответил — состояния сняты, положение нужно применить заново.
+        Cleared,
+    }
+
+    /// Что делать с запросом на снятие состояний при очередном тике.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ClearStep {
+        /// Ждём ответа WM.
+        Wait,
+        /// WM не отвечает, повтор ещё рано: размещение окна не блокируем.
+        Skip,
+        /// Отправить (повторить) запрос.
+        Send,
+    }
+
+    fn clear_exhausted(tries: u32) -> bool {
+        tries > WM_CLEAR_TRIES
+    }
+
+    fn clear_step(tries: u32, since_last: Option<Duration>) -> ClearStep {
+        match since_last {
+            Some(el) if !clear_exhausted(tries) && el < WM_REPLY_WAIT => ClearStep::Wait,
+            Some(el) if clear_exhausted(tries) && el < WM_CLEAR_RETRY => ClearStep::Skip,
+            _ => ClearStep::Send,
+        }
+    }
+
+    /// XShape из `libXext`: пустая область ввода делает подложку «прозрачной» для мыши.
+    struct Shape {
+        _lib: libloading::Library,
+        query: unsafe extern "C" fn(Display, *mut c_int, *mut c_int) -> c_int,
+        combine: unsafe extern "C" fn(Display, c_ulong, c_int, c_int, c_int, *mut c_void, c_int, c_int, c_int),
+    }
+
+    fn load_shape() -> Option<Shape> {
+        let lib = unsafe { libloading::Library::new("libXext.so.6") }.ok()?;
+        let query = *unsafe { lib.get::<unsafe extern "C" fn(Display, *mut c_int, *mut c_int) -> c_int>(b"XShapeQueryExtension\0") }.ok()?;
+        let combine = *unsafe {
+            lib.get::<unsafe extern "C" fn(Display, c_ulong, c_int, c_int, c_int, *mut c_void, c_int, c_int, c_int)>(b"XShapeCombineRectangles\0")
+        }
+        .ok()?;
+        Some(Shape { _lib: lib, query, combine })
     }
 
     struct Fns {
@@ -529,6 +594,12 @@ mod x11 {
         /// Сколько раз подряд окно подгонялось из-за расхождения с запрошенным положением и когда в последний раз.
         drift_fixes: u32,
         drift_at: Option<Instant>,
+        /// Запрос `clear_wm_states` ждёт ответа WM: время последней отправки и число отправок подряд.
+        wm_clear_at: Option<Instant>,
+        wm_clear_tries: u32,
+        /// XShape: у подложки пустая область ввода — мышь проходит сквозь неё к окну приложения (клик не «проглатывается»).
+        shape: Option<Shape>,
+        passthrough: bool,
     }
 
     // Соединение Xlib используется только из потока интерфейса, в котором создано.
@@ -602,6 +673,10 @@ mod x11 {
                 below_layer: false,
                 drift_fixes: 0,
                 drift_at: None,
+                wm_clear_at: None,
+                wm_clear_tries: 0,
+                shape: load_shape(),
+                passthrough: false,
             };
             // Атомы нужны в обоих режимах: по ним снимаются состояния «весь экран» и возвращается фокус приложению.
             s.atoms = s.intern_atoms();
@@ -611,11 +686,36 @@ mod x11 {
             } else {
                 unsafe { s.forbid_focus() };
             }
-            // Нажатия мыши по подложке (она видна по краям «дыры» интерфейса) не должны пропадать: см. `on_click`.
-            unsafe { (s.f.select_input)(display, window, BUTTON_PRESS_MASK) };
+            // Подложка не должна «съедать» клики: пустая область ввода (XShape) отдаёт их окну под ней, то есть
+            // приложению, даже если менеджер окон на миг поднял подложку над ним.
+            s.passthrough = s.make_input_transparent();
+            if s.passthrough {
+                eprintln!("anilot: X11-подложка пропускает мышь сквозь себя (XShape)");
+            } else {
+                // Без XShape остаётся запасной путь: нажатие по подложке возвращает активность приложению (`on_click`).
+                unsafe { (s.f.select_input)(display, window, BUTTON_PRESS_MASK) };
+            }
             unsafe { (s.f.map)(display, window) };
             s.place(true);
             Ok(s)
+        }
+
+        /// Пустая область ввода (`ShapeInput`): окно не получает ни нажатий, ни движений мыши — они уходят окну ниже в
+        /// стопке. Раньше клик по видео, попавший на поднятую менеджером окон подложку, пропадал: подложка его
+        /// получала, а приложение — нет. `false` — XShape недоступен.
+        fn make_input_transparent(&self) -> bool {
+            let Some(shape) = &self.shape else { return false };
+            let (mut event_base, mut error_base) = (0, 0);
+            unsafe {
+                if (shape.query)(self.display, &mut event_base, &mut error_base) == 0 {
+                    return false;
+                }
+                // Ноль прямоугольников = пустая область; указатель не нулевой на всякий случай.
+                let mut none = [0i16; 4];
+                (shape.combine)(self.display, self.window, SHAPE_INPUT, 0, 0, none.as_mut_ptr() as *mut c_void, 0, SHAPE_SET, 0);
+                (self.f.flush)(self.display);
+            }
+            true
         }
 
         unsafe fn atom(&self, name: &[u8]) -> c_ulong {
@@ -805,29 +905,45 @@ mod x11 {
 
         /// Менеджер окон мог перевести подложку на весь экран или развернуть (так бывает, когда окно приложения
         /// уходит в полноэкранный режим и возвращается обратно): подложка перестаёт слушаться `XMoveResizeWindow` и
-        /// остаётся большой. Снимает эти состояния; `true` — что-то снято.
-        fn clear_wm_states(&mut self) -> bool {
-            let Some(states) = read_longs(&self.f, self.display, self.window, self.atoms.wm_state, 4 /* XA_ATOM */) else {
-                return false;
-            };
+        /// остаётся большой. Просит снять эти состояния и **ждёт ответа менеджера окон**: запрос асинхронный, WM
+        /// применяет его позже. Пока ответа нет, запрос не повторяется на каждом тике, а окно не трогается — иначе
+        /// наш `XMoveResizeWindow` и запоздалая реакция WM перебивают друг друга. Ответом считается исчезновение
+        /// состояния из `_NET_WM_STATE`.
+        fn clear_wm_states(&mut self) -> WmStates {
+            // Свойства нет совсем — состояний тоже нет.
+            let states = read_longs(&self.f, self.display, self.window, self.atoms.wm_state, 4 /* XA_ATOM */).unwrap_or_default();
             let has = |a: c_ulong| a != 0 && states.iter().any(|s| *s as c_ulong == a);
             let (full, vert, horz) = (self.atoms.wm_state_fullscreen, self.atoms.wm_state_max_vert, self.atoms.wm_state_max_horz);
-            let mut cleared = false;
+            let (full_on, max_on) = (has(full), has(vert) || has(horz));
+            if !full_on && !max_on {
+                // Либо снимать нечего, либо WM только что ответил на наш запрос.
+                let answered = self.wm_clear_at.take().is_some();
+                self.wm_clear_tries = 0;
+                return if answered { WmStates::Cleared } else { WmStates::Clean };
+            }
+            match clear_step(self.wm_clear_tries, self.wm_clear_at.map(|t| t.elapsed())) {
+                ClearStep::Wait => return WmStates::Pending,
+                ClearStep::Skip => return WmStates::Clean,
+                ClearStep::Send => {}
+            }
+            self.wm_clear_tries = self.wm_clear_tries.saturating_add(1);
+            self.wm_clear_at = Some(Instant::now());
             unsafe {
                 // `_NET_WM_STATE`: [действие (0 — убрать), свойство, второе свойство, источник (1 — приложение), 0].
-                if has(full) {
+                if full_on {
                     self.root_message(self.window, self.atoms.wm_state, [0, full as c_long, 0, 1, 0]);
-                    cleared = true;
                 }
-                if has(vert) || has(horz) {
+                if max_on {
                     self.root_message(self.window, self.atoms.wm_state, [0, vert as c_long, horz as c_long, 1, 0]);
-                    cleared = true;
                 }
-                if cleared {
-                    (self.f.flush)(self.display);
-                }
+                (self.f.flush)(self.display);
             }
-            cleared
+            // Исчерпав попытки, WM считаем глухим к запросу: размещение окна больше не блокируем.
+            if clear_exhausted(self.wm_clear_tries) {
+                WmStates::Clean
+            } else {
+                WmStates::Pending
+            }
         }
 
         /// Размер клиентской области родителя; `None` — узнать не удалось.
@@ -871,6 +987,12 @@ mod x11 {
         fn app_minimized(&self) -> bool {
             read_longs(&self.f, self.display, self.parent, self.atoms.wm_state, 4 /* XA_ATOM */)
                 .is_some_and(|states| states.iter().any(|s| *s as c_ulong == self.atoms.wm_state_hidden))
+        }
+
+        /// Окно приложения в полноэкранном режиме (`_NET_WM_STATE_FULLSCREEN`).
+        fn app_fullscreen(&self) -> bool {
+            read_longs(&self.f, self.display, self.parent, self.atoms.wm_state, 4 /* XA_ATOM */)
+                .is_some_and(|states| states.iter().any(|s| *s as c_ulong == self.atoms.wm_state_fullscreen))
         }
 
         /// Активирует окно (EWMH `_NET_ACTIVE_WINDOW`, источник — панель). Такой запрос менеджер окон не отклоняет, в отличие
@@ -922,7 +1044,10 @@ mod x11 {
             }
             // Подложка ниже приложения, но между ними чужие окна: приложение подняли поверх них. Чинить стоит, только если
             // приложение активно: иначе подъём приложения изменил бы порядок окон, который выбрал пользователь.
-            if video < app && self.active_window() != Some(self.parent) {
+            // В полном экране окно приложения закрывает весь экран, чужие окна между ним и подложкой не видны, а
+            // активации (`activate` окна видео и приложения) только дёргают фокус и подсветку под курсором: элементы
+            // управления начинали мигать. Чиним лишь тогда, когда подложка оказалась ВЫШЕ приложения и закрыла интерфейс.
+            if video < app && (self.active_window() != Some(self.parent) || self.app_fullscreen()) {
                 return;
             }
             // Окно приложения на другом рабочем столе: активация переключила бы рабочий стол пользователя.
@@ -1048,8 +1173,13 @@ mod x11 {
             if self.pump_events() {
                 self.on_click();
             }
-            if self.mode == Mode::Managed && self.clear_wm_states() {
-                self.placed = None; // положение применить заново
+            if self.mode == Mode::Managed {
+                match self.clear_wm_states() {
+                    // Ждём ответа менеджера окон: любое размещение сейчас он перетрёт собственным.
+                    WmStates::Pending => return,
+                    WmStates::Cleared => self.placed = None, // положение применить заново
+                    WmStates::Clean => {}
+                }
             }
             self.place(false);
             if self.mode == Mode::Managed {
@@ -1117,6 +1247,25 @@ mod x11 {
             assert_eq!(clamp_to_parent(Rect { x: 200, y: 100, w: 1920, h: 1080 }, 1280, 720), (1080, 620));
             // Вырожденные случаи не дают нулевого размера (X-сервер отвергает окно 0×0).
             assert_eq!(clamp_to_parent(Rect { x: 2000, y: 0, w: 100, h: 0 }, 1280, 720), (1, 1));
+        }
+
+        #[test]
+        fn wm_state_request_waits_for_the_reply() {
+            use std::time::Duration as D;
+            // Запроса ещё не было — отправляем.
+            assert_eq!(clear_step(0, None), ClearStep::Send);
+            // Только что отправили — ждём ответа, а не шлём заново на каждом тике.
+            assert_eq!(clear_step(1, Some(D::from_millis(16))), ClearStep::Wait);
+            assert_eq!(clear_step(1, Some(WM_REPLY_WAIT - D::from_millis(1))), ClearStep::Wait);
+            // Ответа нет дольше срока — повторяем.
+            assert_eq!(clear_step(1, Some(WM_REPLY_WAIT)), ClearStep::Send);
+            // Попытки исчерпаны: WM глухой, размещение не блокируем, повторяем редко.
+            let tries = WM_CLEAR_TRIES + 1;
+            assert!(clear_exhausted(tries));
+            assert_eq!(clear_step(tries, Some(D::from_millis(500))), ClearStep::Skip);
+            assert_eq!(clear_step(tries, Some(WM_CLEAR_RETRY)), ClearStep::Send);
+            // Последняя попытка с ожиданием ещё не считается исчерпанной.
+            assert!(!clear_exhausted(WM_CLEAR_TRIES));
         }
 
         #[test]

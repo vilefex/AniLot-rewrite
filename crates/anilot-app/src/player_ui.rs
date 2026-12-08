@@ -147,6 +147,10 @@ pub struct EmbeddedPlayer {
     /// Последнее движение мыши / нажатие клавиши (автоскрытие панели в полном экране).
     last_activity: Instant,
     ui_shown: bool,
+    /// Где мышь была при последнем событии движения. GPUI (и X11 при смене фокуса/стопки окон) шлёт `MouseMove` и
+    /// без реального сдвига: если считать каждое такое событие активностью, панель, спрятанная по таймеру,
+    /// тут же появлялась снова и пряталась опять — элементы управления «танцевали».
+    last_mouse: Option<gpui::Point<Pixels>>,
     /// Видео рисует GPU-рендерер (OpenGL): шейдеры доступны.
     gpu: bool,
     /// Пауза, с которой серия запускается (запасной вывод после отказа видеоплоскости продолжает серию на паузе). Пока
@@ -324,6 +328,7 @@ impl AniLotApp {
             fullscreen: false,
             last_activity: Instant::now(),
             ui_shown: true,
+            last_mouse: None,
             gpu: false,
             paused,
         });
@@ -581,6 +586,17 @@ impl AniLotApp {
         !std::mem::replace(&mut e.ui_shown, true)
     }
 
+    /// Мышь действительно сдвинулась (а не пришло повторное событие в той же точке). Запоминает позицию.
+    fn pointer_moved(&mut self, pos: gpui::Point<Pixels>) -> bool {
+        let Some(e) = &mut self.embedded else { return false };
+        let moved = match e.last_mouse {
+            Some(prev) => (f32::from(prev.x) - f32::from(pos.x)).abs() >= 1.0 || (f32::from(prev.y) - f32::from(pos.y)).abs() >= 1.0,
+            None => true,
+        };
+        e.last_mouse = Some(pos);
+        moved
+    }
+
     fn handle_player_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let shift = ev.keystroke.modifiers.shift;
         self.touch_player_ui();
@@ -688,8 +704,9 @@ impl AniLotApp {
             .when(!crate::plane_host::hole_active(), |d| d.bg(gpui::rgb(0x000000)))
             .overflow_hidden()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.handle_player_key(ev, window, cx)))
-            .on_mouse_move(cx.listener(|this, _: &MouseMoveEvent, _, cx| {
-                if this.touch_player_ui() {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                // Только реальное движение: повторные события в той же точке панель не возвращают.
+                if this.pointer_moved(ev.position) && this.touch_player_ui() {
                     cx.notify();
                 }
             }))
