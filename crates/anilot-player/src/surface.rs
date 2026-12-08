@@ -300,6 +300,40 @@ mod x11 {
         Pending,
         /// Менеджер окон ответил — состояния сняты, положение нужно применить заново.
         Cleared,
+        /// Окно приложения во весь экран, и менеджер окон сам сделал подложку полноэкранной: геометрией владеет он.
+        /// Состояние не снимается и положение не навязывается — иначе WM и мы бесконечно перебиваем друг друга.
+        Fullscreen,
+    }
+
+    /// Что делать при `VideoSurface::resize`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ResizeStep {
+        /// Ничего: прямоугольник тот же, окно уже стоит. Положение и стопку сверяет `sync` раз в 100 мс.
+        Skip,
+        /// Запомнить прямоугольник, но окну его не навязывать (геометрией владеет менеджер окон).
+        Remember,
+        /// Применить положение.
+        Place,
+    }
+
+    /// `resize` зовут при каждой раскладке интерфейса, а в полном экране кадры идут ~60 раз в секунду. Каждый
+    /// `XMoveResizeWindow` обычного окна — это `ConfigureRequest` менеджеру окон (Muffin/Mutter), и тот отвечает
+    /// синтетическим `ConfigureNotify`, даже когда ничего не изменилось: mpv на каждый такой ответ перестраивает
+    /// поверхность вывода, и видео дёргается. Поэтому повторять нужно только реальные изменения.
+    fn resize_step(prev: Rect, next: Rect, placed: bool, wm_fullscreen: bool) -> ResizeStep {
+        if prev == next && placed {
+            ResizeStep::Skip
+        } else if wm_fullscreen {
+            ResizeStep::Remember
+        } else {
+            ResizeStep::Place
+        }
+    }
+
+    /// Какие состояния подложки нужно снять: `(весь экран, развёрнуто)`. Пока приложение само на весь экран, полноэкранная
+    /// подложка нормальна — снимать её нельзя (иначе менеджер окон тут же вернёт состояние, а окно будет «плясать»).
+    fn states_to_clear(app_fullscreen: bool, video_fullscreen: bool, video_maximized: bool) -> (bool, bool) {
+        (video_fullscreen && !app_fullscreen, video_maximized)
     }
 
     /// Что делать с запросом на снятие состояний при очередном тике.
@@ -594,6 +628,8 @@ mod x11 {
         /// Сколько раз подряд окно подгонялось из-за расхождения с запрошенным положением и когда в последний раз.
         drift_fixes: u32,
         drift_at: Option<Instant>,
+        /// Менеджер окон держит подложку в полном экране вместе с приложением и сам задаёт её геометрию (`Mode::Managed`).
+        wm_fullscreen: bool,
         /// Запрос `clear_wm_states` ждёт ответа WM: время последней отправки и число отправок подряд.
         wm_clear_at: Option<Instant>,
         wm_clear_tries: u32,
@@ -673,6 +709,7 @@ mod x11 {
                 below_layer: false,
                 drift_fixes: 0,
                 drift_at: None,
+                wm_fullscreen: false,
                 wm_clear_at: None,
                 wm_clear_tries: 0,
                 shape: load_shape(),
@@ -909,13 +946,20 @@ mod x11 {
         /// применяет его позже. Пока ответа нет, запрос не повторяется на каждом тике, а окно не трогается — иначе
         /// наш `XMoveResizeWindow` и запоздалая реакция WM перебивают друг друга. Ответом считается исчезновение
         /// состояния из `_NET_WM_STATE`.
-        fn clear_wm_states(&mut self) -> WmStates {
+        fn clear_wm_states(&mut self, app_fullscreen: bool) -> WmStates {
             // Свойства нет совсем — состояний тоже нет.
             let states = read_longs(&self.f, self.display, self.window, self.atoms.wm_state, 4 /* XA_ATOM */).unwrap_or_default();
             let has = |a: c_ulong| a != 0 && states.iter().any(|s| *s as c_ulong == a);
             let (full, vert, horz) = (self.atoms.wm_state_fullscreen, self.atoms.wm_state_max_vert, self.atoms.wm_state_max_horz);
-            let (full_on, max_on) = (has(full), has(vert) || has(horz));
+            let video_full = has(full);
+            let (full_on, max_on) = states_to_clear(app_fullscreen, video_full, has(vert) || has(horz));
             if !full_on && !max_on {
+                // Приложение на весь экран, и подложка тоже: это нормально, геометрию ведёт менеджер окон.
+                if app_fullscreen && video_full {
+                    self.wm_clear_at = None;
+                    self.wm_clear_tries = 0;
+                    return WmStates::Fullscreen;
+                }
                 // Либо снимать нечего, либо WM только что ответил на наш запрос.
                 let answered = self.wm_clear_at.take().is_some();
                 self.wm_clear_tries = 0;
@@ -1160,8 +1204,11 @@ mod x11 {
         }
 
         fn resize(&mut self, r: Rect) {
+            let step = resize_step(self.rect, r, self.placed.is_some(), self.wm_fullscreen);
             self.rect = r;
-            self.place(true);
+            if step == ResizeStep::Place {
+                self.place(true);
+            }
         }
 
         /// Окно приложения могли передвинуть, перенести на другой рабочий стол или перестроить стопку без перерисовки
@@ -1174,14 +1221,27 @@ mod x11 {
                 self.on_click();
             }
             if self.mode == Mode::Managed {
-                match self.clear_wm_states() {
+                let app_fullscreen = self.app_fullscreen();
+                let was_fullscreen = self.wm_fullscreen;
+                let states = self.clear_wm_states(app_fullscreen);
+                self.wm_fullscreen = states == WmStates::Fullscreen;
+                match states {
                     // Ждём ответа менеджера окон: любое размещение сейчас он перетрёт собственным.
                     WmStates::Pending => return,
                     WmStates::Cleared => self.placed = None, // положение применить заново
-                    WmStates::Clean => {}
+                    WmStates::Clean => {
+                        // Подложка вышла из «полного экрана» сама: положение применить заново.
+                        if was_fullscreen {
+                            self.placed = None;
+                        }
+                    }
+                    WmStates::Fullscreen => {}
                 }
             }
-            self.place(false);
+            // В полном экране геометрию подложки ведёт менеджер окон: `XMoveResizeWindow` здесь только дёргает видео.
+            if !self.wm_fullscreen {
+                self.place(false);
+            }
             if self.mode == Mode::Managed {
                 // Подложка не должна оставаться активным окном: клавиатура плеера работает только в окне приложения.
                 if self.active_window() == Some(self.window) {
@@ -1266,6 +1326,31 @@ mod x11 {
             assert_eq!(clear_step(tries, Some(WM_CLEAR_RETRY)), ClearStep::Send);
             // Последняя попытка с ожиданием ещё не считается исчерпанной.
             assert!(!clear_exhausted(WM_CLEAR_TRIES));
+        }
+
+        #[test]
+        fn repeated_layout_does_not_touch_the_window() {
+            let r = Rect { x: 0, y: 0, w: 1920, h: 1080 };
+            // Тот же прямоугольник при каждой раскладке: окну ничего не отправляется.
+            assert_eq!(resize_step(r, r, true, false), ResizeStep::Skip);
+            assert_eq!(resize_step(r, r, true, true), ResizeStep::Skip);
+            // Окно ещё ни разу не ставили — ставим, даже если прямоугольник совпал.
+            assert_eq!(resize_step(r, r, false, false), ResizeStep::Place);
+            // Прямоугольник изменился.
+            let smaller = Rect { x: 0, y: 40, w: 1280, h: 720 };
+            assert_eq!(resize_step(r, smaller, true, false), ResizeStep::Place);
+            // Менеджер окон держит подложку в полном экране: размер только запоминаем.
+            assert_eq!(resize_step(r, smaller, true, true), ResizeStep::Remember);
+        }
+
+        #[test]
+        fn fullscreen_underlay_is_kept_while_app_is_fullscreen() {
+            // Приложение на весь экран: полноэкранную подложку не трогаем, развёрнутую — снимаем.
+            assert_eq!(states_to_clear(true, true, false), (false, false));
+            assert_eq!(states_to_clear(true, true, true), (false, true));
+            // Приложение вышло из полного экрана: подложка обязана вернуться к обычному размеру.
+            assert_eq!(states_to_clear(false, true, false), (true, false));
+            assert_eq!(states_to_clear(false, false, false), (false, false));
         }
 
         #[test]
