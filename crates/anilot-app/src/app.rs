@@ -1059,7 +1059,7 @@ impl gpui::Render for AniLotApp {
 
         let p = pal(cx);
         let mobile = host::is_mobile();
-        crate::plane_host::remember(window);
+        crate::plane_host::remember(window, cx);
         // Обложки, запрошенные в этом кадре (текущий экран), обгоняют хвост предыдущей очереди.
         self.backend.images.new_batch();
 

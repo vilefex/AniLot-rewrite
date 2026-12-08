@@ -46,6 +46,22 @@ pub trait VideoSurface {
     fn set_visible(&mut self, visible: bool);
 }
 
+/// Находит XID окна этого процесса (по `_NET_WM_PID` и заголовку) на X-сервере.
+///
+/// GPUI 0.2.x на X11 не реализует `HasWindowHandle` (`unimplemented!()` → паника), поэтому XID родителя
+/// приходится искать самим: GPUI выставляет окну `_NET_WM_PID` и `_NET_WM_NAME`. `Ok(None)` — окно пока не найдено.
+pub fn find_x11_window(pid: u32, title: &str) -> Result<Option<u64>> {
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android"), feature = "dynamic"))]
+    {
+        x11::find_window(pid, title)
+    }
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"), feature = "dynamic")))]
+    {
+        let _ = (pid, title);
+        Ok(None)
+    }
+}
+
 /// Создаёт нативную поверхность под окном. `Err(InvalidArgument)` — для этого родителя используется render API.
 pub fn create(parent: NativeParent, rect: Rect) -> Result<Box<dyn VideoSurface>> {
     match parent {
@@ -224,6 +240,101 @@ mod x11 {
         translate: unsafe extern "C" fn(Display, c_ulong, c_ulong, c_int, c_int, *mut c_int, *mut c_int, *mut c_ulong) -> c_int,
         query_tree: unsafe extern "C" fn(Display, c_ulong, *mut c_ulong, *mut c_ulong, *mut *mut c_ulong, *mut c_uint) -> c_int,
         free: unsafe extern "C" fn(*mut c_void) -> c_int,
+    }
+
+    /// Поиск окна процесса среди потомков корня (корень → рамка менеджера окон → клиентское окно).
+    pub fn find_window(pid: u32, title: &str) -> Result<Option<u64>> {
+        type GetProp = unsafe extern "C" fn(
+            Display, c_ulong, c_ulong, c_long, c_long, c_int, c_ulong, *mut c_ulong, *mut c_int, *mut c_ulong, *mut c_ulong, *mut *mut u8,
+        ) -> c_int;
+        let lib = unsafe { libloading::Library::new("libX11.so.6") }.map_err(|e| PlayerError::Io(format!("libX11: {e}")))?;
+        macro_rules! sym {
+            ($n:literal) => {
+                *unsafe { lib.get($n) }.map_err(|e| PlayerError::Io(format!("libX11: {e}")))?
+            };
+        }
+        let open: unsafe extern "C" fn(*const c_char) -> Display = sym!(b"XOpenDisplay\0");
+        let close: unsafe extern "C" fn(Display) -> c_int = sym!(b"XCloseDisplay\0");
+        let default_root: unsafe extern "C" fn(Display) -> c_ulong = sym!(b"XDefaultRootWindow\0");
+        let intern: unsafe extern "C" fn(Display, *const c_char, c_int) -> c_ulong = sym!(b"XInternAtom\0");
+        let get_prop: GetProp = sym!(b"XGetWindowProperty\0");
+        let query_tree: unsafe extern "C" fn(Display, c_ulong, *mut c_ulong, *mut c_ulong, *mut *mut c_ulong, *mut c_uint) -> c_int =
+            sym!(b"XQueryTree\0");
+        let free: unsafe extern "C" fn(*mut c_void) -> c_int = sym!(b"XFree\0");
+
+        let display = unsafe { open(std::ptr::null()) };
+        if display.is_null() {
+            return Err(PlayerError::Io("XOpenDisplay: нет подключения к X-серверу".into()));
+        }
+        let root = unsafe { default_root(display) };
+        let atom_pid = unsafe { intern(display, b"_NET_WM_PID\0".as_ptr() as *const c_char, 0) };
+        let atom_name = unsafe { intern(display, b"_NET_WM_NAME\0".as_ptr() as *const c_char, 0) };
+        let atom_utf8 = unsafe { intern(display, b"UTF8_STRING\0".as_ptr() as *const c_char, 0) };
+
+        // Читает свойство окна: (формат, байты). Для формата 32 данные лежат как `c_long`.
+        let prop = |w: c_ulong, atom: c_ulong, ty: c_ulong| -> Option<(c_int, Vec<u8>)> {
+            let (mut actual, mut fmt, mut n, mut after) = (0 as c_ulong, 0 as c_int, 0 as c_ulong, 0 as c_ulong);
+            let mut data: *mut u8 = std::ptr::null_mut();
+            let rc = unsafe { get_prop(display, w, atom, 0, 256, 0, ty, &mut actual, &mut fmt, &mut n, &mut after, &mut data) };
+            if rc != 0 || data.is_null() {
+                return None;
+            }
+            let unit = match fmt {
+                8 => 1,
+                16 => 2,
+                32 => std::mem::size_of::<c_long>(),
+                _ => 0,
+            };
+            let out = if actual == 0 || unit == 0 { None } else { Some((fmt, unsafe { std::slice::from_raw_parts(data, n as usize * unit) }.to_vec())) };
+            unsafe { free(data as *mut c_void) };
+            out
+        };
+        let pid_of = |w: c_ulong| -> Option<u32> {
+            let (fmt, b) = prop(w, atom_pid, 6 /* XA_CARDINAL */)?;
+            if fmt != 32 || b.len() < std::mem::size_of::<c_long>() {
+                return None;
+            }
+            let mut raw = [0u8; std::mem::size_of::<c_long>()];
+            raw.copy_from_slice(&b[..std::mem::size_of::<c_long>()]);
+            Some(c_long::from_ne_bytes(raw) as u32)
+        };
+        let name_of = |w: c_ulong| -> Option<String> {
+            let (_, b) = prop(w, atom_name, atom_utf8)?;
+            Some(String::from_utf8_lossy(&b).into_owned())
+        };
+
+        // Обход в ширину, глубина ≤ 4: менеджер окон оборачивает клиента в одну-две рамки.
+        let mut level = vec![root];
+        let mut any: Option<c_ulong> = None;
+        let mut exact: Option<c_ulong> = None;
+        'walk: for _ in 0..4 {
+            let mut next = Vec::new();
+            for w in level {
+                let (mut r, mut par, mut kids, mut n) = (0, 0, std::ptr::null_mut(), 0);
+                let ok = unsafe { query_tree(display, w, &mut r, &mut par, &mut kids, &mut n) };
+                if ok == 0 || kids.is_null() {
+                    continue;
+                }
+                let list: Vec<c_ulong> = unsafe { std::slice::from_raw_parts(kids, n as usize) }.to_vec();
+                unsafe { free(kids as *mut c_void) };
+                for k in list {
+                    if pid_of(k) == Some(pid) {
+                        any.get_or_insert(k);
+                        if name_of(k).as_deref() == Some(title) {
+                            exact = Some(k);
+                            break 'walk;
+                        }
+                    }
+                    next.push(k);
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            level = next;
+        }
+        unsafe { close(display) };
+        Ok(exact.or(any).map(|w| w as u64))
     }
 
     pub struct X11Surface {

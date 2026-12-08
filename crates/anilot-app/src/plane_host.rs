@@ -36,15 +36,23 @@ pub fn disable(reason: &str) {
     }
 }
 
+/// Сколько раз пробовали найти окно X11 (окно появляется не мгновенно; не дёргаем X-сервер бесконечно).
+static X11_TRIES: AtomicUsize = AtomicUsize::new(0);
+
 /// Запоминает родительское окно (вызывается из `render`, где есть `&Window`).
-pub fn remember(window: &Window) {
+pub fn remember(window: &Window, cx: &gpui::App) {
     let mut p = PARENT.lock().unwrap_or_else(|e| e.into_inner());
     if p.is_none() {
-        *p = native_parent(window);
+        *p = native_parent(window, cx);
     }
 }
 
-pub fn native_parent(window: &Window) -> Option<NativeParent> {
+pub fn native_parent(window: &Window, cx: &gpui::App) -> Option<NativeParent> {
+    // GPUI 0.2.x на X11 не реализует `HasWindowHandle` (`unimplemented!()` в x11/window.rs → паника «not implemented»),
+    // поэтому на X11 в `window_handle()` вообще не заходим, а XID окна ищем сами.
+    if cx.compositor_name() == "X11" {
+        return x11_parent();
+    }
     let wh = HasWindowHandle::window_handle(window).ok()?.as_raw();
     let dh = HasDisplayHandle::display_handle(window).ok()?.as_raw();
     match (wh, dh) {
@@ -56,6 +64,23 @@ pub fn native_parent(window: &Window) -> Option<NativeParent> {
         }
         (RawWindowHandle::AppKit(_), _) => Some(NativeParent::AppKit),
         _ => None,
+    }
+}
+
+/// XID окна приложения на X11: GPUI выставляет ему `_NET_WM_PID` и `_NET_WM_NAME`.
+fn x11_parent() -> Option<NativeParent> {
+    if X11_TRIES.fetch_add(1, Ordering::Relaxed) >= 120 {
+        return None;
+    }
+    match surface::find_x11_window(std::process::id(), "AniLot") {
+        Ok(Some(xid)) => Some(NativeParent::X11(xid)),
+        Ok(None) => None,
+        Err(e) => {
+            // libX11 недоступна — дальше пробовать бессмысленно, видео пойдёт через память.
+            X11_TRIES.store(usize::MAX / 2, Ordering::Relaxed);
+            eprintln!("anilot: XID окна X11 не определён ({e}); вывод видео через память");
+            None
+        }
     }
 }
 
