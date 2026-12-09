@@ -5,7 +5,7 @@ use std::io::Read;
 use std::time::Duration;
 
 pub const ANIXART_USER_AGENT: &str =
-    "AnixartApp/10.5-26101718 (Android 14; SDK 34; x86_64; OnePlus NE2210; ru)";
+    "AnixartApp/11 BETA 3-26111702 (Android 14; SDK 34; x86_64; OnePlus NE2210; ru)";
 pub const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
      (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
 

@@ -122,6 +122,17 @@ fn enc(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
+/// Заголовки одного запроса к API. `Sign` одноразовый, поэтому значения владеют строками.
+struct ApiHeaders(Vec<(&'static str, String)>);
+
+impl ApiHeaders {
+    /// Вызывает `f` с заголовками в виде среза, который принимают методы [`Http`].
+    fn with<R>(&self, f: impl FnOnce(&[(&str, &str)]) -> R) -> R {
+        let pairs: Vec<(&str, &str)> = self.0.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        f(pairs.as_slice())
+    }
+}
+
 impl AnixartClient {
     pub fn new(http: Http, alternative: bool) -> Self {
         let base = if alternative { BASE_URL_ALT } else { BASE_URL };
@@ -238,6 +249,24 @@ impl AnixartClient {
     /// и вход в аккаунт не ждали проверки зеркал. Блокирующий — вызывать в фоне.
     pub fn warm_up(&self) {
         let _ = self.pick_base();
+        self.refresh_toggles();
+    }
+
+    /// Подтягивает динамический `codecProfile` из `/config/toggles` — приложение делает это при старте,
+    /// а сервер ждёт значение в заголовке `X-Codec-Profile`. Ошибки не критичны: без профиля шлётся базовое значение.
+    pub fn refresh_toggles(&self) {
+        let query = [
+            ("version_code", super::sign::version_code().to_string()),
+            ("is_beta", super::sign::is_beta().to_string()),
+        ];
+        if let Ok(v) = self.get_value("/config/toggles", &query) {
+            let profile = v.get("codecProfile").and_then(|p| match p {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            });
+            super::sign::set_codec_profile(profile.as_deref());
+        }
     }
 
     /// Выполняет запрос и, если сервер недоступен (сеть, DNS, 5xx), пробует остальные зеркала.
@@ -291,8 +320,10 @@ impl AnixartClient {
         Err(last.unwrap_or_else(|| Error::msg("сервер недоступен")))
     }
 
-    fn headers() -> [(&'static str, &'static str); 2] {
-        [("User-Agent", ANIXART_USER_AGENT), ("Accept", "application/json")]
+    /// Заголовки мобильного клиента Anixart 11: `User-Agent`, `Sign`, `X-Media-Session`, `X-Codec-Profile`, `API-Version`.
+    /// `Sign` одноразовый и собирается на каждый запрос (см. [`super::sign`]).
+    fn headers() -> ApiHeaders {
+        ApiHeaders(super::sign::api_headers(ANIXART_USER_AGENT))
     }
 
     fn check(&self, resp: crate::http::Response) -> Result<Value> {
@@ -309,17 +340,17 @@ impl AnixartClient {
     }
 
     fn get_value(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
-        let resp = self.failover(|c| c.http.get_retry(&c.url(path, query), &Self::headers(), 1))?;
+        let resp = self.failover(|c| Self::headers().with(|h| c.http.get_retry(&c.url(path, query), h, 1)))?;
         self.check(resp)
     }
 
     fn post_value(&self, path: &str, body: &Value) -> Result<Value> {
-        let resp = self.failover(|c| c.http.post_json(&c.url(path, &[]), body, &Self::headers()))?;
+        let resp = self.failover(|c| Self::headers().with(|h| c.http.post_json(&c.url(path, &[]), body, h)))?;
         self.check(resp)
     }
 
     fn post_value_q(&self, path: &str, query: &[(&str, String)], body: &Value) -> Result<Value> {
-        let resp = self.failover(|c| c.http.post_json(&c.url(path, query), body, &Self::headers()))?;
+        let resp = self.failover(|c| Self::headers().with(|h| c.http.post_json(&c.url(path, query), body, h)))?;
         self.check(resp)
     }
 
@@ -364,11 +395,13 @@ impl AnixartClient {
         let mut code_one_hosts = Vec::new();
         let mut last_error = None;
         for base in bases {
-            let response = self.http.post_form(
-                &format!("{base}/auth/signIn"),
-                &[("login", login), ("password", password)],
-                &Self::headers(),
-            );
+            let response = Self::headers().with(|h| {
+                self.http.post_form(
+                    &format!("{base}/auth/signIn"),
+                    &[("login", login), ("password", password)],
+                    h,
+                )
+            });
 
             let response = match response {
                 Ok(response) => response,
@@ -454,7 +487,7 @@ impl AnixartClient {
     }
 
     fn post_form_value(&self, path: &str, form: &[(&str, &str)]) -> Result<Value> {
-        let resp = self.failover(|c| c.http.post_form(&c.url(path, &[]), form, &Self::headers()))?;
+        let resp = self.failover(|c| Self::headers().with(|h| c.http.post_form(&c.url(path, &[]), form, h)))?;
         self.check(resp)
     }
 
@@ -929,7 +962,7 @@ impl AnixartClient {
             return Ok(()); // внешних источников нет на сервере Anixart
         }
         let path = format!("/episode/watch/{release_id}/{source_id}/{position}");
-        let resp = self.failover(|c| c.http.post_json(&c.url(&path, &[]), &json!({}), &Self::headers()))?;
+        let resp = self.failover(|c| Self::headers().with(|h| c.http.post_json(&c.url(&path, &[]), &json!({}), h)))?;
         self.check(resp)?;
         Ok(())
     }
@@ -940,7 +973,7 @@ impl AnixartClient {
             return Ok(());
         }
         let path = format!("/episode/watch/{release_id}/{source_id}");
-        let resp = self.failover(|c| c.http.post_json(&c.url(&path, &[]), &json!({}), &Self::headers()))?;
+        let resp = self.failover(|c| Self::headers().with(|h| c.http.post_json(&c.url(&path, &[]), &json!({}), h)))?;
         self.check(resp)?;
         Ok(())
     }
@@ -950,7 +983,7 @@ impl AnixartClient {
             return Ok(());
         }
         let path = format!("/episode/unwatch/{release_id}/{source_id}/{position}");
-        let resp = self.failover(|c| c.http.post_json(&c.url(&path, &[]), &json!({}), &Self::headers()))?;
+        let resp = self.failover(|c| Self::headers().with(|h| c.http.post_json(&c.url(&path, &[]), &json!({}), h)))?;
         self.check(resp)?;
         Ok(())
     }
