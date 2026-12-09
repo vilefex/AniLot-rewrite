@@ -10,8 +10,9 @@
 //!   непосредственно под окном приложения;
 //! * Linux/X11 — окно на корне экрана (`libX11` загружается динамически), в стопке окон стоит под рамкой окна
 //!   приложения. Режим зависит от менеджера окон (`ANILOT_X11_UNDERLAY=managed|override`): `override_redirect` с
-//!   собственным Z-порядком — по умолчанию; обычное окно без рамки с `_NET_WM_STATE_BELOW` — для Mutter (GNOME,
-//!   Cinnamon, Budgie, Pantheon), который рисует override-redirect окна выше всех остальных;
+//!   собственным Z-порядком — по умолчанию; обычное окно без рамки — для Mutter/Muffin (GNOME, Cinnamon, Budgie,
+//!   Pantheon), который рисует override-redirect окна выше всех остальных: оно стоит в обычном слое сразу под окном
+//!   приложения (не в слое «снизу» — тогда оно оказалось бы под всеми окнами), порядок держит `sync`;
 //! * Wayland и macOS — окна нет: кадры идут через render API в [`crate::plane`].
 //!
 //! Положение окна считается относительно клиентской области родителя; [`VideoSurface::resize`] вызывается при
@@ -195,6 +196,7 @@ mod win32 {
 mod x11 {
     use super::*;
     use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void};
+    use std::time::{Duration, Instant};
 
     type Display = *mut c_void;
 
@@ -202,6 +204,11 @@ mod x11 {
     const CW_SIBLING: c_uint = 1 << 5;
     const CW_STACK_MODE: c_uint = 1 << 6;
     const STACK_BELOW: c_int = 1;
+
+    /// Не чаще этого интервала подложку возвращают на место (см. `X11Surface::keep_under_app`).
+    const RESTACK_RETRY: Duration = Duration::from_millis(400);
+    /// Сколько попыток подряд без результата, прежде чем признать, что менеджер окон порядок окон не меняет.
+    const RESTACK_ATTEMPTS: u32 = 3;
 
     #[repr(C)]
     struct SetWindowAttributes {
@@ -231,6 +238,31 @@ mod x11 {
         border_width: c_int,
         sibling: c_ulong,
         stack_mode: c_int,
+    }
+
+    /// `XClientMessageEvent` (формат 32); `XEvent` — объединение размером 24 `long`.
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct ClientMessageEvent {
+        kind: c_int,
+        serial: c_ulong,
+        send_event: c_int,
+        display: Display,
+        window: c_ulong,
+        message_type: c_ulong,
+        format: c_int,
+        data: [c_long; 5],
+    }
+
+    /// Атомы EWMH для слежения за стопкой окон (заполняются только в `Mode::Managed`).
+    #[derive(Clone, Copy, Default)]
+    struct Atoms {
+        client_list_stacking: c_ulong,
+        active_window: c_ulong,
+        current_desktop: c_ulong,
+        wm_state: c_ulong,
+        wm_state_hidden: c_ulong,
+        wm_state_below: c_ulong,
     }
 
     struct Fns {
@@ -351,9 +383,11 @@ mod x11 {
         /// `override_redirect` на корне, Z-порядок задаём сами (`XConfigureWindow` «ниже рамки приложения»).
         /// Работает там, где композитор уважает порядок окон X-сервера (KWin, xfwm4, Openbox, i3, без композитора).
         Override,
-        /// Обычное окно под управлением менеджера окон: без рамки, вне панели задач, `_NET_WM_STATE_BELOW`
-        /// (слой «снизу»). Нужен для Mutter (GNOME, Cinnamon, Budgie, Pantheon): он рисует ВСЕ override-redirect окна
-        /// выше любых обычных окон независимо от порядка в X-сервере — видео закрывало бы интерфейс целиком.
+        /// Обычное окно под управлением менеджера окон: без рамки, вне панели задач, в обычном слое. Стоит сразу под
+        /// окном приложения: порядок держит `X11Surface::keep_under_app` (слой «снизу» спрятал бы видео под ВСЕ окна,
+        /// и в прозрачной «дыре» интерфейса были бы видны чужие окна). Нужен для Mutter/Muffin (GNOME, Cinnamon,
+        /// Budgie, Pantheon): они рисуют ВСЕ override-redirect окна выше любых обычных окон независимо от порядка
+        /// в X-сервере — видео закрывало бы интерфейс целиком.
         Managed,
     }
 
@@ -406,6 +440,25 @@ mod x11 {
         Some(c_long::from_ne_bytes(raw))
     }
 
+    /// Читает массив `c_long` (свойство формата 32), например список окон `_NET_CLIENT_LIST_STACKING`.
+    fn read_longs(f: &Fns, display: Display, w: c_ulong, atom: c_ulong, ty: c_ulong) -> Option<Vec<c_long>> {
+        let (fmt, bytes) = read_prop(f, display, w, atom, ty)?;
+        if fmt != 32 {
+            return None;
+        }
+        let n = std::mem::size_of::<c_long>();
+        Some(
+            bytes
+                .chunks_exact(n)
+                .map(|chunk| {
+                    let mut raw = [0u8; std::mem::size_of::<c_long>()];
+                    raw.copy_from_slice(chunk);
+                    c_long::from_ne_bytes(raw)
+                })
+                .collect(),
+        )
+    }
+
     /// Имя менеджера окон (`_NET_SUPPORTING_WM_CHECK` → `_NET_WM_NAME`). `None` — менеджера окон нет или он не EWMH.
     fn wm_name(f: &Fns, display: Display, root: c_ulong) -> Option<String> {
         let atom = |name: &[u8], only_if_exists: c_int| unsafe { (f.intern)(display, name.as_ptr() as *const c_char, only_if_exists) };
@@ -438,6 +491,15 @@ mod x11 {
         placed: Option<(i32, i32, u32, u32)>,
         /// Рабочий стол, на котором мы поставили окно видео (только `Mode::Managed`).
         desktop: Option<c_long>,
+        /// Атомы EWMH для слежения за стопкой окон (`Mode::Managed`).
+        atoms: Atoms,
+        /// Окно приложения свёрнуто, подложка снята с экрана (`Mode::Managed`).
+        minimized: bool,
+        /// Время последней попытки вернуть подложку под окно приложения и число попыток подряд без результата.
+        restack_at: Option<Instant>,
+        restack_attempts: u32,
+        /// Запасной вариант: менеджер окон не меняет порядок окон — подложка уходит в слой «снизу».
+        below_layer: bool,
     }
 
     // Соединение Xlib используется только из потока интерфейса, в котором создано.
@@ -488,8 +550,26 @@ mod x11 {
                 attrs.override_redirect = 1;
                 unsafe { change_attrs(display, window, CW_OVERRIDE_REDIRECT, &mut attrs) };
             }
-            let mut s = Self { _lib: lib, display, window, root, parent: parent as c_ulong, f, visible: true, mode, rect: r, placed: None, desktop: None };
+            let mut s = Self {
+                _lib: lib,
+                display,
+                window,
+                root,
+                parent: parent as c_ulong,
+                f,
+                visible: true,
+                mode,
+                rect: r,
+                placed: None,
+                desktop: None,
+                atoms: Atoms::default(),
+                minimized: false,
+                restack_at: None,
+                restack_attempts: 0,
+                below_layer: false,
+            };
             if mode == Mode::Managed {
+                s.atoms = s.intern_atoms();
                 s.desktop = s.app_desktop();
                 unsafe { s.setup_managed(r) };
             }
@@ -521,18 +601,19 @@ mod x11 {
             const XA_WM_SIZE_HINTS: c_ulong = 41;
             const XA_WM_CLASS: c_ulong = 67;
 
-            // Обычный тип окна + слой «снизу»: приложение (слой «обычные») всегда выше, в том числе при активации и в
-            // полном экране. Вне панели задач, переключателя окон и обзора.
+            // Обычный тип окна в обычном слое: окно видео должно стоять в стопке сразу под окном приложения. Слой
+            // «снизу» (`_NET_WM_STATE_BELOW`) спрятал бы его под ВСЕ окна, и в прозрачной «дыре» интерфейса были бы
+            // видны чужие окна вместо видео. Порядок держит `keep_under_app`; слой «снизу» — только запасной вариант
+            // (`below_layer`). Вне панели задач, переключателя окон и обзора.
             self.set32(self.atom(b"_NET_WM_WINDOW_TYPE\0"), XA_ATOM, &[self.atom(b"_NET_WM_WINDOW_TYPE_NORMAL\0") as c_long]);
-            self.set32(
-                self.atom(b"_NET_WM_STATE\0"),
-                XA_ATOM,
-                &[
-                    self.atom(b"_NET_WM_STATE_BELOW\0") as c_long,
-                    self.atom(b"_NET_WM_STATE_SKIP_TASKBAR\0") as c_long,
-                    self.atom(b"_NET_WM_STATE_SKIP_PAGER\0") as c_long,
-                ],
-            );
+            let mut state = vec![
+                self.atom(b"_NET_WM_STATE_SKIP_TASKBAR\0") as c_long,
+                self.atom(b"_NET_WM_STATE_SKIP_PAGER\0") as c_long,
+            ];
+            if self.below_layer {
+                state.push(self.atom(b"_NET_WM_STATE_BELOW\0") as c_long);
+            }
+            self.set32(self.atom(b"_NET_WM_STATE\0"), XA_ATOM, &state);
             // Без рамки и заголовка (`_MOTIF_WM_HINTS`: flags = MWM_HINTS_DECORATIONS, decorations = 0).
             let motif = self.atom(b"_MOTIF_WM_HINTS\0");
             self.set32(motif, motif, &[2, 0, 0, 0, 0]);
@@ -600,6 +681,139 @@ mod x11 {
                     },
                 );
                 (self.f.send_event)(self.display, self.root, 0, SUBSTRUCTURE_NOTIFY_REDIRECT, event.as_mut_ptr() as *mut c_void);
+                (self.f.flush)(self.display);
+            }
+        }
+
+        /// Запрос менеджеру окон от имени панели: сообщение корню (EWMH), как у переключателей окон.
+        unsafe fn root_message(&self, window: c_ulong, message_type: c_ulong, data: [c_long; 5]) {
+            const CLIENT_MESSAGE: c_int = 33;
+            const SUBSTRUCTURE_NOTIFY_REDIRECT: c_long = (1 << 19) | (1 << 20);
+            // `XEvent` — объединение размером 24 `long`.
+            let mut event = [0 as c_long; 24];
+            std::ptr::write(
+                event.as_mut_ptr() as *mut ClientMessageEvent,
+                ClientMessageEvent { kind: CLIENT_MESSAGE, serial: 0, send_event: 1, display: self.display, window, message_type, format: 32, data },
+            );
+            (self.f.send_event)(self.display, self.root, 0, SUBSTRUCTURE_NOTIFY_REDIRECT, event.as_mut_ptr() as *mut c_void);
+        }
+
+        /// Атомы EWMH, нужные для слежения за стопкой окон.
+        fn intern_atoms(&self) -> Atoms {
+            unsafe {
+                Atoms {
+                    client_list_stacking: self.atom(b"_NET_CLIENT_LIST_STACKING\0"),
+                    active_window: self.atom(b"_NET_ACTIVE_WINDOW\0"),
+                    current_desktop: self.atom(b"_NET_CURRENT_DESKTOP\0"),
+                    wm_state: self.atom(b"_NET_WM_STATE\0"),
+                    wm_state_hidden: self.atom(b"_NET_WM_STATE_HIDDEN\0"),
+                    wm_state_below: self.atom(b"_NET_WM_STATE_BELOW\0"),
+                }
+            }
+        }
+
+        /// Окна под управлением менеджера в порядке стопки снизу вверх (`_NET_CLIENT_LIST_STACKING`).
+        fn client_stack(&self) -> Option<Vec<c_ulong>> {
+            let list = read_longs(&self.f, self.display, self.root, self.atoms.client_list_stacking, 33 /* XA_WINDOW */)?;
+            Some(list.into_iter().map(|w| w as c_ulong).collect())
+        }
+
+        /// Активное окно (`_NET_ACTIVE_WINDOW`).
+        fn active_window(&self) -> Option<c_ulong> {
+            let list = read_longs(&self.f, self.display, self.root, self.atoms.active_window, 33 /* XA_WINDOW */)?;
+            list.first().map(|w| *w as c_ulong)
+        }
+
+        /// Текущий рабочий стол (`_NET_CURRENT_DESKTOP`).
+        fn current_desktop(&self) -> Option<c_long> {
+            read_longs(&self.f, self.display, self.root, self.atoms.current_desktop, 6 /* XA_CARDINAL */)?.first().copied()
+        }
+
+        /// Окно приложения свёрнуто (`_NET_WM_STATE_HIDDEN`).
+        fn app_minimized(&self) -> bool {
+            read_longs(&self.f, self.display, self.parent, self.atoms.wm_state, 4 /* XA_ATOM */)
+                .is_some_and(|states| states.iter().any(|s| *s as c_ulong == self.atoms.wm_state_hidden))
+        }
+
+        /// Активирует окно (EWMH `_NET_ACTIVE_WINDOW`, источник — панель). Такой запрос менеджер окон не отклоняет, в отличие
+        /// от `XRaiseWindow`, который защита от кражи фокуса игнорирует; окно поднимается наверх стопки.
+        unsafe fn activate(&self, window: c_ulong) {
+            self.root_message(window, self.atoms.active_window, [2, 0, 0, 0, 0]);
+        }
+
+        /// Managed: держит окно видео в стопке сразу под окном приложения.
+        ///
+        /// Слой «снизу» не подходит: видео оказалось бы под ВСЕМИ окнами, и в прозрачной «дыре» интерфейса были бы
+        /// видны окна других программ. Поэтому окно видео стоит в обычном слое, а порядок восстанавливается здесь.
+        /// Mutter/Muffin не поддерживают `_NET_RESTACK_WINDOW` и игнорируют `sibling` в запросах конфигурации,
+        /// поэтому подложка поднимается наверх стопки, а следом наверх поднимается окно приложения — и подложка
+        /// оказывается ровно под ним. Это нужно, когда окно приложения вышло наверх поверх других окон (активация), а
+        /// подложка осталась ниже них.
+        fn keep_under_app(&mut self) {
+            let minimized = self.app_minimized();
+            // Окно приложения свёрнуто: подложку снимаем с экрана (иначе она осталась бы на рабочем столе), а поднимать
+            // ничего нельзя — активация развернула бы приложение.
+            if minimized != self.minimized {
+                self.minimized = minimized;
+                unsafe {
+                    if minimized {
+                        (self.f.unmap)(self.display, self.window);
+                    } else {
+                        // Скрывая окно, менеджер окон стирает его `_NET_WM_STATE`: свойства ставятся заново.
+                        self.setup_managed(self.rect);
+                        (self.f.map)(self.display, self.window);
+                    }
+                    (self.f.flush)(self.display);
+                }
+                if !minimized {
+                    self.place(true);
+                }
+            }
+            if minimized || self.below_layer {
+                return;
+            }
+            let Some(stack) = self.client_stack() else { return };
+            let position = |w: c_ulong| stack.iter().position(|x| *x == w);
+            let (Some(video), Some(app)) = (position(self.window), position(self.parent)) else { return };
+            if video + 1 == app {
+                self.restack_attempts = 0;
+                return;
+            }
+            if self.restack_at.is_some_and(|t| t.elapsed() < RESTACK_RETRY) {
+                return;
+            }
+            // Подложка ниже приложения, но между ними чужие окна: приложение подняли поверх них. Чинить стоит, только если
+            // приложение активно: иначе подъём приложения изменил бы порядок окон, который выбрал пользователь.
+            if video < app && self.active_window() != Some(self.parent) {
+                return;
+            }
+            // Окно приложения на другом рабочем столе: активация переключила бы рабочий стол пользователя.
+            if let (Some(d), Some(now)) = (self.desktop, self.current_desktop()) {
+                if d as u32 != u32::MAX && d as u32 != now as u32 {
+                    return;
+                }
+            }
+            if self.restack_attempts >= RESTACK_ATTEMPTS {
+                self.fall_back_to_below_layer();
+                return;
+            }
+            self.restack_attempts += 1;
+            self.restack_at = Some(Instant::now());
+            unsafe {
+                self.activate(self.window);
+                self.activate(self.parent);
+                (self.f.flush)(self.display);
+            }
+        }
+
+        /// Менеджер окон не подчиняется запросам порядка: подложка уходит в слой «снизу» (прежнее поведение) — интерфейс
+        /// хотя бы не пропадает под видео.
+        fn fall_back_to_below_layer(&mut self) {
+            self.below_layer = true;
+            eprintln!("anilot: менеджер окон не ставит подложку видео под окно приложения; подложка уходит в слой «снизу»");
+            unsafe {
+                // `_NET_WM_STATE`: [действие (1 — добавить), свойство, 0, источник (1 — приложение), 0].
+                self.root_message(self.window, self.atoms.wm_state, [1, self.atoms.wm_state_below as c_long, 0, 1, 0]);
                 (self.f.flush)(self.display);
             }
         }
@@ -684,6 +898,7 @@ mod x11 {
                         self.move_to_desktop(d);
                     }
                 }
+                self.keep_under_app();
             }
         }
 
@@ -691,6 +906,10 @@ mod x11 {
             self.visible = visible;
             unsafe {
                 if visible {
+                    if self.mode == Mode::Managed {
+                        // Скрывая окно, менеджер окон стирает его `_NET_WM_STATE` (вне панели задач): ставим заново.
+                        self.setup_managed(self.rect);
+                    }
                     (self.f.map)(self.display, self.window)
                 } else {
                     (self.f.unmap)(self.display, self.window)
