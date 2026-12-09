@@ -23,6 +23,8 @@ impl Global for Palette {}
 impl Palette {
     pub fn from_settings(s: &Settings) -> Self {
         let accent = rgb(s.accent);
+        // Акцентом может быть любой цвет — цвет текста на нём подбирается по яркости.
+        let on_accent = rgb(anilot_core::settings::on_accent_color(s.accent));
         match s.theme {
             Theme::Dark => Self {
                 bg: rgb(0x0B0B0D),
@@ -32,7 +34,7 @@ impl Palette {
                 text: rgb(0xF2F2F5),
                 muted: rgb(0x9A9AA6),
                 accent,
-                on_accent: rgb(0x111111),
+                on_accent,
                 danger: rgb(0xFF5A5F),
                 success: rgb(0x4CD38A),
             },
@@ -44,7 +46,7 @@ impl Palette {
                 text: rgb(0x16161A),
                 muted: rgb(0x6B6B78),
                 accent,
-                on_accent: rgb(0x111111),
+                on_accent,
                 danger: rgb(0xD93644),
                 success: rgb(0x1E9E62),
             },

@@ -10,7 +10,6 @@ struct SettingsView: View {
 
     var body: some View {
         let s = app.settings
-        let quality = s.preferredQuality == "auto" ? "авто" : "\(s.preferredQuality)p"
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
@@ -27,22 +26,14 @@ struct SettingsView: View {
                 }
                 .padding(14).aniCard()
 
-                GroupTitle("Основное")
+                // Семь разделов одним списком: всё, что относится к одной теме, лежит внутри раздела.
                 NavRow(icon: "person", title: "Аккаунт", subtitle: accounts == 0 ? "Вход и запомненные пароли" : "Запомнено аккаунтов: \(accounts)") { AccountSettings() }
-                NavRow(icon: "paintpalette", title: "Внешний вид", subtitle: "\(s.theme == "Light" ? "Светлая" : "Тёмная") тема, свой цвет акцента") { AppearanceSettings() }
-
-                GroupTitle("Просмотр")
-                NavRow(icon: "film", title: "Плеер", subtitle: "\(playerLabel(s.player)) · качество \(quality)") { PlayerSettings() }
-                NavRow(icon: "forward", title: "Воспроизведение", subtitle: "Источник, AniSkip, следующая серия") { BehaviorSettings() }
-
-                GroupTitle("Сервисы")
+                NavRow(icon: "paintpalette", title: "Внешний вид", subtitle: "\(s.theme == "Light" ? "Светлая" : "Тёмная") тема · акцент #\(String(format: "%06X", Int(s.accent) & 0xFFFFFF))") { AppearanceSettings() }
+                NavRow(icon: "film", title: "Воспроизведение", subtitle: "\(playerLabel(s.player)) · качество \(qualityLabel(s.preferredQuality))") { PlaybackSettings() }
+                NavRow(icon: "arrow.down.circle", title: "Загрузки", subtitle: "Качество: \(qualityLabel(s.downloadQuality)) · \(s.openDownloadsInSystemPlayer ? "«Открыть в…»" : "плеер из настроек")") { DownloadSettings() }
+                NavRow(icon: "network", title: "Сеть и кэш", subtitle: "Резервный адрес API, прокси, кэш обложек") { NetworkSettings() }
                 NavRow(icon: "cloud", title: "Shikimori", subtitle: shiki.nickname.map { "Подключён: \($0)" } ?? "Синхронизация списков") { ShikimoriSettings() }
-                NavRow(icon: "network", title: "Сеть и картинки", subtitle: "Резервный адрес API, прокси для обложек") { NetworkSettings() }
-
-                GroupTitle("Приложение")
-                NavRow(icon: "internaldrive", title: "Данные и кэш", subtitle: "Обложки, загрузки, история поиска") { DataSettings() }
-                NavRow(icon: "arrow.down.app", title: "Обновления", subtitle: "Установлена версия \(version)") { UpdateSettings() }
-                NavRow(icon: "info.circle", title: "О приложении", subtitle: "AniLot \(version)") { AboutSettings() }
+                NavRow(icon: "info.circle", title: "О приложении", subtitle: "AniLot \(version) · обновления") { AboutSettings() }
             }
             .padding(16)
         }
@@ -149,6 +140,7 @@ private struct AccountSettings: View {
 private struct AppearanceSettings: View {
     @EnvironmentObject var app: AppState
     @State private var hex = ""
+    @State private var custom = Color(hex: 0xFF8A1F)
     private let accents: [UInt32] = [0xFF8A1F, 0xE53935, 0xEC407A, 0x8E24AA, 0x3F51B5, 0x039BE5, 0x00ACC1, 0x43A047, 0xFFC107]
 
     var body: some View {
@@ -164,33 +156,52 @@ private struct AppearanceSettings: View {
                     ForEach(accents, id: \.self) { c in
                         Circle().fill(Color(hex: c)).frame(width: 36, height: 36)
                             .overlay(Circle().stroke(app.pal.text, lineWidth: Int64(c) == app.settings.accent ? 3 : 0))
-                            .onTapGesture { Task { await app.set("accent", String(c)); hex = String(format: "%06X", c) } }
+                            .onTapGesture { choose(c) }
                     }
                 }.padding(.vertical, 4)
             }
-            TextField("Свой цвет (HEX, RRGGBB)", text: $hex)
+            // Системный выбор цвета: палитра, спектр и ползунки — доступен абсолютно любой цвет.
+            ColorPicker("Свой цвет — палитра, спектр, ползунки", selection: $custom, supportsOpacity: false)
+                .padding(14).aniCard()
+            TextField("HEX, RRGGBB", text: $hex)
                 .textFieldStyle(.roundedBorder).textInputAutocapitalization(.characters).autocorrectionDisabled()
                 .onChange(of: hex) { v in
                     let clean = String(v.filter { $0.isHexDigit }.prefix(6)).uppercased()
                     if clean != v { hex = clean }
-                    if clean.count == 6, let n = UInt32(clean, radix: 16) { Task { await app.set("accent", String(n)) } }
+                    if clean.count == 6, let n = UInt32(clean, radix: 16), n != custom.rgbHex { custom = Color(hex: n) }
                 }
-            NoteText("Оранжевый #FF8A1F — основной цвет AniLot.")
+            Button("Вернуть оранжевый") { choose(0xFF8A1F) }.buttonStyle(AniButtonStyle(primary: false))
+            NoteText("Основной стиль AniLot — чёрный и оранжевый; акцентом может быть абсолютно любой цвет.")
         }
-        .onAppear { hex = String(format: "%06X", app.settings.accent) }
+        .onAppear {
+            custom = Color(hex: UInt32(app.settings.accent & 0xFFFFFF))
+            hex = String(format: "%06X", custom.rgbHex)
+        }
+        // Выбор цвета в системной палитре меняется непрерывно — сохраняем с небольшой задержкой.
+        .task(id: custom.rgbHex) {
+            let value = custom.rgbHex
+            hex = String(format: "%06X", value)
+            guard Int64(value) != app.settings.accent & 0xFFFFFF else { return }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if Task.isCancelled { return }
+            await app.set("accent", String(value))
+        }
     }
+
+    private func choose(_ c: UInt32) { custom = Color(hex: c) }
 }
 
 // ───────── Плеер, воспроизведение ─────────
 
+/// Плеер и качество просмотра — часть раздела «Воспроизведение».
 private struct PlayerSettings: View {
     @EnvironmentObject var app: AppState
-    private let qualities = ["1080", "720", "480", "360", "auto"]
+    private let qualities = qualityOptions
     private let speeds: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
 
     var body: some View {
-        SettingsPage(title: "Плеер") {
-            GroupTitle("Внешний плеер")
+        Group {
+            GroupTitle("Плеер")
             ForEach(playerOptions, id: \.0) { id, label in
                 Button {
                     Task { await app.set("player", jsonString(id)) }
@@ -204,16 +215,17 @@ private struct PlayerSettings: View {
             }
             NoteText("В приложении нет встроенного декодера: серия открывается в VLC, Outplayer, nPlayer или системном плеере.")
 
-            GroupTitle("Предпочитаемое качество")
+            GroupTitle("Качество просмотра")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(qualities, id: \.self) { q in
-                        Chip(title: q == "auto" ? "Авто" : "\(q)p", selected: app.settings.preferredQuality == q) {
+                        Chip(title: qualityLabel(q), selected: app.settings.preferredQuality == q) {
                             Task { await app.set("preferred_quality", jsonString(q)) }
                         }
                     }
                 }
             }
+            NoteText("Максимум — 2160p (4K). Если у серии нет выбранного качества, берётся ближайшее меньшее; «Авто» — лучшее из доступных.")
             GroupTitle("Скорость воспроизведения")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -226,13 +238,14 @@ private struct PlayerSettings: View {
     }
 }
 
+/// Серии, AniSkip и учёт прогресса — часть раздела «Воспроизведение».
 private struct BehaviorSettings: View {
     @EnvironmentObject var app: AppState
 
     var body: some View {
         let s = app.settings
-        SettingsPage(title: "Воспроизведение") {
-            GroupTitle("Серии")
+        Group {
+            GroupTitle("Серии и AniSkip")
             ToggleRow(title: "Запоминать озвучку и источник", value: s.rememberSource, key: "remember_source")
             ToggleRow(title: "Искать метки опенингов и эндингов (AniSkip)", value: s.aniskip, key: "aniskip")
             if s.aniskip { ToggleRow(title: "Показывать пропуск опенинга", value: s.autoSkip, key: "auto_skip") }
@@ -245,6 +258,46 @@ private struct BehaviorSettings: View {
     }
 }
 
+private struct PlaybackSettings: View {
+    var body: some View {
+        SettingsPage(title: "Воспроизведение") {
+            PlayerSettings()
+            BehaviorSettings()
+        }
+    }
+}
+
+// ───────── Загрузки ─────────
+
+private struct DownloadSettings: View {
+    @EnvironmentObject var app: AppState
+    @State private var size: Int64 = 0
+
+    var body: some View {
+        let s = app.settings
+        SettingsPage(title: "Загрузки") {
+            GroupTitle("Качество загрузки")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(["ask"] + qualityOptions, id: \.self) { q in
+                        Chip(title: qualityLabel(q), selected: s.downloadQuality == q) {
+                            Task { await app.set("download_quality", jsonString(q)) }
+                        }
+                    }
+                }
+            }
+            NoteText("«Спрашивать» — при каждой загрузке показывается список качеств, доступных у этой серии. Если выбранного качества нет, скачивается ближайшее меньшее; «Авто» — лучшее из доступных.")
+
+            GroupTitle("Скачанные серии")
+            ToggleRow(title: "Открывать через «Открыть в…»", value: s.openDownloadsInSystemPlayer, key: "open_downloads_in_system_player")
+            NoteText("В iOS нет единого плеера по умолчанию: скачанный файл передаётся системному меню «Открыть в…» со всеми установленными видеоплеерами (VLC, Infuse, nPlayer, Outplayer…). Выключите, чтобы использовать плеер из раздела «Воспроизведение».")
+            HStack { Text("Скачанные серии").foregroundStyle(app.pal.muted); Spacer(); Text(formatSize(size)).fontWeight(.semibold) }
+                .padding(14).aniCard()
+        }
+        .task { size = await Api.downloadsSize() }
+    }
+}
+
 // ───────── Сеть, данные ─────────
 
 private struct NetworkSettings: View {
@@ -252,7 +305,7 @@ private struct NetworkSettings: View {
     @State private var proxy = ""
 
     var body: some View {
-        SettingsPage(title: "Сеть и картинки") {
+        SettingsPage(title: "Сеть и кэш") {
             GroupTitle("Подключение к Anixart")
             ToggleRow(title: "Альтернативное подключение", value: app.settings.alternativeConnection, key: "alternative_connection")
             NoteText("Использует резервный адрес API. Включите, если приложение не может загрузить ленту или войти.")
@@ -262,6 +315,7 @@ private struct NetworkSettings: View {
                 .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .onChange(of: proxy) { v in Task { await app.set("image_proxy", jsonString(v.trimmingCharacters(in: .whitespaces))) } }
             NoteText("Обложки загружаются параллельно и сохраняются на устройстве в уменьшенном виде.")
+            DataSettings()
         }
         .onAppear { proxy = app.settings.imageProxy }
     }
@@ -275,7 +329,8 @@ private struct DataSettings: View {
     @State private var message: String?
 
     var body: some View {
-        SettingsPage(title: "Данные и кэш") {
+        Group {
+            GroupTitle("Кэш и данные")
             VStack(spacing: 8) {
                 stat("Кэш обложек", formatSize(cache))
                 stat("Скачанные серии", formatSize(downloads))
@@ -319,7 +374,8 @@ private struct UpdateSettings: View {
     @State private var error: String?
 
     var body: some View {
-        SettingsPage(title: "Обновления") {
+        Group {
+            GroupTitle("Обновления")
             Text("Установлена версия \(info?.current ?? "")").foregroundStyle(pal.muted)
             if let error {
                 Text(error).foregroundStyle(pal.danger)
@@ -362,6 +418,7 @@ private struct AboutSettings: View {
             Button("Исходный код") { Players.openURL("https://github.com/vilefex/AniLot-rewrite") }.buttonStyle(AniButtonStyle(primary: false))
             Button("Сообщить о проблеме") { Players.openURL("https://github.com/vilefex/AniLot-rewrite/issues") }.buttonStyle(AniButtonStyle(primary: false))
             NoteText("Иконки интерфейса — Lucide (ISC). Лицензия проекта — MIT.")
+            UpdateSettings()
         }
         .task { version = await Api.version() }
     }

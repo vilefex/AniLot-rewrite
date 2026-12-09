@@ -104,6 +104,42 @@ fun EpisodeDownloadButton(r: Release, source: Source, ep: Episode) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val job = DlState.job(r.id, source.id, ep.position)
+    var resolving by remember { mutableStateOf(false) }
+    var qualities by remember { mutableStateOf<List<String>?>(null) }
+
+    suspend fun enqueue(quality: String) {
+        try {
+            val queued = Api.downloadEnqueue(r, source, ep, quality)
+            toast(ctx, if (queued) "Серия поставлена в очередь" else "Эта серия уже скачана или в очереди")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            toast(ctx, e.message)
+        }
+    }
+
+    /** Постоянное качество из настроек — качаем сразу; «Спрашивать» — показываем качества, доступные у этой серии. */
+    fun startDownload() {
+        scope.launch {
+            val fixed = Prefs.settings.downloadQuality
+            if (fixed.isNotBlank() && fixed != "ask") {
+                enqueue(fixed)
+                return@launch
+            }
+            resolving = true
+            try {
+                val target = Api.episodeTarget(r.id, source.id, ep.position)
+                qualities = downloadQualityOptions(Api.resolve(target.url.ifBlank { ep.url }))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast(ctx, e.message)
+            } finally {
+                resolving = false
+            }
+        }
+    }
+
     when {
         DlState.isDownloaded(r.id, source.id, ep.position) ->
             Icon(Icons.Filled.CheckCircle, "Скачано", tint = pal.success, modifier = Modifier.padding(start = 8.dp).size(24.dp))
@@ -117,18 +153,27 @@ fun EpisodeDownloadButton(r: Release, source: Source, ep: Episode) {
                 Icon(Icons.Filled.Close, "Отменить", modifier = Modifier.size(12.dp))
             }
         }
-        else -> IconButton(onClick = {
-            scope.launch {
-                try {
-                    val queued = Api.downloadEnqueue(r, source, ep)
-                    toast(ctx, if (queued) "Серия поставлена в очередь" else "Эта серия уже скачана или в очереди")
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    toast(ctx, e.message)
+        resolving -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
+        else -> IconButton(onClick = { startDownload() }) { Icon(Icons.Filled.Download, "Скачать", tint = pal.muted) }
+    }
+
+    qualities?.let { list ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { qualities = null },
+            confirmButton = { TextButton(onClick = { qualities = null }) { Text("Отмена") } },
+            title = { Text("Качество загрузки") },
+            text = {
+                Column {
+                    Text(ep.displayName, fontSize = 12.sp, color = pal.muted, modifier = Modifier.padding(bottom = 8.dp))
+                    list.forEach { q ->
+                        TextButton(onClick = { qualities = null; scope.launch { enqueue(q) } }) { Text(qualityLabel(q)) }
+                    }
+                    Text("Постоянное качество можно задать в Настройки → Загрузки.", fontSize = 12.sp, color = pal.muted, modifier = Modifier.padding(top = 8.dp))
                 }
-            }
-        }) { Icon(Icons.Filled.Download, "Скачать", tint = pal.muted) }
+            },
+        )
     }
 }
 
@@ -217,7 +262,7 @@ private fun DownloadsContent(onOpen: (Long) -> Unit, showTitle: Boolean) {
                                 Text(formatSize(d.size), fontSize = 11.sp, color = pal.muted)
                             }
                             IconButton(onClick = {
-                                Players.launch(ctx, ResolvedMedia(), d.path, "${d.releaseTitle} — ${d.episodeName}", Prefs.settings.player)
+                                Players.openDownloaded(ctx, d.path, "${d.releaseTitle} — ${d.episodeName}")
                             }) { Icon(Icons.Filled.PlayArrow, "Смотреть", tint = pal.accent) }
                             IconButton(onClick = { scope.launch { Api.downloadRemove(d.path); DlState.refreshFiles() } }) {
                                 Icon(Icons.Filled.Delete, "Удалить", tint = pal.muted)

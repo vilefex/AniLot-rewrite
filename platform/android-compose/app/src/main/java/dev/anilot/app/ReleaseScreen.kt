@@ -167,11 +167,15 @@ private fun ReleaseBody(r: Release, onOpen: (Long) -> Unit) {
     }
 
     fun startPlayer(media: ResolvedMedia, url: String, ep: Episode, markers: SkipMarkers?) {
-        if (Prefs.settings.player == "Builtin") { startBuiltin(media, url, ep, markers); return }
+        // Скачанная серия открывается плеером по умолчанию из системы (если это включено в настройках).
+        val systemLocal = url.startsWith("/") && Prefs.settings.openDownloadsInSystemPlayer
+        if (!systemLocal && Prefs.settings.player == "Builtin") { startBuiltin(media, url, ep, markers); return }
         // AniSkip: опенинг в самом начале серии — сразу перематываем на его конец (как автопропуск на desktop).
         val start = markers?.takeIf { Prefs.settings.autoSkip }?.opening
             ?.takeIf { it.size == 2 && it[0] < 10.0 }?.get(1) ?: 0.0
-        Players.launch(ctx, media, url, "${r.title} — ${ep.displayName}", Prefs.settings.player, start)
+        val title = "${r.title} — ${ep.displayName}"
+        if (systemLocal) Players.playDownloaded(ctx, url, title, start)
+        else Players.launch(ctx, media, url, title, Prefs.settings.player, start)
         val s = source ?: return
         if (Prefs.settings.markWatched && Auth.authorized) {
             scope.launch {

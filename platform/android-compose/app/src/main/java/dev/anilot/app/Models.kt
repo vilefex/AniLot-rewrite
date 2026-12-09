@@ -214,6 +214,10 @@ data class AppSettings(
     val accent: Long = 0xFF8A1F,
     val player: String = "Mpv",
     val preferredQuality: String = "1080",
+    /** `ask` — спрашивать при каждой загрузке, иначе `auto` или число (`2160`, `1080`…). */
+    val downloadQuality: String = "ask",
+    /** Открывать скачанные серии плеером, выбранным в системе по умолчанию. */
+    val openDownloadsInSystemPlayer: Boolean = true,
     val playbackSpeed: Double = 1.0,
     val autoNext: Boolean = true,
     val rememberSource: Boolean = true,
@@ -366,3 +370,21 @@ data class UpdateInfo(
     val assetUrl: String? = null,
     val assetName: String? = null,
 )
+
+// ───── Качество ─────
+
+/** Качества для настроек, от лучшего к худшему; «auto» — лучшее из доступных. */
+val QUALITIES = listOf("2160", "1440", "1080", "720", "480", "360", "auto")
+
+fun qualityLabel(q: String): String = when (val n = q.trim().trimEnd('p')) {
+    "auto", "" -> "Авто"
+    "ask" -> "Спрашивать"
+    "2160" -> "2160p (4K)"
+    "1440" -> "1440p (2K)"
+    else -> "${n}p"
+}
+
+/** Качества, которые реально есть у серии, для окна выбора качества загрузки. */
+fun downloadQualityOptions(media: ResolvedMedia): List<String> =
+    media.variants.map { it.label }.filter { it != "auto" && it != "file" }.distinct()
+        .sortedByDescending { it.trimEnd('p').toIntOrNull() ?: 0 } + "auto"

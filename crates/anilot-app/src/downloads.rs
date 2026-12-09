@@ -40,6 +40,27 @@ pub struct DownloadRequest {
     pub media: Option<ResolvedMedia>,
 }
 
+/// Загрузка, которая ждёт выбора качества (в настройках «Загрузки» стоит «Спрашивать»).
+pub struct DownloadPick {
+    pub req: DownloadRequest,
+    /// Доступные качества; `None` — потоки серии ещё определяются.
+    pub variants: Option<Vec<String>>,
+    pub error: Option<String>,
+}
+
+/// Качества потока для списка выбора: от лучшего к худшему, «auto» (лучшее из доступных) — последним.
+fn quality_labels(media: &ResolvedMedia) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for v in &media.variants {
+        if v.label != "file" && v.label != "auto" && !labels.contains(&v.label) {
+            labels.push(v.label.clone());
+        }
+    }
+    labels.sort_by_key(|l| std::cmp::Reverse(sources::quality_value(l)));
+    labels.push("auto".to_string());
+    labels
+}
+
 #[derive(Clone)]
 pub enum Phase {
     Queued,
@@ -220,6 +241,104 @@ impl AniLotApp {
         cx.notify();
     }
 
+    /// Точка входа для кнопок «Скачать»: если в настройках выбрано конкретное качество — сразу ставит
+    /// серию в очередь, иначе показывает окно выбора качества среди тех, что есть у этой серии.
+    pub fn request_download(&mut self, mut req: DownloadRequest, cx: &mut Context<Self>) {
+        let (rid, sid, pos) = (req.release_id, req.source_id, req.episode.position);
+        if let Some(q) = anilot_core::settings::download_quality_choice(&self.settings) {
+            req.quality = q;
+            self.enqueue_download(req, cx);
+            return;
+        }
+        if self.is_downloaded(rid, sid, pos) || self.active_job(rid, sid, pos).is_some() {
+            // Тост «уже скачана / уже загружается» покажет enqueue_download.
+            self.enqueue_download(req, cx);
+            return;
+        }
+        if let Some(media) = &req.media {
+            let variants = quality_labels(media);
+            self.download_pick = Some(DownloadPick { req, variants: Some(variants), error: None });
+            cx.notify();
+            return;
+        }
+        self.download_pick = Some(DownloadPick { req: req.clone(), variants: None, error: None });
+        cx.notify();
+        let lookup = req;
+        self.bg(
+            cx,
+            move |b| -> Result<ResolvedMedia, String> {
+                let target = b.client().episode_target(lookup.release_id, lookup.source_id, lookup.episode.position).map_err(|e| e.to_string())?;
+                let url = if target.url.is_empty() { lookup.episode.url.clone() } else { target.url };
+                sources::resolve(&b.http, &url).map_err(|e| e.to_string())
+            },
+            move |this, result, _| {
+                let Some(pick) = this.download_pick.as_mut() else { return };
+                if pick.req.release_id != rid || pick.req.source_id != sid || pick.req.episode.position != pos {
+                    return;
+                }
+                match result {
+                    Ok(media) => {
+                        pick.variants = Some(quality_labels(&media));
+                        pick.req.media = Some(media);
+                    }
+                    Err(e) => pick.error = Some(e),
+                }
+            },
+        );
+    }
+
+    /// Пользователь выбрал качество в окне выбора.
+    pub fn confirm_download_quality(&mut self, quality: String, cx: &mut Context<Self>) {
+        let Some(pick) = self.download_pick.take() else { return };
+        let mut req = pick.req;
+        req.quality = quality;
+        self.enqueue_download(req, cx);
+    }
+
+    /// Окно выбора качества поверх текущего экрана.
+    pub fn render_download_pick(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal(cx);
+        let pick = self.download_pick.as_ref()?;
+        let title = format!("{} — {}", pick.req.release_title, pick.req.episode.display_name());
+        let mut card = theme::card(&p).w_full().max_w(px(420.)).flex().flex_col().gap_3()
+            .child(div().text_lg().font_weight(gpui::FontWeight::BOLD).child("Качество загрузки"))
+            .child(theme::muted(title, &p));
+        match (&pick.variants, &pick.error) {
+            (_, Some(e)) => card = card.child(div().text_sm().text_color(p.danger).child(e.clone())),
+            (None, None) => card = card.child(theme::muted("Определяем доступные качества…", &p)),
+            (Some(variants), None) => {
+                let mut chips = div().flex().flex_wrap().gap_2();
+                for (i, q) in variants.iter().enumerate() {
+                    let value = q.clone();
+                    chips = chips.child(
+                        theme::chip(("dl-q", i), anilot_core::settings::quality_label(q), false, &p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.confirm_download_quality(value.clone(), cx))),
+                    );
+                }
+                card = card.child(chips).child(theme::muted("Постоянное качество можно задать в Настройки → Загрузки.", &p));
+            }
+        }
+        card = card.child(theme::button("dl-q-cancel", "Отмена", &p, false).on_click(cx.listener(|this, _, _, cx| {
+            this.download_pick = None;
+            cx.notify();
+        })));
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px_4()
+                .bg(gpui::Rgba { r: 0.0, g: 0.0, b: 0.0, a: 0.6 })
+                .occlude()
+                .child(card)
+                .into_any_element(),
+        )
+    }
+
     /// Поставить на загрузку серию из списка серий (поток определяется в фоне).
     pub fn download_episode(&mut self, index: usize, cx: &mut Context<Self>) {
         let req = {
@@ -237,7 +356,7 @@ impl AniLotApp {
                 media: None,
             }
         };
-        self.enqueue_download(req, cx);
+        self.request_download(req, cx);
     }
 
     /// Отмена: ждущая в очереди серия убирается сразу, идущая — останавливается потоком.

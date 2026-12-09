@@ -70,6 +70,48 @@ fn system_target(url: &str) -> String {
     }
 }
 
+/// Команда ОС «открыть файл программой по умолчанию».
+#[cfg(target_os = "windows")]
+fn system_open_command(path: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("rundll32");
+    cmd.arg("url.dll,FileProtocolHandler").arg(path);
+    // Без мигающего окна консоли.
+    cmd.creation_flags(0x0800_0000);
+    cmd
+}
+
+#[cfg(target_os = "macos")]
+fn system_open_command(path: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new("open");
+    cmd.arg(path);
+    cmd
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn system_open_command(path: &str) -> std::process::Command {
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(path);
+    cmd
+}
+
+/// Открывает скачанный файл в приложении, которое система назначила для видео по умолчанию
+/// (Windows — «Открыть с помощью → Всегда», macOS — «Программа по умолчанию», Linux — `xdg-open`).
+pub fn open_with_system_default(path: &str) -> Result<(), String> {
+    use std::process::Stdio;
+    let mut child = system_open_command(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("не удалось открыть файл в системном плеере: {e}"))?;
+    // Дожидаемся завершения помощника ОС в отдельном потоке, чтобы не оставлять «зомби»-процессов.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 fn header(media: &ResolvedMedia, name: &str) -> Option<String> {
     media.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.clone())
 }

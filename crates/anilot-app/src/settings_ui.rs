@@ -3,10 +3,10 @@
 use crate::app::*;
 use crate::backend::format_size;
 use crate::theme::{self, pal};
-use anilot_core::settings::{self, DefaultPlayer, Theme};
+use anilot_core::settings::{self, quality_label, DefaultPlayer, Theme, QUALITIES};
 use anilot_core::shikimori::{self, Shikimori};
 use anilot_core::{download, update, APP_VERSION};
-use gpui::{div, prelude::*, px, rgb, AnyElement, App, Context, ElementId, Rgba, SharedString};
+use gpui::{div, prelude::*, px, rgb, AnyElement, App, Context, ElementId, MouseMoveEvent, Rgba, SharedString};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,6 +27,29 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> u32 {
     };
     let to = |v: f32| ((v + m) * 255.0).round() as u32;
     (to(r) << 16) | (to(g) << 8) | to(b)
+}
+
+/// `0xRRGGBB` → (оттенок 0–360, насыщенность 0–1, яркость 0–1).
+pub(crate) fn rgb_to_hsl(c: u32) -> (f32, f32, f32) {
+    let r = ((c >> 16) & 0xFF) as f32 / 255.0;
+    let g = ((c >> 8) & 0xFF) as f32 / 255.0;
+    let b = (c & 0xFF) as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs());
+    let h = if (max - r).abs() < 1e-6 {
+        60.0 * (((g - b) / d) % 6.0)
+    } else if (max - g).abs() < 1e-6 {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (if h < 0.0 { h + 360.0 } else { h }, s.clamp(0.0, 1.0), l)
 }
 
 impl AniLotApp {
@@ -157,40 +180,36 @@ impl AniLotApp {
             ).child(action.flex_shrink_0()),
         );
 
-        // Основное
-        col = col.child(self.group_title("Основное", cx));
+        // Семь разделов одним списком: всё, что относится к одной теме, лежит внутри раздела.
         let acc_sub = match self.saved_accounts.len() {
             0 => "Вход и запомненные пароли".to_string(),
             n => format!("Запомнено аккаунтов: {n}"),
         };
         col = col.child(self.nav_row("nav-account", "👤", "Аккаунт", acc_sub, Screen::SettingsAccount, cx));
-        let look = format!("{} тема, свой цвет акцента", if self.settings.theme == Theme::Dark { "Тёмная" } else { "Светлая" });
+
+        let look = format!("{} тема · акцент #{:06X}", if self.settings.theme == Theme::Dark { "Тёмная" } else { "Светлая" }, self.settings.accent & 0xFFFFFF);
         col = col.child(self.nav_row("nav-look", "🎨", "Внешний вид", look, Screen::Appearance, cx));
 
-        // Просмотр
-        col = col.child(self.group_title("Просмотр", cx));
-        let quality = if self.settings.preferred_quality == "auto" { "авто".to_string() } else { format!("{}p", self.settings.preferred_quality) };
-        col = col.child(self.nav_row("nav-play", "🎬", "Плеер", format!("{} · качество {quality}", self.settings.player.label()), Screen::PlaybackSettings, cx));
-        col = col.child(self.nav_row("nav-behavior", "⏭", "Воспроизведение", "Источник, AniSkip, следующая серия".into(), Screen::SettingsBehavior, cx));
+        let play = format!("{} · качество {}", self.settings.player.label(), quality_label(&self.settings.preferred_quality));
+        col = col.child(self.nav_row("nav-play", "🎬", "Воспроизведение", play, Screen::PlaybackSettings, cx));
 
-        // Сервисы
-        col = col.child(self.group_title("Сервисы", cx));
+        let dl = format!(
+            "Качество: {} · {}",
+            quality_label(&self.settings.download_quality),
+            if self.settings.open_downloads_in_system_player { "плеер по умолчанию" } else { "плеер из настроек" }
+        );
+        col = col.child(self.nav_row("nav-dl", "📥", "Загрузки", dl, Screen::SettingsDownloads, cx));
+
+        col = col.child(self.nav_row("nav-net", "🌐", "Сеть и кэш", "Резервный адрес API, прокси, кэш обложек".into(), Screen::SettingsNetwork, cx));
+
         let shiki = self.shikimori(cx, "", "").nickname().map(|n| format!("Подключён: {n}")).unwrap_or_else(|| "Синхронизация списков".into());
         col = col.child(self.nav_row("nav-shiki", "🔄", "Shikimori", shiki, Screen::Shikimori, cx));
-        col = col.child(self.nav_row("nav-net", "🌐", "Сеть и картинки", "Резервный адрес API, прокси для обложек".into(), Screen::SettingsNetwork, cx));
 
-        // Приложение
-        col = col.child(self.group_title("Приложение", cx));
-        col = col.child(self.nav_row("nav-data", "💾", "Данные и кэш", "Обложки, загрузки, история поиска".into(), Screen::SettingsData, cx));
-        // Раздел обновлений показываем только если сборка знает, где искать релизы.
-        if update::update_repo().is_some() {
-            let sub = match &self.update {
-                Some(Ok(info)) if info.is_newer => format!("Доступна версия {}", info.tag),
-                _ => format!("Установлена версия {APP_VERSION}"),
-            };
-            col = col.child(self.nav_row("nav-upd", "⬇", "Обновления", sub, Screen::SettingsUpdates, cx));
-        }
-        col = col.child(self.nav_row("nav-about", "ℹ", "О приложении", format!("AniLot {APP_VERSION}"), Screen::SettingsAbout, cx));
+        let about = match &self.update {
+            Some(Ok(info)) if info.is_newer => format!("Доступна версия {}", info.tag),
+            _ => format!("AniLot {APP_VERSION}{}", if update::update_repo().is_some() { " · обновления" } else { "" }),
+        };
+        col = col.child(self.nav_row("nav-about", "ℹ", "О приложении", about, Screen::SettingsAbout, cx));
         col.into_any_element()
     }
 
@@ -242,12 +261,13 @@ impl AniLotApp {
         col.into_any_element()
     }
 
-    // ───────────────────────── Воспроизведение ─────────────────────────
+    // ───────────────────────── Серии, AniSkip, прогресс ─────────────────────────
 
-    pub fn render_settings_behavior(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// Серии, AniSkip и учёт прогресса — часть раздела «Воспроизведение».
+    fn behavior_blocks(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let s = self.settings.clone();
-        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Воспроизведение", cx));
+        let mut col = div().flex().flex_col().gap_2();
 
         col = col.child(self.group_title("Серии", cx));
         col = col.child(self.toggle_row("t-remember", "Запоминать озвучку и источник", s.remember_source, cx, |t| t.settings.remember_source = !t.settings.remember_source));
@@ -272,13 +292,13 @@ impl AniLotApp {
                     )),
             );
         }
-        col.into_any_element()
+        col
     }
 
     // ───────────────────────── Сеть ─────────────────────────
 
     pub fn render_settings_network(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Сеть и картинки", cx));
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Сеть и кэш", cx));
         col = col.child(self.group_title("Подключение к Anixart", cx));
         let alt = self.settings.alternative_connection;
         col = col.child(self.toggle_row("alt-conn", "Альтернативное подключение", alt, cx, |this| this.settings.alternative_connection = !this.settings.alternative_connection));
@@ -288,16 +308,18 @@ impl AniLotApp {
         let proxy = self.settings.image_proxy_enabled;
         col = col.child(self.toggle_row("img-proxy", "Прокси, если CDN обложек недоступен", proxy, cx, |this| this.settings.image_proxy_enabled = !this.settings.image_proxy_enabled));
         col = col.child(self.note("Обложки загружаются параллельно и сохраняются на устройстве в уменьшенном виде, поэтому лента открывается быстро, а повторные просмотры не требуют сети. Прокси подключается только если основной адрес не отвечает.", cx));
+        col = col.child(self.data_blocks(cx));
         col.into_any_element()
     }
 
     // ───────────────────────── Данные ─────────────────────────
 
-    pub fn render_settings_data(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// Кэш и очистка — часть раздела «Сеть и кэш».
+    fn data_blocks(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let cache_size = dir_size(&self.backend.image_dir());
         let dl = download::total_size(&self.backend.storage);
-        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Данные и кэш", cx));
+        let mut col = div().flex().flex_col().gap_2().child(self.group_title("Кэш и данные", cx));
         col = col.child(
             theme::card(&p).flex().flex_col().gap_2()
                 .child(stat_line("Кэш обложек", format_size(cache_size), &p))
@@ -320,14 +342,15 @@ impl AniLotApp {
                 }))),
         );
         col = col.child(self.note("Скачанные серии удаляются на вкладке «Загрузки».", cx));
-        col.into_any_element()
+        col
     }
 
     // ───────────────────────── Обновления ─────────────────────────
 
-    pub fn render_settings_updates(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// Проверка обновлений — часть раздела «О приложении».
+    fn updates_blocks(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
-        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Обновления", cx));
+        let mut col = div().flex().flex_col().gap_2().child(self.group_title("Обновления", cx));
         let mut upd = div().flex().flex_col().gap_2().child(theme::muted(format!("Установлена версия {APP_VERSION}"), &p));
         match &self.update {
             Some(Ok(info)) => {
@@ -350,7 +373,7 @@ impl AniLotApp {
             upd = upd.child(theme::muted(format!("Последняя проверка: {}", ago(self.settings.last_update_check)), &p));
         }
         col = col.child(theme::card(&p).child(upd));
-        col.into_any_element()
+        col
     }
 
     // ───────────────────────── О приложении ─────────────────────────
@@ -369,6 +392,10 @@ impl AniLotApp {
                 .child(theme::button("repo", "Репозиторий оригинала", &p, false).on_click(cx.listener(|_, _, _, cx| crate::host::open_url(cx, REPO_URL))))
                 .child(theme::button("issues", "Сообщить о проблеме", &p, false).on_click(cx.listener(|_, _, _, cx| crate::host::open_url(cx, &format!("{REPO_URL}/issues"))))),
         );
+        // Раздел обновлений показываем только если сборка знает, где искать релизы.
+        if update::update_repo().is_some() {
+            col = col.child(self.updates_blocks(cx));
+        }
         col.into_any_element()
     }
 
@@ -387,10 +414,13 @@ impl AniLotApp {
         });
     }
 
+    // ───────────────────────── Внешний вид ─────────────────────────
+
     pub fn render_appearance(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let mut col = div().flex().flex_col().gap_3().child(self.back_header("Внешний вид", cx));
-        col = col.child(theme::section("Тема", &p));
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Внешний вид", cx));
+
+        col = col.child(self.group_title("Тема", cx));
         let mut themes = div().flex().gap_2();
         for (i, (t, label)) in [(Theme::Dark, "Тёмная"), (Theme::Light, "Светлая")].into_iter().enumerate() {
             themes = themes.child(theme::chip(("theme", i), label, self.settings.theme == t, &p).on_click(cx.listener(move |this, _, _, cx| {
@@ -398,34 +428,198 @@ impl AniLotApp {
                 this.save_settings(cx);
             })));
         }
-        col = col.child(themes).child(theme::section("Акцентный цвет", &p));
+        col = col.child(themes);
+
+        col = col.child(self.group_title("Цвет акцента", cx));
         let mut swatches = div().flex().flex_wrap().gap_2();
         let mut colors: Vec<u32> = vec![0xFF8A1F, 0xFFB300, 0xFF5A5F, 0xE91E63];
         colors.extend((0..12).map(|i| hsl_to_rgb(i as f32 * 30.0 + 15.0, 0.75, 0.55)));
         for (i, c) in colors.into_iter().enumerate() {
-            let selected = self.settings.accent == c;
+            let selected = self.settings.accent & 0xFFFFFF == c;
             swatches = swatches.child(
                 div()
                     .id(("accent", i))
-                    .size(px(40.))
+                    .size(px(36.))
                     .rounded_full()
                     .bg(rgb(c))
                     .border_2()
                     .border_color(if selected { p.text } else { p.border })
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings.accent = c;
-                        this.save_settings(cx);
-                    })),
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_accent_rgb(c, cx))),
             );
         }
-        col.child(swatches).child(theme::muted("Основной стиль AniLot — чёрный и оранжевый; цвет можно выбрать любой.", &p)).into_any_element()
+        col = col.child(swatches);
+        col = col.child(self.accent_picker(cx));
+        col = col.child(self.note("Основной стиль AniLot — чёрный и оранжевый; акцентом может быть абсолютно любой цвет.", cx));
+        col.into_any_element()
     }
+
+    /// Выбор любого цвета: оттенок, насыщенность, яркость или HEX.
+    fn accent_picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        const HUES: usize = 72;
+        const STEPS: usize = 24;
+        let p = pal(cx);
+        let (h, s, l) = self.accent_hsl;
+        let accent = self.settings.accent & 0xFFFFFF;
+
+        let preview = div()
+            .flex_shrink_0()
+            .w(px(88.))
+            .h(px(40.))
+            .rounded_lg()
+            .bg(rgb(accent))
+            .border_1()
+            .border_color(p.border)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(rgb(settings::on_accent_color(accent)))
+            .child(format!("#{accent:06X}"));
+        let hex_row = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(preview)
+            .child(div().flex_1().min_w_0().child(self.accent_hex.clone()))
+            .child(theme::button("accent-apply", "Применить", &p, false).on_click(cx.listener(|this, _, _, cx| this.apply_accent_hex(cx))));
+
+        let hue_cells: Vec<(u32, bool)> = (0..HUES)
+            .map(|i| (hsl_to_rgb((i as f32 + 0.5) / HUES as f32 * 360.0, 1.0, 0.5), ((h / 360.0 * HUES as f32) as usize).min(HUES - 1) == i))
+            .collect();
+        let hue_strip = self.picker_strip(
+            "accent-hue",
+            hue_cells,
+            |this, i, cx| {
+                let hue = (i as f32 + 0.5) / HUES as f32 * 360.0;
+                let (_, s, l) = this.accent_hsl;
+                // У серого и почти чёрного/белого цвета смена оттенка была бы не видна — слегка «оживляем» цвет.
+                let s = if s < 0.15 { 0.75 } else { s };
+                this.set_accent_hsl((hue, s, l.clamp(0.2, 0.8)), cx);
+            },
+            cx,
+        );
+
+        let sat_cells: Vec<(u32, bool)> = (0..STEPS)
+            .map(|i| (hsl_to_rgb(h, i as f32 / (STEPS - 1) as f32, l), (s * (STEPS - 1) as f32).round() as usize == i))
+            .collect();
+        let sat_strip = self.picker_strip(
+            "accent-sat",
+            sat_cells,
+            |this, i, cx| {
+                let (h, _, l) = this.accent_hsl;
+                this.set_accent_hsl((h, i as f32 / (STEPS - 1) as f32, l), cx);
+            },
+            cx,
+        );
+
+        let light_cells: Vec<(u32, bool)> = (0..STEPS)
+            .map(|i| {
+                let lv = 0.05 + 0.9 * i as f32 / (STEPS - 1) as f32;
+                (hsl_to_rgb(h, s, lv), ((l - 0.05) / 0.9 * (STEPS - 1) as f32).round().clamp(0.0, (STEPS - 1) as f32) as usize == i)
+            })
+            .collect();
+        let light_strip = self.picker_strip(
+            "accent-light",
+            light_cells,
+            |this, i, cx| {
+                let (h, s, _) = this.accent_hsl;
+                this.set_accent_hsl((h, s, 0.05 + 0.9 * i as f32 / (STEPS - 1) as f32), cx);
+            },
+            cx,
+        );
+
+        theme::card(&p)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().font_weight(gpui::FontWeight::MEDIUM).child("Свой цвет"))
+            .child(hex_row)
+            .child(theme::muted("Оттенок", &p))
+            .child(hue_strip)
+            .child(theme::muted("Насыщенность", &p))
+            .child(sat_strip)
+            .child(theme::muted("Яркость", &p))
+            .child(light_strip)
+            .child(div().flex().child(theme::chip("accent-reset", "Вернуть оранжевый", false, &p).on_click(cx.listener(|this, _, _, cx| this.set_accent_rgb(0xFF8A1F, cx)))))
+            .into_any_element()
+    }
+
+    /// Полоса из цветных ячеек: нажатие и протягивание мыши выбирают значение.
+    fn picker_strip(
+        &self,
+        id: &'static str,
+        cells: Vec<(u32, bool)>,
+        on_pick: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = pal(cx);
+        let mut row = div().flex().w_full().h(px(30.)).rounded_lg().overflow_hidden().border_1().border_color(p.border);
+        for (i, (color, selected)) in cells.into_iter().enumerate() {
+            let (press, drag) = (on_pick.clone(), on_pick.clone());
+            let mut cell = div()
+                .id((id, i))
+                .flex_1()
+                .h_full()
+                .bg(rgb(color))
+                .cursor_pointer()
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| press(this, i, cx)))
+                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                    if ev.pressed_button == Some(gpui::MouseButton::Left) {
+                        drag(this, i, cx);
+                    }
+                }));
+            if selected {
+                cell = cell.border_2().border_color(p.text);
+            }
+            row = row.child(cell);
+        }
+        row.into_any_element()
+    }
+
+    pub(crate) fn set_accent_rgb(&mut self, color: u32, cx: &mut Context<Self>) {
+        self.accent_hsl = rgb_to_hsl(color);
+        self.commit_accent(color & 0xFFFFFF, cx);
+    }
+
+    fn set_accent_hsl(&mut self, hsl: (f32, f32, f32), cx: &mut Context<Self>) {
+        self.accent_hsl = hsl;
+        self.commit_accent(hsl_to_rgb(hsl.0, hsl.1, hsl.2), cx);
+    }
+
+    /// Применяет и сохраняет акцент, обновляет поле HEX.
+    fn commit_accent(&mut self, color: u32, cx: &mut Context<Self>) {
+        if self.settings.accent != color {
+            self.settings.accent = color;
+            self.save_settings(cx);
+        } else {
+            cx.notify();
+        }
+        let text = format!("{color:06X}");
+        self.accent_hex.update(cx, |f, cx| {
+            if f.text() != text.as_str() {
+                f.set_text(&text, cx);
+            }
+        });
+    }
+
+    /// Цвет из поля HEX: `RRGGBB`, `#RRGGBB` или короткая запись `RGB`.
+    pub(crate) fn apply_accent_hex(&mut self, cx: &mut Context<Self>) {
+        let raw = self.accent_hex.read(cx).text().trim().trim_start_matches('#').to_string();
+        let full: String = if raw.len() == 3 { raw.chars().flat_map(|c| [c, c]).collect() } else { raw };
+        match u32::from_str_radix(&full, 16) {
+            Ok(c) if full.len() == 6 => self.set_accent_rgb(c, cx),
+            _ => self.toast("Введите цвет в формате RRGGBB, например FF8A1F", cx),
+        }
+    }
+
+    // ───────────────────────── Воспроизведение ─────────────────────────
 
     pub fn render_playback_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Плеер", cx));
-        col = col.child(theme::section("Плеер", &p));
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Воспроизведение", cx));
+        col = col.child(self.group_title("Плеер", cx));
         let mut players = div().flex().flex_wrap().gap_2();
         for (i, pl) in crate::playback::available_players().into_iter().enumerate() {
             players = players.child(theme::chip(("player", i), pl.label(), self.settings.player == pl, &p).on_click(cx.listener(move |this, _, _, cx| {
@@ -445,18 +639,53 @@ impl AniLotApp {
             col = col.child(self.render_builtin_settings(cx));
         }
 
-        col = col.child(theme::section("Качество по умолчанию", &p));
+        col = col.child(self.group_title("Качество просмотра", cx));
         let mut q = div().flex().flex_wrap().gap_2();
-        for (i, v) in ["1080", "720", "480", "360", "auto"].iter().enumerate() {
+        for (i, v) in QUALITIES.iter().enumerate() {
             let v = v.to_string();
             let sel = self.settings.preferred_quality == v;
-            q = q.child(theme::chip(("pq", i), if v == "auto" { "Авто".to_string() } else { format!("{v}p") }, sel, &p).on_click(cx.listener(move |this, _, _, cx| {
+            q = q.child(theme::chip(("pq", i), quality_label(&v), sel, &p).on_click(cx.listener(move |this, _, _, cx| {
                 this.settings.preferred_quality = v.clone();
                 this.save_settings(cx);
             })));
         }
         col = col.child(q);
+        col = col.child(self.note("Максимум — 2160p (4K). Если у серии нет выбранного качества, берётся ближайшее меньшее; «Авто» — лучшее из доступных.", cx));
 
+        col = col.child(self.behavior_blocks(cx));
+        col.into_any_element()
+    }
+
+    // ───────────────────────── Загрузки ─────────────────────────
+
+    pub fn render_settings_downloads(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Загрузки", cx));
+
+        col = col.child(self.group_title("Качество загрузки", cx));
+        let mut options: Vec<String> = vec![settings::DOWNLOAD_ASK.to_string()];
+        options.extend(QUALITIES.iter().map(|q| q.to_string()));
+        let mut chips = div().flex().flex_wrap().gap_2();
+        for (i, v) in options.into_iter().enumerate() {
+            let selected = self.settings.download_quality == v;
+            chips = chips.child(theme::chip(("dq", i), quality_label(&v), selected, &p).on_click(cx.listener(move |this, _, _, cx| {
+                this.settings.download_quality = v.clone();
+                this.save_settings(cx);
+            })));
+        }
+        col = col.child(chips);
+        col = col.child(self.note("«Спрашивать» — при каждой загрузке показывается список качеств, доступных у этой серии. Если выбранного качества нет, скачивается ближайшее меньшее; «Авто» — лучшее из доступных.", cx));
+
+        col = col.child(self.group_title("Скачанные серии", cx));
+        let system = self.settings.open_downloads_in_system_player;
+        col = col.child(self.toggle_row("t-dl-system", "Открывать в плеере по умолчанию", system, cx, |t| {
+            t.settings.open_downloads_in_system_player = !t.settings.open_downloads_in_system_player
+        }));
+        col = col.child(self.note("Скачанный файл передаётся программе, которую система выбрала для видео по умолчанию (VLC, mpv, «Кино и ТВ», QuickTime…). Выключите, чтобы использовать плеер из раздела «Воспроизведение».", cx));
+
+        let total = download::total_size(&self.backend.storage);
+        col = col.child(theme::card(&p).flex().flex_col().gap_2().child(stat_line("Скачанные серии", format_size(total), &p)));
+        col = col.child(div().flex().child(theme::button("dl-open", "Открыть «Загрузки»", &p, false).on_click(cx.listener(|this, _, _, cx| this.open_downloads(cx)))));
         col.into_any_element()
     }
 

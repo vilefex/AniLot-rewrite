@@ -337,9 +337,9 @@ private struct ReleaseBody: View {
         do {
             // Метки AniSkip (из кэша ядра — работает и офлайн).
             let markers: SkipMarkers? = app.settings.aniskip ? await Api.aniskip(r.id, ep.position) : nil
-            // Скачанная серия открывается без сети — через системное меню «Поделиться» (VLC, Outplayer, nPlayer…).
+            // Скачанная серия открывается без сети — через системное меню «Открыть в…» (VLC, Infuse, nPlayer…).
             if !choose, let local = await Api.downloadedPath(r.id, s.id, ep.position) {
-                if app.settings.player == "Builtin" {
+                if app.settings.player == "Builtin" && !app.settings.openDownloadsInSystemPlayer {
                     startBuiltin(ResolvedMedia(provider: "", variants: [], headers: [], subtitles: [], picked: nil), local, ep, markers)
                     return
                 }

@@ -40,6 +40,9 @@ impl Engine {
     // ───────── Загрузки ─────────
 
     /// Ставит серию в очередь. `0` — серия уже скачана или уже в очереди.
+    ///
+    /// `quality` — выбранное качество («2160», «1080», «auto»…). Пустая строка: берётся качество загрузок
+    /// из настроек, а если там «спрашивать» — предпочитаемое качество просмотра.
     pub fn download_enqueue(
         &self,
         release_id: i64,
@@ -49,8 +52,18 @@ impl Engine {
         position: i32,
         episode_name: String,
         episode_url: String,
+        quality: String,
     ) -> u64 {
-        let quality = self.st().settings.preferred_quality.clone();
+        let quality = {
+            let st = self.st();
+            let q = quality.trim();
+            if q.is_empty() || q == anilot_core::settings::DOWNLOAD_ASK {
+                anilot_core::settings::download_quality_choice(&st.settings)
+                    .unwrap_or_else(|| st.settings.preferred_quality.clone())
+            } else {
+                q.to_string()
+            }
+        };
         let req = DlRequest {
             release_id,
             release_title,

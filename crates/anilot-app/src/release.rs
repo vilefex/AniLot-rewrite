@@ -581,6 +581,19 @@ impl AniLotApp {
 
     pub fn launch_current(&mut self, cx: &mut Context<Self>) {
         let Some((media, url, title, start, speed, subs, markers)) = self.current_request_parts() else { return };
+        // Скачанная серия: отдаём файл плееру, который выбран в системе по умолчанию.
+        if playback::is_local_path(&url) && self.settings.open_downloads_in_system_player {
+            match playback::open_with_system_default(&url) {
+                Ok(()) => {
+                    if let Some(pl) = &mut self.player {
+                        pl.status = "Серия открыта в плеере по умолчанию".into();
+                    }
+                }
+                Err(e) => self.toast(e, cx),
+            }
+            cx.notify();
+            return;
+        }
         self.launch(self.settings.player, media, url, title, start, speed, subs, markers, Track::Player, cx);
     }
 
@@ -679,6 +692,14 @@ impl AniLotApp {
             cx.notify();
             return;
         }
+        // Скачанный файл открывается в плеере, который выбран в системе по умолчанию для видео.
+        if self.settings.open_downloads_in_system_player {
+            match playback::open_with_system_default(&item.path) {
+                Ok(()) => self.toast("Открываем серию в плеере по умолчанию…", cx),
+                Err(e) => self.toast(e, cx),
+            }
+            return;
+        }
         let mut media = ResolvedMedia { provider: "Загрузка".into(), ..Default::default() };
         media.variants.push(sources::StreamVariant { label: "file".into(), url: item.path.clone() });
         let markers = item.mal_id.and_then(|m| aniskip::cached_markers_only(&self.backend.storage, m, item.position));
@@ -732,7 +753,7 @@ impl AniLotApp {
             }
         };
         match req {
-            Some(req) => self.enqueue_download(req, cx),
+            Some(req) => self.request_download(req, cx),
             None => self.toast("Эта серия уже скачана", cx),
         }
     }

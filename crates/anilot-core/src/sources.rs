@@ -111,7 +111,7 @@ pub fn is_media_url(url: &str) -> bool {
 }
 
 fn label_from_url(url: &str) -> String {
-    static Q: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(1080|720|480|360|240)").unwrap());
+    static Q: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(2160|1440|1080|720|480|360|240)").unwrap());
     Q.captures(url).map(|c| c[1].to_string()).unwrap_or_else(|| "auto".into())
 }
 
@@ -551,7 +551,7 @@ fn resolve_generic(http: &Http, url: &str) -> Result<ResolvedMedia> {
         Regex::new(r#"\[(\d{3,4})p?\]\s*((?:https?:)?//[^,\s"'<>\]]+)"#).unwrap()
     });
     static KEYED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#""(?:hls_)?(1080|720|480|360|fhd|hd|sd)"\s*:\s*"((?:https?:)?//[^"]+)""#).unwrap()
+        Regex::new(r#""(?:hls_)?(2160|1440|1080|720|480|360|fhd|hd|sd)"\s*:\s*"((?:https?:)?//[^"]+)""#).unwrap()
     });
     static BARE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"((?:https?:)?//[^"'\s<>\\]+?\.(?:m3u8|mp4)[^"'\s<>\\]*)"#).unwrap()
@@ -627,6 +627,20 @@ mod tests {
         let encoded = caesar(&b64, 7);
         assert_eq!(decode_kodik_url(&encoded).as_deref(), Some(plain));
         assert_eq!(decode_kodik_url("https://x/y.m3u8").as_deref(), Some("https://x/y.m3u8"));
+    }
+
+    #[test]
+    fn picks_4k_when_available() {
+        let m = ResolvedMedia {
+            variants: ["2160", "1080", "720"]
+                .iter()
+                .map(|l| StreamVariant { label: l.to_string(), url: format!("https://x/{l}") })
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(m.pick("2160").unwrap().label, "2160");
+        assert_eq!(m.pick("1440").unwrap().label, "1080");
+        assert_eq!(m.pick("auto").unwrap().label, "2160");
     }
 
     #[test]

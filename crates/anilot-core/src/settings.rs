@@ -54,6 +54,43 @@ impl DefaultPlayer {
     }
 }
 
+/// Значение `download_quality`: выбирать качество при каждой загрузке.
+pub const DOWNLOAD_ASK: &str = "ask";
+
+/// Качества, которые можно выбрать в настройках (от лучшего к худшему); «auto» — лучшее из доступных.
+pub const QUALITIES: [&str; 7] = ["2160", "1440", "1080", "720", "480", "360", "auto"];
+
+/// Подпись качества: «2160p (4K)», «1080p», «Авто».
+pub fn quality_label(q: &str) -> String {
+    match q.trim().trim_end_matches('p') {
+        "auto" | "" => "Авто".to_string(),
+        "ask" => "Спрашивать".to_string(),
+        "2160" => "2160p (4K)".to_string(),
+        "1440" => "1440p (2K)".to_string(),
+        n => format!("{n}p"),
+    }
+}
+
+/// Цвет текста на акцентной заливке (`0xRRGGBB`): тёмный на светлом акценте, белый на тёмном.
+/// Нужен, потому что акцентом может быть абсолютно любой цвет.
+pub fn on_accent_color(accent: u32) -> u32 {
+    let lin = |c: u32| {
+        let v = c as f32 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let (r, g, b) = ((accent >> 16) & 0xFF, (accent >> 8) & 0xFF, accent & 0xFF);
+    let luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    if luminance > 0.22 { 0x111111 } else { 0xFFFFFF }
+}
+
+/// Качество для загрузки: `None` — нужно спросить пользователя.
+pub fn download_quality_choice(s: &Settings) -> Option<String> {
+    match s.download_quality.as_str() {
+        DOWNLOAD_ASK | "" => None,
+        q => Some(q.to_string()),
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -61,8 +98,14 @@ pub struct Settings {
     /// Акцентный цвет `0xRRGGBB`.
     pub accent: u32,
     pub player: DefaultPlayer,
-    /// Предпочитаемое качество: «1080», «720», «auto»…
+    /// Предпочитаемое качество просмотра: «2160», «1440», «1080», «720», «auto»…
     pub preferred_quality: String,
+    /// Качество скачиваемых серий: «ask» — спрашивать при каждой загрузке, «auto» — лучшее из доступных
+    /// или число («2160», «1080», «720»…).
+    pub download_quality: String,
+    /// Открывать скачанные серии в плеере, выбранном в системе по умолчанию (а не во встроенном
+    /// или выбранном в настройках AniLot).
+    pub open_downloads_in_system_player: bool,
     pub playback_speed: f32,
     pub auto_next: bool,
     pub remember_source: bool,
@@ -93,6 +136,8 @@ impl Default for Settings {
             accent: 0xFF8A1F, // оранжевый — основной цвет AniLot v7+
             player: DefaultPlayer::Builtin,
             preferred_quality: "1080".into(),
+            download_quality: DOWNLOAD_ASK.into(),
+            open_downloads_in_system_player: true,
             playback_speed: 1.0,
             auto_next: true,
             remember_source: true,
@@ -375,5 +420,34 @@ mod tests {
         assert_eq!(saved_position(&s, 1, 2, 3), 120.0);
         save_position(&s, 1, 2, 3, 1.0);
         assert_eq!(saved_position(&s, 1, 2, 3), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+
+    #[test]
+    fn labels() {
+        assert_eq!(quality_label("2160"), "2160p (4K)");
+        assert_eq!(quality_label("720"), "720p");
+        assert_eq!(quality_label("auto"), "Авто");
+    }
+
+    #[test]
+    fn on_accent_is_readable() {
+        assert_eq!(on_accent_color(0xFFFFFF), 0x111111);
+        assert_eq!(on_accent_color(0xFFC107), 0x111111);
+        assert_eq!(on_accent_color(0xFF8A1F), 0x111111);
+        assert_eq!(on_accent_color(0x000000), 0xFFFFFF);
+        assert_eq!(on_accent_color(0x1A237E), 0xFFFFFF);
+    }
+
+    #[test]
+    fn download_quality_defaults_to_ask() {
+        let s = Settings::default();
+        assert_eq!(download_quality_choice(&s), None);
+        let s = Settings { download_quality: "2160".into(), ..Settings::default() };
+        assert_eq!(download_quality_choice(&s).as_deref(), Some("2160"));
     }
 }

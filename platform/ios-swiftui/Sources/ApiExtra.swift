@@ -35,10 +35,10 @@ extension Api {
     static func channelsRecommended(page: Int) async throws -> Page<ChannelFull> { try await call { try $0.channelsRecommended(pageNo: Int32(page)) } }
 
     // Загрузки
-    static func downloadEnqueue(_ r: Release, _ s: Source, _ ep: Episode) async throws -> Bool {
+    static func downloadEnqueue(_ r: Release, _ s: Source, _ ep: Episode, quality: String = "") async throws -> Bool {
         let id: UInt64 = await Task.detached(priority: .userInitiated) {
             engine.downloadEnqueue(releaseId: r.id, releaseTitle: r.title, image: r.image, sourceId: s.id,
-                                   position: Int32(ep.position), episodeName: ep.displayName, episodeUrl: ep.url)
+                                   position: Int32(ep.position), episodeName: ep.displayName, episodeUrl: ep.url, quality: quality)
         }.value
         return id != 0
     }
@@ -74,16 +74,26 @@ extension Api {
 }
 
 extension Players {
-    /// Скачанная серия лежит в песочнице приложения: открываем системное меню «Поделиться»,
-    /// где доступны VLC, Outplayer, nPlayer и «Сохранить в Файлы».
+    /// Контроллер «Открыть в…» нужно удерживать, пока меню на экране.
+    @MainActor private static var interaction: UIDocumentInteractionController?
+
+    /// Скачанная серия лежит в песочнице приложения. В iOS нет «плеера по умолчанию», поэтому файл
+    /// отдаётся системному меню «Открыть в…»: оно показывает установленные видеоплееры (VLC, Infuse,
+    /// nPlayer, Outplayer…). Если подходящих приложений нет — открывается общее меню «Поделиться».
     @MainActor
     static func openFile(path: String) {
-        let vc = UIActivityViewController(activityItems: [URL(fileURLWithPath: path)], applicationActivities: nil)
         guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
               var top = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
         while let presented = top.presentedViewController { top = presented }
+        let url = URL(fileURLWithPath: path)
+        let anchor = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+        let controller = UIDocumentInteractionController(url: url)
+        interaction = controller
+        if controller.presentOpenInMenu(from: anchor, in: top.view, animated: true) { return }
+        interaction = nil
+        let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         vc.popoverPresentationController?.sourceView = top.view
-        vc.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 0, height: 0)
+        vc.popoverPresentationController?.sourceRect = anchor
         top.present(vc, animated: true)
     }
 

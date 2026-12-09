@@ -27,11 +27,9 @@ impl AniLotApp {
             Screen::SettingsAccount => self.render_settings_account(cx),
             Screen::Appearance => self.render_appearance(cx),
             Screen::PlaybackSettings => self.render_playback_settings(cx),
-            Screen::SettingsBehavior => self.render_settings_behavior(cx),
+            Screen::SettingsDownloads => self.render_settings_downloads(cx),
             Screen::Shikimori => self.render_shikimori(cx),
             Screen::SettingsNetwork => self.render_settings_network(cx),
-            Screen::SettingsData => self.render_settings_data(cx),
-            Screen::SettingsUpdates => self.render_settings_updates(cx),
             Screen::SettingsAbout => self.render_settings_about(cx),
         }
     }

@@ -137,8 +137,8 @@ object Api {
         withContext(Dispatchers.IO) { engine.friendRequest(profileId, send).takeIf { it >= 0 } }
 
     // Загрузки
-    suspend fun downloadEnqueue(r: Release, source: Source, ep: Episode): Boolean = withContext(Dispatchers.IO) {
-        engine.downloadEnqueue(r.id, r.title, r.image, source.id, ep.position, ep.displayName, ep.url) != 0UL
+    suspend fun downloadEnqueue(r: Release, source: Source, ep: Episode, quality: String = ""): Boolean = withContext(Dispatchers.IO) {
+        engine.downloadEnqueue(r.id, r.title, r.image, source.id, ep.position, ep.displayName, ep.url, quality) != 0UL
     }
     suspend fun downloadJobs(): List<DownloadJob> = get { it.downloadJobs() }
     suspend fun downloadCancel(id: Long) = run { it.downloadCancel(id.toULong()) }

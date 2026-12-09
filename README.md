@@ -210,7 +210,8 @@ Episodes can be queued from the release page. The download manager provides:
 - Up to **four parallel workers** for HLS segments within a download.
 - Progress reporting, cancellation and retry of failed jobs.
 - Grouping of downloaded episodes by release title.
-- Local playback of downloaded files through the built-in or supported external player.
+- Download quality: ask on every download (the list shows the qualities the episode really has) or a fixed quality from 2160p (4K) down to 360p / Auto.
+- Downloaded files open in the player the system has set as default for video (on iOS — the system "Open in…" menu); the in-app player choice can be used instead.
 
 The downloader supports direct MP4/WebM files and HLS playlists. Interrupted direct-file downloads can resume using HTTP <code>Range</code> requests when the server supports them. HLS segments are retried and assembled into a local file. AES-128 HLS encryption is decrypted during download. fMP4 playlists are saved with an MP4 extension; MPEG-TS playlists are saved as TS.
 
@@ -236,9 +237,10 @@ The Anixart API client can probe available API mirrors, remember a responsive en
 ### Appearance and settings
 
 - Dark and light themes.
-- Custom accent color; the default accent is orange.
+- Any accent color (colour picker or HEX); the default accent is orange. Text on accent fills switches between dark and white automatically.
+- Settings are grouped into seven sections on every platform: Account, Appearance, Playback, Downloads, Network & cache, Shikimori, About & updates.
 - Built-in or external player selection.
-- Preferred playback quality and playback speed.
+- Preferred playback quality (up to 2160p) and playback speed.
 - Audio and subtitle preferences.
 - AniSkip, automatic skipping and automatic next episode.
 - Playback-position save/restore and watched-state options.

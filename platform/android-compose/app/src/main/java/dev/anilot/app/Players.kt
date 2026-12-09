@@ -29,6 +29,41 @@ object Players {
         }
     }
 
+    /**
+     * Скачанная серия: если включено «Открывать в плеере по умолчанию» — отдаётся приложению, которое
+     * система выбрала для видео, иначе — плееру из настроек AniLot.
+     */
+    fun openDownloaded(ctx: Context, path: String, title: String, startSec: Double = 0.0) {
+        if (Prefs.settings.openDownloadsInSystemPlayer) playDownloaded(ctx, path, title, startSec)
+        else launch(ctx, ResolvedMedia(), path, title, Prefs.settings.player, startSec)
+    }
+
+    /**
+     * Обычный `ACTION_VIEW` без собственного окна выбора: Android открывает плеер по умолчанию, а если
+     * он ещё не назначен — сам предлагает выбрать и запомнить («Всегда»). Тип файла указываем точно
+     * (`video/mp4`, а не `video/*`), чтобы сработало приложение, назначенное именно для этого формата.
+     */
+    fun playDownloaded(ctx: Context, path: String, title: String, startSec: Double = 0.0) {
+        val uri = Uri.parse(contentUri(ctx, path))
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeOf(path))
+            putExtra("title", title)
+            if (startSec > 0) putExtra("position", (startSec * 1000).toInt())
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = ClipData.newRawUri(title, uri)
+        }
+        start(ctx, intent)
+    }
+
+    private fun mimeOf(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
+        "mp4", "m4v" -> "video/mp4"
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "ts" -> "video/mp2t"
+        "mov" -> "video/quicktime"
+        else -> "video/*"
+    }
+
     /** Скачанные серии лежат в приватном каталоге приложения — внешним плеерам нужен content://. */
     private fun contentUri(ctx: Context, path: String): String =
         androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", java.io.File(path)).toString()

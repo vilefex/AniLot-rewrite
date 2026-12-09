@@ -100,12 +100,14 @@ pub enum Screen {
     // Разделы настроек
     SettingsAccount,
     Appearance,
+    /// Плеер, качество просмотра, автопропуск и учёт прогресса.
     PlaybackSettings,
-    SettingsBehavior,
+    /// Качество и способ открытия скачанных серий, занятое место.
+    SettingsDownloads,
     Shikimori,
+    /// Подключение, обложки и кэш.
     SettingsNetwork,
-    SettingsData,
-    SettingsUpdates,
+    /// О приложении и обновления.
     SettingsAbout,
 }
 
@@ -256,6 +258,12 @@ pub struct AniLotApp {
     pub update: Option<Result<UpdateInfo, String>>,
     pub update_busy: bool,
 
+    /// Выбор любого цвета акцента: оттенок (0–360), насыщенность и яркость (0–1) и поле HEX.
+    pub accent_hsl: (f32, f32, f32),
+    pub accent_hex: Entity<TextField>,
+    /// Запрос на загрузку, ждущий выбора качества.
+    pub download_pick: Option<crate::downloads::DownloadPick>,
+
     /// Фоновые загрузки серий (см. `downloads.rs`).
     pub jobs: Vec<DownloadJob>,
     pub next_job_id: u64,
@@ -300,6 +308,16 @@ impl AniLotApp {
         shiki.nick.update(cx, |f, cx| f.set_text(&settings.last_import_nickname, cx));
         shiki.client_id.update(cx, |f, cx| f.set_text(&settings.shikimori_client_id, cx));
         shiki.client_secret.update(cx, |f, cx| f.set_text(&settings.shikimori_client_secret, cx));
+
+        let accent_hex = cx.new(|cx| TextField::new(cx, "HEX, например FF8A1F", false));
+        accent_hex.update(cx, |f, cx| f.set_text(&format!("{:06X}", settings.accent & 0xFFFFFF), cx));
+        cx.subscribe(&accent_hex, |this, _, ev: &TextFieldEvent, cx| {
+            if matches!(ev, TextFieldEvent::Submit) {
+                this.apply_accent_hex(cx);
+            }
+        })
+        .detach();
+        let accent_hsl = crate::settings_ui::rgb_to_hsl(settings.accent);
 
         let saved_accounts = settings::saved_accounts(&backend.storage);
         let login: String = backend.storage.get(LOGIN_KEY).unwrap_or_default();
@@ -359,6 +377,9 @@ impl AniLotApp {
             shiki,
             update: None,
             update_busy: false,
+            accent_hsl,
+            accent_hex,
+            download_pick: None,
             jobs: Vec::new(),
             next_job_id: 0,
             dl_poller: false,
@@ -1259,6 +1280,9 @@ impl gpui::Render for AniLotApp {
                     .px_4()
                     .child(div().px_4().py_2().rounded_full().bg(p.accent).text_color(p.on_accent).text_sm().child(t.clone())),
             );
+        }
+        if let Some(overlay) = self.render_download_pick(cx) {
+            root = root.child(overlay);
         }
         root.into_any_element()
     }

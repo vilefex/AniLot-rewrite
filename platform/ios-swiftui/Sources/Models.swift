@@ -184,6 +184,10 @@ struct AppSettings: Codable {
     var accent: Int64 = 0xFF8A1F
     var player: String = "System"
     var preferredQuality: String = "1080"
+    /// `ask` — спрашивать при каждой загрузке, иначе `auto` или число (`2160`, `1080`…).
+    var downloadQuality: String = "ask"
+    /// Открывать скачанные серии через системное меню «Открыть в…» (VLC, Infuse, nPlayer…).
+    var openDownloadsInSystemPlayer: Bool = true
     var playbackSpeed: Double = 1.0
     var autoNext: Bool = true
     var aniskip: Bool = true
@@ -199,4 +203,28 @@ struct AppSettings: Codable {
     var imageProxy: String = ""
     var lastImportNickname: String = ""
     var lastUpdateCheck: Double = 0
+}
+
+// MARK: - Качество
+
+/// Качества для настроек, от лучшего к худшему; «auto» — лучшее из доступных.
+let qualityOptions = ["2160", "1440", "1080", "720", "480", "360", "auto"]
+
+func qualityLabel(_ q: String) -> String {
+    let n = q.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "p", with: "")
+    switch n {
+    case "auto", "": return "Авто"
+    case "ask": return "Спрашивать"
+    case "2160": return "2160p (4K)"
+    case "1440": return "1440p (2K)"
+    default: return "\(n)p"
+    }
+}
+
+/// Качества, которые реально есть у серии, для окна выбора качества загрузки.
+func downloadQualityOptions(_ media: ResolvedMedia) -> [String] {
+    var labels: [String] = []
+    for v in media.variants where v.label != "auto" && v.label != "file" && !labels.contains(v.label) { labels.append(v.label) }
+    labels.sort { (Int($0) ?? 0) > (Int($1) ?? 0) }
+    return labels + ["auto"]
 }

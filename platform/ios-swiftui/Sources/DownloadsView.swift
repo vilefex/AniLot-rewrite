@@ -53,11 +53,14 @@ final class DownloadStore: ObservableObject {
 /// Кнопка в строке серии: ⬇ скачать · круг прогресса · ✓ уже на устройстве.
 struct EpisodeDownloadButton: View {
     @EnvironmentObject var store: DownloadStore
+    @EnvironmentObject var app: AppState
     @Environment(\.pal) private var pal
     let release: Release
     let source: Source
     let episode: Episode
     @State private var message: String?
+    @State private var resolving = false
+    @State private var qualities: [String]?
 
     var body: some View {
         Group {
@@ -76,23 +79,55 @@ struct EpisodeDownloadButton: View {
                     .frame(width: 24, height: 24)
                 }
                 .buttonStyle(.plain)
+            } else if resolving {
+                ProgressView()
             } else {
-                Button {
-                    Task {
-                        do {
-                            let queued = try await Api.downloadEnqueue(release, source, episode)
-                            message = queued ? "Серия поставлена в очередь" : "Эта серия уже скачана или в очереди"
-                            await store.refreshJobs()
-                        } catch { message = humanMessage(error) }
-                    }
-                } label: { Image(systemName: "arrow.down.circle").foregroundStyle(pal.muted) }
+                Button { Task { await startDownload() } } label: { Image(systemName: "arrow.down.circle").foregroundStyle(pal.muted) }
                     .buttonStyle(.plain)
             }
         }
         .frame(width: 32, height: 32)
+        .confirmationDialog(
+            "Качество загрузки",
+            isPresented: Binding(get: { qualities != nil }, set: { if !$0 { qualities = nil } }),
+            titleVisibility: .visible
+        ) {
+            ForEach(qualities ?? [], id: \.self) { q in
+                Button(qualityLabel(q)) { Task { await enqueue(q) } }
+            }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Постоянное качество можно задать в Настройки → Загрузки.")
+        }
         .alert("Загрузки", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) {}
-        } message: { Text(message ?? "") }
+        } message: {
+            Text(message ?? "")
+        }
+    }
+
+    private func enqueue(_ quality: String) async {
+        do {
+            let queued = try await Api.downloadEnqueue(release, source, episode, quality: quality)
+            message = queued ? "Серия поставлена в очередь" : "Эта серия уже скачана или в очереди"
+            await store.refreshJobs()
+        } catch { message = humanMessage(error) }
+    }
+
+    /// Постоянное качество из настроек — качаем сразу; «Спрашивать» — показываем качества, доступные у этой серии.
+    private func startDownload() async {
+        let fixed = app.settings.downloadQuality
+        if !fixed.isEmpty && fixed != "ask" {
+            await enqueue(fixed)
+            return
+        }
+        resolving = true
+        defer { resolving = false }
+        do {
+            let target = try await Api.episodeTarget(release.id, source.id, episode.position)
+            let media = try await Api.resolve(target.url.isEmpty ? episode.url : target.url)
+            qualities = downloadQualityOptions(media)
+        } catch { message = humanMessage(error) }
     }
 }
 

@@ -18,18 +18,35 @@ struct Palette {
             return Palette(
                 bg: Color(hex: 0xF4F4F7), surface: Color(hex: 0xFFFFFF), surface2: Color(hex: 0xEBEBF0),
                 border: Color(hex: 0xD9D9E0), text: Color(hex: 0x16161A), muted: Color(hex: 0x6B6B78),
-                accent: accent, onAccent: Color(hex: 0x111111), danger: Color(hex: 0xD93644), success: Color(hex: 0x1E9E62)
+                accent: accent, onAccent: accent.onFill, danger: Color(hex: 0xD93644), success: Color(hex: 0x1E9E62)
             )
         }
         return Palette(
             bg: Color(hex: 0x0B0B0D), surface: Color(hex: 0x16161A), surface2: Color(hex: 0x22222A),
             border: Color(hex: 0x2E2E38), text: Color(hex: 0xF2F2F5), muted: Color(hex: 0x9A9AA6),
-            accent: accent, onAccent: Color(hex: 0x111111), danger: Color(hex: 0xFF5A5F), success: Color(hex: 0x4CD38A)
+            accent: accent, onAccent: accent.onFill, danger: Color(hex: 0xFF5A5F), success: Color(hex: 0x4CD38A)
         )
     }
 }
 
 extension Color {
+    /// Цвет текста на заливке этим цветом: акцентом может быть любой цвет, поэтому подбираем по яркости.
+    var onFill: Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        func lin(_ v: CGFloat) -> CGFloat { v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        let luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+        return luminance > 0.22 ? Color(hex: 0x111111) : Color.white
+    }
+
+    /// `0xRRGGBB` выбранного цвета.
+    var rgbHex: UInt32 {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(self).getRed(&r, green: &g, blue: &b, alpha: &a)
+        func byte(_ v: CGFloat) -> UInt32 { UInt32((min(max(v, 0), 1) * 255).rounded()) }
+        return (byte(r) << 16) | (byte(g) << 8) | byte(b)
+    }
+
     init(hex: UInt32) {
         self.init(
             red: Double((hex >> 16) & 0xFF) / 255,

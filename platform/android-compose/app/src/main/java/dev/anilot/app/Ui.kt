@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,15 +76,18 @@ data class Palette(
     val danger: Color, val success: Color,
 )
 
+/** Цвет текста на акценте: акцентом может быть любой цвет, поэтому подбираем по яркости. */
+fun onAccentFor(accent: Color): Color = if (accent.luminance() > 0.22f) Color(0xFF111111) else Color.White
+
 private fun darkPalette(accent: Color) = Palette(
     bg = Color(0xFF0B0B0D), surface = Color(0xFF16161A), surface2 = Color(0xFF22222A), border = Color(0xFF2E2E38),
-    text = Color(0xFFF2F2F5), muted = Color(0xFF9A9AA6), accent = accent, onAccent = Color(0xFF111111),
+    text = Color(0xFFF2F2F5), muted = Color(0xFF9A9AA6), accent = accent, onAccent = onAccentFor(accent),
     danger = Color(0xFFFF5A5F), success = Color(0xFF4CD38A),
 )
 
 private fun lightPalette(accent: Color) = Palette(
     bg = Color(0xFFF4F4F7), surface = Color(0xFFFFFFFF), surface2 = Color(0xFFEBEBF0), border = Color(0xFFD9D9E0),
-    text = Color(0xFF16161A), muted = Color(0xFF6B6B78), accent = accent, onAccent = Color(0xFF111111),
+    text = Color(0xFF16161A), muted = Color(0xFF6B6B78), accent = accent, onAccent = onAccentFor(accent),
     danger = Color(0xFFD93644), success = Color(0xFF1E9E62),
 )
 

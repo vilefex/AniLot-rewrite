@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Movie
@@ -89,7 +90,6 @@ private fun SettingsHubContent(onNav: (String) -> Unit, onLogin: () -> Unit, sho
         accounts = runCatching { Api.savedAccounts().size }.getOrDefault(0)
         shiki = runCatching { Api.shikiState() }.getOrNull()
     }
-    val quality = if (s.preferredQuality == "auto") "авто" else "${s.preferredQuality}p"
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         if (showTitle) item { Text("Настройки", Modifier.padding(16.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
         item {
@@ -104,19 +104,14 @@ private fun SettingsHubContent(onNav: (String) -> Unit, onLogin: () -> Unit, sho
                 }
             }
         }
-        item { SectionTitle("Основное") }
+        // Семь разделов одним списком: всё, что относится к одной теме, лежит внутри раздела.
         item { NavRow(Icons.Outlined.Person, "Аккаунт", if (accounts == 0) "Вход и запомненные пароли" else "Запомнено аккаунтов: $accounts") { onNav("settings/account") } }
-        item { NavRow(Icons.Outlined.Palette, "Внешний вид", "${if (s.theme == "Light") "Светлая" else "Тёмная"} тема, свой цвет акцента") { onNav("settings/look") } }
-        item { SectionTitle("Просмотр") }
-        item { NavRow(Icons.Outlined.Movie, "Плеер", "${playerLabel(s.player)} · качество $quality") { onNav("settings/player") } }
-        item { NavRow(Icons.Outlined.PlayCircle, "Воспроизведение", "Источник, AniSkip, следующая серия") { onNav("settings/behavior") } }
-        item { SectionTitle("Сервисы") }
+        item { NavRow(Icons.Outlined.Palette, "Внешний вид", "${if (s.theme == "Light") "Светлая" else "Тёмная"} тема · акцент #${"%06X".format(s.accent and 0xFFFFFF)}") { onNav("settings/look") } }
+        item { NavRow(Icons.Outlined.Movie, "Воспроизведение", "${playerLabel(s.player)} · качество ${qualityLabel(s.preferredQuality)}") { onNav("settings/playback") } }
+        item { NavRow(Icons.Outlined.Download, "Загрузки", "Качество: ${qualityLabel(s.downloadQuality)} · ${if (s.openDownloadsInSystemPlayer) "плеер по умолчанию" else "плеер из настроек"}") { onNav("settings/downloads") } }
+        item { NavRow(Icons.Outlined.Language, "Сеть и кэш", "Резервный адрес API, прокси, кэш обложек") { onNav("settings/network") } }
         item { NavRow(Icons.Outlined.Cloud, "Shikimori", shiki?.nickname?.let { "Подключён: $it" } ?: "Синхронизация списков") { onNav("settings/shikimori") } }
-        item { NavRow(Icons.Outlined.Language, "Сеть и картинки", "Резервный адрес API, прокси для обложек") { onNav("settings/network") } }
-        item { SectionTitle("Приложение") }
-        item { NavRow(Icons.Outlined.Storage, "Данные и кэш", "Обложки, загрузки, история поиска") { onNav("settings/data") } }
-        item { NavRow(Icons.Outlined.SystemUpdate, "Обновления", "Установлена версия $version") { onNav("settings/updates") } }
-        item { NavRow(Icons.Outlined.Info, "О приложении", "AniLot $version") { onNav("settings/about") } }
+        item { NavRow(Icons.Outlined.Info, "О приложении", "AniLot $version · обновления") { onNav("settings/about") } }
     }
 }
 
@@ -124,11 +119,26 @@ private val playerOptions = listOf("Builtin" to "Встроенный (libmpv)",
 
 private fun playerLabel(id: String) = playerOptions.firstOrNull { it.first == id }?.second ?: id
 
+/** Подраздел внутри страницы раздела: без собственной шапки и прокрутки, только заголовок группы. */
+private val LocalEmbedded = androidx.compose.runtime.compositionLocalOf { false }
+
+@Composable
+private fun Embedded(content: @Composable () -> Unit) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalEmbedded provides true) { content() }
+}
+
 @Composable
 private fun SettingsPageScaffold(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        ScreenBar(title, onBack)
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) { content() }
+    if (LocalEmbedded.current) {
+        Column(Modifier.fillMaxWidth()) {
+            SectionTitle(title)
+            content()
+        }
+    } else {
+        Column(Modifier.fillMaxSize()) {
+            ScreenBar(title, onBack)
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) { content() }
+        }
     }
 }
 
@@ -137,12 +147,10 @@ fun SettingsPage(route: String, onBack: () -> Unit, onLogin: () -> Unit) {
     when (route) {
         "account" -> AccountSettings(onBack, onLogin)
         "look" -> AppearanceSettings(onBack)
-        "player" -> PlayerSettings(onBack)
-        "behavior" -> BehaviorSettings(onBack)
+        "playback" -> PlaybackSettings(onBack)
+        "downloads" -> DownloadSettings(onBack)
         "shikimori" -> ShikimoriSettings(onBack)
         "network" -> NetworkSettings(onBack)
-        "data" -> DataSettings(onBack)
-        "updates" -> UpdateSettings(onBack)
         else -> AboutSettings(onBack)
     }
 }
@@ -198,7 +206,21 @@ private val accents = listOf(0xFF8A1FL, 0xE53935L, 0xEC407AL, 0x8E24AAL, 0x3F51B
 private fun AppearanceSettings(onBack: () -> Unit) {
     val s = Prefs.settings
     val set = setter()
-    var hex by remember(s.accent) { mutableStateOf("%06X".format(s.accent)) }
+    // `pick` — выбранный цвет, `hsv` — его положение в палитре; сохраняется с небольшой задержкой, пока палец ещё ведёт по палитре.
+    var pick by remember { mutableStateOf(s.accent and 0xFFFFFF) }
+    var hsv by remember { mutableStateOf(accentToHsv(s.accent)) }
+    var hex by remember { mutableStateOf("%06X".format(s.accent and 0xFFFFFF)) }
+    LaunchedEffect(pick) {
+        hex = "%06X".format(pick)
+        if (pick != (s.accent and 0xFFFFFF)) {
+            kotlinx.coroutines.delay(150)
+            set("accent", pick.toString())
+        }
+    }
+    fun choose(c: Long) {
+        pick = c and 0xFFFFFF
+        hsv = accentToHsv(pick)
+    }
     SettingsPageScaffold("Внешний вид", onBack) {
         SectionTitle("Тема")
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -210,22 +232,69 @@ private fun AppearanceSettings(onBack: () -> Unit) {
             accents.forEach { c ->
                 Box(
                     Modifier.size(36.dp).clip(CircleShape).background(Color(0xFF000000 or c))
-                        .border(if (s.accent == c) 3.dp else 0.dp, pal.text, CircleShape)
-                        .clickable { set("accent", c.toString()) },
+                        .border(if (pick == c) 3.dp else 0.dp, pal.text, CircleShape)
+                        .clickable { choose(c) },
                 )
             }
         }
-        OutlinedTextField(
-            value = hex,
-            onValueChange = { v ->
-                hex = v.filter { it.isLetterOrDigit() }.take(6).uppercase()
-                if (hex.length == 6) hex.toLongOrNull(16)?.let { set("accent", it.toString()) }
-            },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            label = { Text("Свой цвет (HEX, RRGGBB)") },
-            singleLine = true,
-        )
-        Note("Оранжевый #FF8A1F — основной цвет AniLot.")
+        AniCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("Свой цвет", fontWeight = FontWeight.SemiBold)
+                AccentPicker(hsv, onChange = { h -> hsv = h; pick = accentFromHsv(h) })
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(
+                        Modifier.size(52.dp).clip(CircleShape).background(Color(0xFF000000 or pick))
+                            .border(1.dp, pal.border, CircleShape),
+                    )
+                    OutlinedTextField(
+                        value = hex,
+                        onValueChange = { v ->
+                            hex = v.filter { it.isLetterOrDigit() }.take(6).uppercase()
+                            if (hex.length == 6) hex.toLongOrNull(16)?.let { c ->
+                                pick = c
+                                hsv = accentToHsv(c)
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("HEX (RRGGBB)") },
+                        singleLine = true,
+                    )
+                }
+                TextButton(onClick = { choose(0xFF8A1FL) }) { Text("Вернуть оранжевый") }
+            }
+        }
+        Note("Основной стиль AniLot — чёрный и оранжевый; акцентом может быть абсолютно любой цвет.")
+    }
+}
+
+@Composable
+private fun PlaybackSettings(onBack: () -> Unit) {
+    SettingsPageScaffold("Воспроизведение", onBack) {
+        Embedded { PlayerSettings(onBack) }
+        Embedded { BehaviorSettings(onBack) }
+    }
+}
+
+@Composable
+private fun DownloadSettings(onBack: () -> Unit) {
+    val s = Prefs.settings
+    val set = setter()
+    var size by remember { mutableStateOf(0L) }
+    LaunchedEffect(Unit) { size = runCatching { Api.downloadsSize() }.getOrDefault(0L) }
+    SettingsPageScaffold("Загрузки", onBack) {
+        SectionTitle("Качество загрузки")
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            (listOf("ask") + QUALITIES).forEach { q ->
+                FilterChip(selected = s.downloadQuality == q, onClick = { set("download_quality", quote(q)) }, label = { Text(qualityLabel(q)) })
+            }
+        }
+        Note("«Спрашивать» — при каждой загрузке показывается список качеств, доступных у этой серии. Если выбранного качества нет, скачивается ближайшее меньшее; «Авто» — лучшее из доступных.")
+        SectionTitle("Скачанные серии")
+        SwitchRow("Открывать в плеере по умолчанию", s.openDownloadsInSystemPlayer) { set("open_downloads_in_system_player", "$it") }
+        Note("Скачанный файл передаётся приложению, которое выбрано в Android для видео по умолчанию. Если по умолчанию ничего не выбрано, система предложит выбрать плеер и запомнить выбор. Выключите, чтобы использовать плеер из раздела «Воспроизведение».")
+        AniCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(Modifier.padding(14.dp)) { StatLine("Скачанные серии", formatSize(size)) }
+        }
     }
 }
 
@@ -233,10 +302,9 @@ private fun AppearanceSettings(onBack: () -> Unit) {
 private fun PlayerSettings(onBack: () -> Unit) {
     val s = Prefs.settings
     val set = setter()
-    val qualities = listOf("1080", "720", "480", "360", "auto")
+    val qualities = QUALITIES
     val speeds = listOf(0.75, 1.0, 1.25, 1.5, 2.0)
     SettingsPageScaffold("Плеер", onBack) {
-        SectionTitle("Внешний плеер")
         playerOptions.forEach { (id, label) ->
             Row(Modifier.fillMaxWidth().clickable { set("player", quote(id)) }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(selected = s.player == id, onClick = { set("player", quote(id)) })
@@ -245,12 +313,13 @@ private fun PlayerSettings(onBack: () -> Unit) {
         }
         Note(if (s.player == "Builtin") "Встроенный плеер на libmpv: ASS/SSA, HLS, шейдеры Anime4K, аппаратное декодирование (MediaCodec), AniSkip, PiP. Внешние плееры остаются запасным вариантом." else "Серия открывается во внешнем плеере: mpv-android, VLC или системном.")
         BuiltinPlayerSettings()
-        SectionTitle("Предпочитаемое качество")
+        SectionTitle("Качество просмотра")
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             qualities.forEach { q ->
-                FilterChip(selected = s.preferredQuality == q, onClick = { set("preferred_quality", quote(q)) }, label = { Text(if (q == "auto") "Авто" else "${q}p") })
+                FilterChip(selected = s.preferredQuality == q, onClick = { set("preferred_quality", quote(q)) }, label = { Text(qualityLabel(q)) })
             }
         }
+        Note("Максимум — 2160p (4K). Если у серии нет выбранного качества, берётся ближайшее меньшее; «Авто» — лучшее из доступных.")
         SectionTitle("Скорость воспроизведения")
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             speeds.forEach { v ->
@@ -264,7 +333,7 @@ private fun PlayerSettings(onBack: () -> Unit) {
 private fun BehaviorSettings(onBack: () -> Unit) {
     val s = Prefs.settings
     val set = setter()
-    SettingsPageScaffold("Воспроизведение", onBack) {
+    SettingsPageScaffold("Серии и прогресс", onBack) {
         SectionTitle("Серии")
         SwitchRow("Запоминать озвучку и источник", s.rememberSource) { set("remember_source", "$it") }
         SwitchRow("Искать метки опенингов и эндингов (AniSkip)", s.aniskip) { set("aniskip", "$it") }
@@ -281,7 +350,7 @@ private fun BehaviorSettings(onBack: () -> Unit) {
 private fun NetworkSettings(onBack: () -> Unit) {
     val s = Prefs.settings
     val set = setter()
-    SettingsPageScaffold("Сеть и картинки", onBack) {
+    SettingsPageScaffold("Сеть и кэш", onBack) {
         SectionTitle("Подключение к Anixart")
         SwitchRow("Альтернативное подключение", s.alternativeConnection) { set("alternative_connection", "$it") }
         Note("Использует резервный адрес API. Включите, если приложение не может загрузить ленту или войти.")
@@ -294,6 +363,7 @@ private fun NetworkSettings(onBack: () -> Unit) {
             label = { Text("Свой прокси (https://proxy/?url={url})") }, singleLine = true,
         )
         Note("Обложки загружаются параллельно и сохраняются на устройстве в уменьшенном виде.")
+        Embedded { DataSettings(onBack) }
     }
 }
 
@@ -309,7 +379,7 @@ private fun DataSettings(onBack: () -> Unit) {
         dl = runCatching { Api.downloadsSize() }.getOrDefault(0L)
     }
     LaunchedEffect(Unit) { reload() }
-    SettingsPageScaffold("Данные и кэш", onBack) {
+    SettingsPageScaffold("Кэш и данные", onBack) {
         AniCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatLine("Кэш обложек", formatSize(cache))
@@ -393,6 +463,7 @@ private fun AboutSettings(onBack: () -> Unit) {
             AniButton("Сообщить о проблеме", primary = false) { Players.openUrl(ctx, "https://github.com/vilefex/AniLot-rewrite/issues") }
             Note("Иконки интерфейса — Lucide (ISC). Лицензия проекта — MIT.")
         }
+        Embedded { UpdateSettings(onBack) }
     }
 }
 
