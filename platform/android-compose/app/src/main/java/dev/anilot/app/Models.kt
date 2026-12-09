@@ -336,6 +336,10 @@ data class ShikiState(
     val clientId: String = "",
     val clientSecret: String = "",
     val redirectUri: String = "",
+    /** Оба Redirect URI (ПК и телефон), которые нужно вписать в приложение Shikimori. */
+    val redirectUris: List<String> = emptyList(),
+    /** Те же адреса одним текстом — по одному на строку (для буфера обмена). */
+    val redirectBlock: String = "",
     val lastImportNickname: String = "",
     val syncProgress: Boolean = true,
 )

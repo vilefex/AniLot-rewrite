@@ -115,6 +115,10 @@ struct ShikiState: Codable {
     var clientId: String = ""
     var clientSecret: String = ""
     var redirectUri: String = ""
+    /// Оба Redirect URI (ПК и телефон), которые нужно вписать в приложение Shikimori.
+    var redirectUris: [String] = []
+    /// Те же адреса одним текстом — по одному на строку (для буфера обмена).
+    var redirectBlock: String = ""
     var lastImportNickname: String = ""
     var syncProgress: Bool = true
 }

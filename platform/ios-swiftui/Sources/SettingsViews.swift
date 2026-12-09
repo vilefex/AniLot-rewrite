@@ -380,27 +380,36 @@ private struct ShikimoriSettings: View {
     @State private var nickname = ""
     @State private var busy = false
     @State private var message: String?
-    @State private var copied = false
+    @State private var copied: String?
 
-    /// Единый для всех платформ Redirect URI (приходит из ядра; запасное значение — то же самое).
-    private var redirectUri: String { state.redirectUri.isEmpty ? "urn:ietf:wg:oauth:2.0:oob" : state.redirectUri }
+    /// Оба Redirect URI приходят из ядра; запасные значения — те же самые.
+    private var redirectUris: [String] { state.redirectUris.isEmpty ? ["http://127.0.0.1:53682/callback", "anilot://shikimori"] : state.redirectUris }
+    private var redirectBlock: String { state.redirectBlock.isEmpty ? redirectUris.joined(separator: "\n") : state.redirectBlock }
+
+    private func copy(_ text: String, _ done: String) {
+        UIPasteboard.general.string = text
+        copied = done
+        Task { try? await Task.sleep(nanoseconds: 2_000_000_000); if copied == done { copied = nil } }
+    }
 
     var body: some View {
         SettingsPage(title: "Shikimori") {
             GroupTitle("Приложение Shikimori (OAuth)")
-            NoteText("Создайте приложение на shikimori.io/oauth/applications и укажите этот Redirect URI — он одинаковый на всех устройствах (ПК, Android, iPhone):")
-            HStack(spacing: 8) {
-                Text(redirectUri).font(.footnote.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                Button(copied ? "Скопировано" : "Копировать") {
-                    UIPasteboard.general.string = redirectUri
-                    copied = true
-                    Task { try? await Task.sleep(nanoseconds: 2_000_000_000); copied = false }
-                }.buttonStyle(AniButtonStyle(primary: false))
+            NoteText("1. Откройте shikimori.io/oauth/applications и создайте приложение с названием «AniLot».\n2. В поле Redirect URI вставьте оба адреса ниже (каждый на своей строке): один и тот же Client ID будет работать и на iPhone, и на ПК. Кнопка «Копировать оба адреса» копирует ровно то, что нужно.\n3. Скопируйте Client ID (и Client Secret, если он есть) в поля ниже.")
+            ForEach(redirectUris, id: \.self) { uri in
+                HStack(spacing: 8) {
+                    Text(uri).font(.footnote.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    Button(copied == uri ? "Скопировано" : "Копировать") { copy(uri, uri) }
+                        .buttonStyle(AniButtonStyle(primary: false))
+                }
             }
+            NoteText("Первый адрес принимает AniLot на ПК, второй (anilot://shikimori) открывает это приложение на iPhone и Android.")
+            Button(copied == "all" ? "Скопировано" : "Копировать оба адреса") { copy(redirectBlock, "all") }
+                .buttonStyle(AniButtonStyle())
             Button("Открыть страницу приложений") { Players.openURL("https://shikimori.io/oauth/applications") }
                 .buttonStyle(AniButtonStyle(primary: false))
             TextField("Client ID", text: $clientId).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
-            SecureField("Client Secret", text: $clientSecret).textFieldStyle(.roundedBorder)
+            SecureField("Client Secret (если есть)", text: $clientSecret).textFieldStyle(.roundedBorder)
             HStack(spacing: 8) {
                 Button("Сохранить") { Task { await saveCredentials(); message = "Сохранено" } }.buttonStyle(AniButtonStyle(primary: false))
                 if state.authorized {
@@ -408,7 +417,10 @@ private struct ShikimoriSettings: View {
                 } else {
                     Button("Войти через Shikimori") {
                         Task {
+                            busy = true
+                            defer { busy = false }
                             await saveCredentials()
+                            // Проверка зеркал может занять несколько секунд — кнопка блокируется.
                             do { Players.openURL(try await Api.shikiAuthorizeUrl()) } catch { message = humanMessage(error) }
                         }
                     }.buttonStyle(AniButtonStyle()).disabled(busy)
@@ -417,8 +429,8 @@ private struct ShikimoriSettings: View {
             if state.authorized {
                 Text("Подключён: \(state.nickname ?? "")").foregroundStyle(pal.success).fontWeight(.semibold)
             } else {
-                TextField("Код авторизации или ссылка", text: $code).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
-                NoteText("После входа Shikimori покажет код авторизации: скопируйте его и вставьте сюда.")
+                TextField("Код или ссылка из адресной строки", text: $code).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
+                NoteText("После подтверждения доступа AniLot откроется сам. Если этого не произошло, скопируйте адрес из адресной строки браузера (или код со страницы) и вставьте сюда.")
                 Button("Подтвердить код") { exchange(code) }.buttonStyle(AniButtonStyle(primary: false)).disabled(code.isEmpty || busy)
             }
 

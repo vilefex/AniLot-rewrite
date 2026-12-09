@@ -410,13 +410,18 @@ bash scripts/build-ios-swiftui.sh
 
 Для экспорта данных списка Anixart в Shikimori:
 
-1. Создайте OAuth-приложение на [странице OAuth-приложений Shikimori](https://shikimori.io/oauth/applications).
-2. Укажите Redirect URI <code>urn:ietf:wg:oauth:2.0:oob</code>. В настройках OAuth-приложения Shikimori должен быть указан именно этот адрес.
-3. Скопируйте Client ID и Client Secret в AniLot: **Настройки → Shikimori**.
-4. Запустите вход через Shikimori.
-5. Скопируйте показанный Shikimori код авторизации и вставьте его в AniLot.
+1. Создайте OAuth-приложение на [странице OAuth-приложений Shikimori](https://shikimori.io/oauth/applications). Назовите его **AniLot** (Shikimori требует, чтобы `User-Agent` совпадал с названием приложения).
+2. Откройте **Настройки → Shikimori** в AniLot и нажмите **Копировать оба адреса**. Вставьте скопированный текст в поле **Redirect URI** приложения — по одному адресу на строку:
 
-Один и тот же Redirect URI используется в desktop-, Android- и iOS-клиентах.
+   ```
+   http://127.0.0.1:53682/callback
+   anilot://shikimori
+   ```
+
+   Первый адрес использует desktop-клиент (AniLot принимает код встроенным локальным сервером), второй — Android и iOS (ссылка открывает приложение). Если вписать оба, один Client ID работает на всех устройствах. Старый адрес `urn:ietf:wg:oauth:2.0:oob` больше не используется: Shikimori теперь требует точный Redirect URI.
+3. Скопируйте Client ID в AniLot. Client Secret нужен, только если Shikimori его показал; у публичного приложения поле оставьте пустым.
+4. Нажмите **Войти через Shikimori** и подтвердите доступ в браузере. AniLot завершит вход сам (используются PKCE S256 и `state`).
+5. Если браузер не вернулся в AniLot, скопируйте адрес из адресной строки (или код со страницы) и вставьте в поле кода.
 
 Для **импорта публичного списка** достаточно указать ник Shikimori и запустить импорт; OAuth для чтения публичных данных не требуется. Вход в Anixart всё равно необходим.
 

@@ -478,46 +478,83 @@ impl AniLotApp {
 
     fn shiki_sign_in(&mut self, cx: &mut Context<Self>) {
         let (id, secret) = self.save_shiki_credentials(cx);
-        if id.is_empty() || secret.is_empty() {
-            self.toast("Укажите Client ID и Client Secret приложения Shikimori", cx);
+        if id.is_empty() {
+            self.toast("Укажите Client ID приложения Shikimori", cx);
             return;
         }
         // shikimori.one и shiki.one заблокированы РКН: сначала находим рабочее зеркало (в фоне,
         // проверка может занять несколько секунд), и только потом открываем страницу авторизации.
         self.toast("Проверяем доступность Shikimori…", cx);
-        let (probe_id, probe_secret) = (id.clone(), secret.clone());
+        let (login_id, login_secret) = (id.clone(), secret.clone());
         self.bg(
             cx,
             move |b| {
-                let s = Shikimori::new(b.http.clone(), b.storage.clone(), &probe_id, &probe_secret);
-                let _ = shikimori::working_base();
-                s.authorize_url()
+                let s = Shikimori::new(b.http.clone(), b.storage.clone(), &login_id, &login_secret);
+                let started = s.begin_login().map_err(|e| e.to_string());
+                b.storage.flush();
+                started
             },
-            move |this, url, cx| {
-                crate::host::open_url(cx, &url);
-                // Один и тот же сценарий на всех устройствах: Shikimori показывает код на странице —
-                // его нужно скопировать и вставить в поле ниже.
-                this.toast("После входа скопируйте код со страницы Shikimori и вставьте его ниже", cx);
+            move |this, started, cx| match started {
+                Err(e) => this.toast(e, cx),
+                Ok(login) => {
+                    crate::host::open_url(cx, &login.url);
+                    this.toast("Подтвердите доступ в браузере — AniLot подключится сам", cx);
+                    // Браузер вернётся на http://127.0.0.1:53682/callback — код принимает AniLot.
+                    this.shiki_wait_for_browser(id, secret, cx);
+                }
             },
         );
     }
 
+    /// Ждёт, пока Shikimori вернёт браузер на локальный адрес, и сразу завершает вход.
+    fn shiki_wait_for_browser(&mut self, id: String, secret: String, cx: &mut Context<Self>) {
+        self.bg(
+            cx,
+            move |b| -> Result<Option<String>, String> {
+                let callback = match shikimori::wait_for_login_callback(Duration::from_secs(300)) {
+                    Ok(url) => url,
+                    // Новое нажатие «Войти» заменило это ожидание — сообщать нечего.
+                    Err(anilot_core::Error::Cancelled) => return Ok(None),
+                    Err(e) => return Err(e.to_string()),
+                };
+                let s = Shikimori::new(b.http.clone(), b.storage.clone(), &id, &secret);
+                let nick = s.complete_login(&callback).map_err(|e| e.to_string())?;
+                b.storage.flush();
+                Ok(Some(nick))
+            },
+            |this, result, cx| match result {
+                Ok(Some(nick)) => this.toast(format!("Shikimori подключён: {nick}"), cx),
+                Ok(None) => {}
+                Err(e) => this.toast(format!("{e}. Можно вставить адрес из браузера в поле ниже."), cx),
+            },
+        );
+    }
+
+    /// Ручной ввод: код, адрес страницы с кодом или вся ссылка возврата из адресной строки.
     fn shiki_apply_code(&mut self, cx: &mut Context<Self>) {
         let (id, secret) = self.save_shiki_credentials(cx);
-        let code = shikimori::extract_code(self.shiki.code.read(cx).text());
-        if code.is_empty() {
+        let input = self.shiki.code.read(cx).text().trim().to_string();
+        if input.is_empty() {
+            self.toast("Вставьте код или ссылку из адресной строки браузера", cx);
+            return;
+        }
+        if id.is_empty() {
+            self.toast("Укажите Client ID приложения Shikimori", cx);
             return;
         }
         self.bg(
             cx,
             move |b| {
-                let mut s = Shikimori::new(b.http.clone(), b.storage.clone(), &id, &secret);
-                // тот же redirect, что и в запросе авторизации (единый для всех платформ)
-                s.redirect_uri = shikimori::default_redirect().into();
-                s.exchange_code(&code).map_err(|e| e.to_string())
+                let s = Shikimori::new(b.http.clone(), b.storage.clone(), &id, &secret);
+                let r = s.complete_login(&input).map_err(|e| e.to_string());
+                b.storage.flush();
+                r
             },
             |this, r, cx| match r {
-                Ok(nick) => this.toast(format!("Shikimori подключён: {nick}"), cx),
+                Ok(nick) => {
+                    shikimori::cancel_login_wait();
+                    this.toast(format!("Shikimori подключён: {nick}"), cx)
+                }
                 Err(e) => this.toast(e, cx),
             },
         );
@@ -602,30 +639,54 @@ impl AniLotApp {
         col = col.child(theme::card(&p).flex().flex_col().gap_2().child(status));
 
         col = col.child(theme::section("Приложение Shikimori (для экспорта)", &p));
-        col = col
-            .child(theme::muted(format!(
-                "Создайте приложение на {}/oauth/applications и укажите Redirect URI (одинаковый на всех устройствах — его можно скопировать кнопкой ниже). Домены shikimori.one и shiki.one заблокированы в РФ — приложение работает на любом зеркале, адрес выбирается автоматически.",
-                shikimori::SHIKI_BASE.trim_start_matches("https://"),
-            ), &p))
-            .child(
+        col = col.child(theme::muted(format!(
+            "1. Откройте {}/oauth/applications и создайте приложение с названием «{}».\n\
+             2. В поле Redirect URI вставьте оба адреса ниже (каждый на своей строке) — тогда один и тот же Client ID работает на ПК, Android и iPhone. Кнопка «Копировать оба адреса» копирует ровно то, что нужно.\n\
+             3. Скопируйте Client ID (и Client Secret, если он есть) сюда и нажмите «Войти через Shikimori».",
+            shikimori::SHIKI_BASE.trim_start_matches("https://"),
+            shikimori::APP_NAME,
+        ), &p));
+        let mut uri_rows = div().flex().flex_col().gap_2();
+        for (i, (label, uri)) in [
+            ("ПК (Windows, Linux, macOS) — принимается автоматически", shikimori::REDIRECT_LOOPBACK),
+            ("Android и iPhone — открывает приложение", shikimori::REDIRECT_MOBILE),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            uri_rows = uri_rows.child(
                 theme::card(&p).flex().items_center().gap_2()
-                    .child(div().flex_1().min_w_0().text_sm().child(shikimori::default_redirect()))
-                    .child(theme::button("shiki-copy-redirect", "Копировать", &p, false).on_click(cx.listener(|this, _, _, cx| {
-                        crate::host::copy_text(cx, shikimori::default_redirect());
+                    .child(
+                        div().flex_1().min_w_0().flex().flex_col().gap_1()
+                            .child(theme::muted(label, &p))
+                            .child(div().text_sm().child(uri)),
+                    )
+                    .child(theme::button(("shiki-copy-redirect", i), "Копировать", &p, false).on_click(cx.listener(move |this, _, _, cx| {
+                        crate::host::copy_text(cx, uri);
                         this.toast("Redirect URI скопирован", cx);
                     }))),
-            )
+            );
+        }
+        col = col
+            .child(uri_rows)
+            .child(theme::button("shiki-copy-redirect-all", "Копировать оба адреса", &p, true).on_click(cx.listener(|this, _, _, cx| {
+                crate::host::copy_text(cx, &shikimori::redirect_uris_text());
+                this.toast("Оба Redirect URI скопированы — вставьте их в приложение Shikimori", cx);
+            })))
             .child(self.shiki.client_id.clone())
             .child(self.shiki.client_secret.clone())
+            .child(theme::muted("Client Secret нужен, только если Shikimori его показал. У публичного приложения поле оставьте пустым.", &p))
             .child(
                 div().flex().flex_wrap().gap_2()
                     .child(theme::button("shiki-login", "Войти через Shikimori", &p, true).on_click(cx.listener(|this, _, _, cx| this.shiki_sign_in(cx))))
                     .child(theme::button("shiki-logout", "Отключить", &p, false).on_click(cx.listener(|this, _, _, cx| {
                         let s = this.shikimori(cx, "", "");
                         s.sign_out();
+                        shikimori::cancel_login_wait();
                         this.toast("Аккаунт Shikimori отключён", cx);
                     }))),
             )
+            .child(theme::muted("Если браузер не вернулся в AniLot сам, скопируйте адрес из его адресной строки (или код со страницы) и вставьте сюда:", &p))
             .child(self.shiki.code.clone())
             .child(theme::button("shiki-code", "Применить код", &p, false).on_click(cx.listener(|this, _, _, cx| this.shiki_apply_code(cx))));
 

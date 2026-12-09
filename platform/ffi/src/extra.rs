@@ -146,28 +146,32 @@ impl Engine {
             "client_id": s.settings.shikimori_client_id,
             "client_secret": s.settings.shikimori_client_secret,
             "redirect_uri": shiki.redirect_uri,
+            // Оба адреса для поля «Redirect URI» приложения Shikimori (ПК + телефон) и готовый
+            // текст для буфера обмена — по одному адресу на строку.
+            "redirect_uris": shikimori::REDIRECT_URIS,
+            "redirect_block": shikimori::redirect_uris_text(),
+            "app_name": shikimori::APP_NAME,
             "last_import_nickname": s.settings.last_import_nickname,
             "sync_progress": s.settings.sync_progress,
         }))
     }
 
+    /// Адрес страницы подтверждения доступа (с `state` и PKCE). Client Secret не обязателен:
+    /// у «публичного» приложения Shikimori его нет.
     pub fn shiki_authorize_url(&self) -> FfiResult<String> {
         let shiki = self.shiki();
-        if shiki.client_id.is_empty() || shiki.client_secret.is_empty() {
-            return Err(err(
-                "Укажите Client ID и Client Secret приложения Shikimori",
-            ));
-        }
-        Ok(shiki.authorize_url())
+        let login = shiki.begin_login().map_err(err)?;
+        // Вход нужно пережить выгрузку приложения, пока открыт браузер.
+        self.storage.flush();
+        Ok(login.url)
     }
 
-    /// Принимает код авторизации или всю ссылку `anilot://shikimori?code=…`. Возвращает ник.
+    /// Принимает код, адрес страницы с кодом или всю ссылку `anilot://shikimori?code=…&state=…`.
+    /// Возвращает ник.
     pub fn shiki_exchange_code(&self, input: String) -> FfiResult<String> {
-        let code = shikimori::extract_code(&input);
-        if code.is_empty() {
-            return Err(err("Код авторизации не найден"));
-        }
-        self.shiki().exchange_code(&code).map_err(err)
+        let nick = self.shiki().complete_login(&input).map_err(err)?;
+        self.storage.flush();
+        Ok(nick)
     }
 
     pub fn shiki_sign_out(&self) {

@@ -290,8 +290,8 @@ impl AniLotApp {
         let shiki = ShikiUi {
             nick: cx.new(|cx| TextField::new(cx, "Ник на Shikimori", false)),
             client_id: cx.new(|cx| TextField::new(cx, "Client ID", false)),
-            client_secret: cx.new(|cx| TextField::new(cx, "Client Secret", true)),
-            code: cx.new(|cx| TextField::new(cx, "Код авторизации (если не вернулся сам)", false)),
+            client_secret: cx.new(|cx| TextField::new(cx, "Client Secret (если есть)", true)),
+            code: cx.new(|cx| TextField::new(cx, "Код или ссылка из адресной строки", false)),
             running: false,
             progress: (String::new(), 0.0),
             report: None,

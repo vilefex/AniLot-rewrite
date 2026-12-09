@@ -143,7 +143,9 @@ pub fn resolve_mal_via_shikimori(
         crate::shikimori::working_base(),
         url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>()
     );
-    let Ok(resp) = http.get_retry(&url, &[("Accept", "application/json"), ("User-Agent", "AniLot")], 3) else {
+    // Общий с синхронизацией лимит запросов к Shikimori (5/с, 90/мин).
+    crate::shikimori::throttle();
+    let Ok(resp) = http.get_retry(&url, &[("Accept", "application/json"), ("User-Agent", crate::shikimori::APP_NAME)], 3) else {
         return (None, false);
     };
     if !resp.ok() {

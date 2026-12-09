@@ -455,19 +455,26 @@ private fun ShikimoriSettings(onBack: () -> Unit) {
 
     SettingsPageScaffold("Shikimori", onBack) {
         SectionTitle("Приложение Shikimori (OAuth)")
-        Note("Создайте приложение на shikimori.io/oauth/applications и укажите этот Redirect URI — он одинаковый на всех устройствах (ПК, Android, iPhone):")
-        val redirectUri = state.redirectUri.ifBlank { "urn:ietf:wg:oauth:2.0:oob" }
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SelectionContainer(Modifier.weight(1f)) { Text(redirectUri, fontSize = 13.sp, fontFamily = FontFamily.Monospace) }
-            AniButton("Копировать", primary = false) { Players.copy(ctx, redirectUri, "Redirect URI скопирован") }
+        Note("1. Откройте shikimori.io/oauth/applications и создайте приложение с названием «AniLot».\n2. В поле Redirect URI вставьте оба адреса ниже (каждый на своей строке): один и тот же Client ID будет работать и на телефоне, и на ПК. Кнопка «Копировать оба адреса» копирует ровно то, что нужно.\n3. Скопируйте Client ID (и Client Secret, если он есть) в поля ниже.")
+        val redirectUris = state.redirectUris.ifEmpty { listOf("http://127.0.0.1:53682/callback", "anilot://shikimori") }
+        val redirectBlock = state.redirectBlock.ifBlank { redirectUris.joinToString("\n") }
+        redirectUris.forEach { uri ->
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SelectionContainer(Modifier.weight(1f)) { Text(uri, fontSize = 13.sp, fontFamily = FontFamily.Monospace) }
+                AniButton("Копировать", primary = false) { Players.copy(ctx, uri, "Redirect URI скопирован") }
+            }
         }
-        AniButton("Открыть страницу приложений", primary = false, modifier = Modifier.padding(horizontal = 16.dp)) {
+        Note("Первый адрес принимает AniLot на ПК, второй (anilot://shikimori) открывает это приложение на Android и iPhone.")
+        AniButton("Копировать оба адреса", modifier = Modifier.padding(horizontal = 16.dp)) {
+            Players.copy(ctx, redirectBlock, "Оба Redirect URI скопированы — вставьте их в приложение Shikimori")
+        }
+        AniButton("Открыть страницу приложений", primary = false, modifier = Modifier.padding(16.dp, 8.dp)) {
             Players.openUrl(ctx, "https://shikimori.io/oauth/applications")
         }
         OutlinedTextField(clientId, { clientId = it }, Modifier.fillMaxWidth().padding(16.dp, 8.dp), label = { Text("Client ID") }, singleLine = true)
         OutlinedTextField(
             clientSecret, { clientSecret = it }, Modifier.fillMaxWidth().padding(16.dp, 0.dp),
-            label = { Text("Client Secret") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
+            label = { Text("Client Secret (если есть)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(),
         )
         Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AniButton("Сохранить", primary = false) {
@@ -485,12 +492,15 @@ private fun ShikimoriSettings(onBack: () -> Unit) {
             } else {
                 AniButton("Войти через Shikimori", enabled = !busy) {
                     scope.launch {
+                        busy = true
                         try {
                             Prefs.set("shikimori_client_id", quote(clientId.trim()))
                             Prefs.set("shikimori_client_secret", quote(clientSecret.trim()))
+                            // Проверка зеркал может занять несколько секунд — кнопка блокируется.
                             Players.openUrl(ctx, Api.shikiAuthorizeUrl())
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) { toast(ctx, e.message) }
+                        finally { busy = false }
                     }
                 }
             }
@@ -499,9 +509,9 @@ private fun ShikimoriSettings(onBack: () -> Unit) {
         else {
             OutlinedTextField(
                 code, { code = it }, Modifier.fillMaxWidth().padding(16.dp, 0.dp),
-                label = { Text("Код авторизации или ссылка") }, singleLine = true,
+                label = { Text("Код или ссылка из адресной строки") }, singleLine = true,
             )
-            Note("После входа Shikimori покажет код авторизации: скопируйте его и вставьте сюда.")
+            Note("После подтверждения доступа AniLot откроется сам. Если этого не произошло, скопируйте адрес из адресной строки браузера (или код со страницы) и вставьте сюда.")
             AniButton("Подтвердить код", primary = false, enabled = code.isNotBlank() && !busy, modifier = Modifier.padding(16.dp, 4.dp)) { exchange(code) }
         }
 

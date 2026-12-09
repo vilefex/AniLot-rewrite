@@ -410,13 +410,18 @@ The generated IPA is **unsigned**. It must be signed with an appropriate certifi
 
 To export Anixart list information to Shikimori:
 
-1. Create an OAuth application on the [Shikimori OAuth applications page](https://shikimori.io/oauth/applications).
-2. Set the redirect URI to <code>urn:ietf:wg:oauth:2.0:oob</code>. Use this exact URI in the Shikimori application settings.
-3. Copy the Shikimori Client ID and Client Secret into **Settings → Shikimori** in AniLot.
-4. Start the Shikimori sign-in flow.
-5. Copy the authorization code shown by Shikimori and paste it into AniLot.
+1. Create an OAuth application on the [Shikimori OAuth applications page](https://shikimori.io/oauth/applications). Name it **AniLot** (Shikimori requires the `User-Agent` to match the application name).
+2. Open **Settings → Shikimori** in AniLot and press **Copy both addresses**. Paste the copied text into the application's **Redirect URI** field, one address per line:
 
-The same redirect URI is used by the desktop, Android and iOS clients.
+   ```
+   http://127.0.0.1:53682/callback
+   anilot://shikimori
+   ```
+
+   The first address is used by the desktop client (AniLot receives the code with a built-in local server), the second one by Android and iOS (the link opens the app). Registering both lets one Client ID work on every device. The old `urn:ietf:wg:oauth:2.0:oob` address is no longer used: Shikimori now requires an exact redirect URI.
+3. Copy the Client ID into AniLot. Client Secret is only needed if Shikimori shows one; leave it empty for a public application.
+4. Press **Sign in with Shikimori** and confirm access in the browser. AniLot finishes the sign-in by itself (PKCE S256 and `state` are used).
+5. If the browser does not return to AniLot, copy the address from its address bar (or the code from the page) and paste it into the code field.
 
 To **import a public list**, enter the Shikimori nickname and start the import; Shikimori OAuth is not required for public data. Anixart sign-in is still required.
 
