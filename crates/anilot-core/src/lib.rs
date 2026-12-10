@@ -32,6 +32,7 @@ pub mod storage;
 pub mod subtitles;
 pub mod titlematch;
 pub mod torrent;
+pub mod torrent_checksum;
 pub mod update;
 
 pub use error::{Error, Result};
