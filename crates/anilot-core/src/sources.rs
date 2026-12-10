@@ -310,27 +310,73 @@ fn resolve_kodik(http: &Http, url: &str) -> Result<ResolvedMedia> {
         media.variants.push(StreamVariant { label: quality.clone(), url: link });
     }
     media.headers = vec![("Referer".into(), format!("{origin}/")), ("User-Agent".into(), crate::http::BROWSER_USER_AGENT.into())];
-    add_hidden_kodik_quality(http, &mut media);
+    kodik_relabel(http, &mut media);
     Ok(media)
 }
 
-/// Ответ Kodik содержит только 360/480/720, но на его CDN у большинства серий лежит и манифест 1080p:
-/// тот же путь, где в имени файла `720.mp4` заменено на `1080.mp4`. Ссылку подставляем лишь после проверки,
-/// что манифест существует, — для части серий 1080p действительно нет.
-fn add_hidden_kodik_quality(http: &Http, media: &mut ResolvedMedia) {
-    const HIDDEN: u32 = 1080;
+/// Высоты, которые проверяются за пределами меню Kodik, по возрастанию.
+const KODIK_HIDDEN_HEIGHTS: [u32; 2] = [720, 1080];
+
+/// Kodik подписывает варианты ключами меню, а «добитое» меню часто отдаёт один и тот же файл под несколькими
+/// ключами. Поэтому подпись берётся из имени файла (`…/480.mp4:hls:manifest.m3u8`), повторы отбрасываются, а затем
+/// подбирается скрытое качество.
+///
+/// Выше лучшего варианта из меню на CDN нередко лежат настоящие `720.mp4` и `1080.mp4`. Высота подставляется в
+/// ссылку лучшего варианта и проверяется запросом `HEAD` без редиректов ([`Http::probe`]): 2xx/3xx — файл есть,
+/// иначе нет. Высоты идут по возрастанию, поиск останавливается на первой «дыре». Отключить: `ANILOT_KODIK_HIDDEN=0`.
+fn kodik_relabel(http: &Http, media: &mut ResolvedMedia) {
+    let mut variants: Vec<StreamVariant> = Vec::with_capacity(media.variants.len());
+    for v in media.variants.drain(..) {
+        let label = kodik_file_height(&v.url).map(|h| h.to_string()).unwrap_or(v.label);
+        if variants.iter().any(|o| o.url == v.url || o.label == label) {
+            continue;
+        }
+        variants.push(StreamVariant { label, url: v.url });
+    }
+    media.variants = variants;
+    if std::env::var("ANILOT_KODIK_HIDDEN").is_ok_and(|v| v.trim() == "0") {
+        return;
+    }
     let Some(best) = media.variants.iter().max_by_key(|v| quality_value(&v.label)).cloned() else { return };
-    if quality_value(&best.label) >= HIDDEN as i32 {
-        return;
+    let best_height = quality_value(&best.label);
+    let mut found: Vec<StreamVariant> = Vec::new();
+    {
+        let headers = media.header_refs();
+        for height in KODIK_HIDDEN_HEIGHTS.into_iter().filter(|h| (*h as i32) > best_height) {
+            let Some(candidate) = kodik_quality_url(&best.url, height) else { break };
+            if media.variants.iter().any(|v| v.url == candidate) {
+                continue;
+            }
+            match http.probe(&candidate, &headers) {
+                Ok(status) if (200..400).contains(&status) => found.push(StreamVariant { label: height.to_string(), url: candidate }),
+                _ => break,
+            }
+        }
     }
-    let Some(candidate) = kodik_quality_url(&best.url, HIDDEN) else { return };
-    if media.variants.iter().any(|v| v.url == candidate) {
-        return;
+    media.variants.extend(found);
+}
+
+/// Высота из имени файла в ссылке Kodik: `…/480.mp4:hls:manifest.m3u8` → 480.
+fn kodik_file_height(url: &str) -> Option<u32> {
+    static FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/(\d{3,4})\.mp4").unwrap());
+    FILE.captures(url)?[1].parse().ok()
+}
+
+#[cfg(test)]
+mod kodik_relabel_tests {
+    use super::*;
+
+    #[test]
+    fn height_is_read_from_file_name() {
+        assert_eq!(kodik_file_height("//cdn.example/a/b/480.mp4:hls:manifest.m3u8"), Some(480));
+        assert_eq!(kodik_file_height("https://cdn.example/a/b/manifest.m3u8"), None);
     }
-    let headers = media.header_refs();
-    let Ok(resp) = http.get_retry(&candidate, &headers, 2) else { return };
-    if resp.ok() && resp.text().trim_start().starts_with("#EXTM3U") {
-        media.variants.push(StreamVariant { label: HIDDEN.to_string(), url: candidate });
+
+    #[test]
+    fn quality_url_swaps_only_the_height() {
+        let url = "https://cdn.example/a/b/720.mp4:hls:manifest.m3u8";
+        assert_eq!(kodik_quality_url(url, 1080).as_deref(), Some("https://cdn.example/a/b/1080.mp4:hls:manifest.m3u8"));
+        assert_eq!(kodik_quality_url(url, 720), None);
     }
 }
 

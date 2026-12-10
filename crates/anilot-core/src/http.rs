@@ -112,6 +112,17 @@ impl Http {
         Ok(resp.status().as_u16())
     }
 
+    /// `HEAD` без следования редиректам: возвращает код ответа как есть. Для CDN, который на существующий файл
+    /// отвечает `3xx` на другой узел, а на отсутствующий — `404`, это самая дешёвая проверка наличия файла.
+    pub fn probe(&self, url: &str, headers: Headers) -> Result<u16> {
+        let mut req = self.agent.head(url);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let resp = req.config().max_redirects(0).build().call()?;
+        Ok(resp.status().as_u16())
+    }
+
     fn read_all(mut resp: ureq::http::Response<ureq::Body>) -> Result<Response> {
         let status = resp.status().as_u16();
         let content_type = resp
