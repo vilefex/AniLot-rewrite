@@ -270,7 +270,10 @@ impl PlayerSettings {
             // Сеть и кэш.
             ("cache", "yes".into()),
             ("demuxer-readahead-secs", format!("{:.0}", self.cache_secs)),
-            ("demuxer-max-bytes", "192MiB".into()),
+            // Ремуксы и 4K из торрентов дают 50–100 Мбит/с: 192 МиБ — это меньше 30 секунд буфера.
+            // На телефонах память ограничена, поэтому там прежнее значение.
+            ("demuxer-max-bytes", if platform.is_mobile() { "192MiB" } else { "768MiB" }.into()),
+            ("demuxer-max-back-bytes", if platform.is_mobile() { "32MiB" } else { "128MiB" }.into()),
             ("network-timeout", "15".into()),
             ("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=5".into()),
             ("hls-bitrate", "max".into()),
