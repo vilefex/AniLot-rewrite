@@ -24,7 +24,7 @@ env:
 # macOS IOSurface/CVPixelBuffer. ANILOT_SOFTWARE_VIDEO=1 принудительно включает memory fallback.
 # Источник runtime libmpv для smoke tests и локального запуска:
 #   Linux   — пакет libmpv2 (apt),             в desktop archive не кладётся (системная динамическая библиотека);
-#   macOS   — Homebrew `mpv`,                  в desktop archive не кладётся;
+#   macOS   — Homebrew `mpv` + dylibbundler,   libmpv и её зависимости кладутся ВНУТРЬ AniLot.app (Contents/Frameworks) → .dmg;
 #   Windows — LGPL-сборка zhongfly/mpv-winbuild, libmpv-2.dll кладётся рядом с anilot.exe (sha256 проверяется).
 # Smoke tests с настоящей libmpv проверяют её работу и memory output; они НЕ проверяют вывод native planes на реальном GPU/мониторе.
 
@@ -69,8 +69,6 @@ jobs:
         include:
           - { name: Windows, os: windows-latest,  bin: anilot.exe, artifact: anilot-windows-x86_64 }
           - { name: Linux,   os: ubuntu-24.04,    bin: anilot,     artifact: anilot-linux-x86_64 }
-          # macOS 15: в Xcode 26 (macos-26) компилятор Metal ставится отдельно, а GPUI собирает шейдеры через `xcrun metal`.
-          - { name: macOS,   os: macos-15-intel,  bin: anilot,     artifact: anilot-macos-x86_64 }
     defaults:
       run:
         shell: bash
@@ -84,11 +82,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libmpv2 libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev libasound2-dev libssl-dev pkg-config clang cmake
-      - name: libmpv (macOS, Homebrew)
-        if: runner.os == 'macOS'
-        run: |
-          brew install mpv
-          ls -l "$(brew --prefix)/lib"/libmpv*.dylib
       - name: libmpv (Windows, LGPL-сборка с проверкой sha256)
         if: runner.os == 'Windows'
         env:
@@ -147,18 +140,101 @@ jobs:
           path: ${{ matrix.artifact }}.*
           if-no-files-found: error
 
+  macos:
+    name: ${{ matrix.name }}
+    needs: core
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macos-15 — Apple Silicon (arm64). macos-15-intel — Intel (x86_64).
+          # macOS 15, а не 26: в Xcode 26 (macos-26) компилятор Metal ставится отдельно, а GPUI собирает шейдеры через `xcrun metal`.
+          - { name: "macOS · Apple Silicon (.dmg)", os: macos-15,       arch: arm64,  artifact: anilot-macos-apple-silicon }
+          - { name: "macOS · Intel (.dmg)",         os: macos-15-intel, arch: x86_64, artifact: anilot-macos-intel }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Архитектура runner совпадает с ожидаемой
+        run: |
+          [ "$(uname -m)" = "${{ matrix.arch }}" ] || { echo "Runner ${{ matrix.os }}: $(uname -m), ожидалось ${{ matrix.arch }}" >&2; exit 1; }
+          rustc -vV | grep '^host:'
+      - name: libmpv (Homebrew) и dylibbundler
+        run: |
+          brew install mpv dylibbundler
+          ls -l "$(brew --prefix)/lib"/libmpv*.dylib
+      - name: Настоящая libmpv — видео рисуется в память (не чёрное, 10+ к/с), перемотка, завершение
+        env:
+          ANILOT_LIBMPV_TEST: "1"
+        run: cargo test -p anilot-player --test libmpv_smoke -- --ignored --nocapture --test-threads=1
+      - name: Сборка приложения
+        run: cargo build --release -p anilot-app
+      - name: Версия
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"; fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+      - name: Упаковка (.app с libmpv внутри → .dmg)
+        run: bash scripts/package-macos-dmg.sh target/release/anilot "${{ matrix.artifact }}.dmg" "${{ steps.ver.outputs.version }}"
+      - name: Проверка .dmg (образ монтируется, архитектура, подпись, libmpv внутри бандла)
+        run: |
+          set -euo pipefail
+          DMG="${{ matrix.artifact }}.dmg"
+          test -s "$DMG"
+          MNT="$(mktemp -d)"
+          hdiutil attach "$DMG" -mountpoint "$MNT" -nobrowse -readonly
+          trap 'hdiutil detach "$MNT" -force || true' EXIT
+          APP="$MNT/AniLot.app"
+          test -x "$APP/Contents/MacOS/anilot"
+          test -f "$APP/Contents/Frameworks/libmpv.2.dylib"
+          test -f "$APP/Contents/Resources/AniLot.icns"
+          test -L "$MNT/Applications"
+          lipo -archs "$APP/Contents/MacOS/anilot" | tr ' ' '\n' | grep -qx '${{ matrix.arch }}'
+          lipo -archs "$APP/Contents/Frameworks/libmpv.2.dylib" | tr ' ' '\n' | grep -qx '${{ matrix.arch }}'
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          # libmpv из бандла (а не из Homebrew) действительно загружается и воспроизводит видео
+          cp -R "$APP/Contents/Frameworks" "$RUNNER_TEMP/bundled-frameworks"
+          hdiutil detach "$MNT" -force; trap - EXIT
+          ANILOT_LIBMPV_DIR="$RUNNER_TEMP/bundled-frameworks" ANILOT_LIBMPV_TEST=1 \
+            cargo test -p anilot-player --test libmpv_smoke -- --ignored --nocapture --test-threads=1
+          ls -l "$DMG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.dmg
+          if-no-files-found: error
+
   android:
-    name: Android · Jetpack Compose (APK)
+    name: Android · ${{ matrix.label }} (подписанный APK)
     needs: core
     # Мобильные сборки долгие и независимы от desktop: их сбой не должен блокировать релиз desktop-версий.
     continue-on-error: true
     runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ARM: 64-бит (почти все современные телефоны) и 32-бит.  x86: 64-бит (эмуляторы, Chromebook, планшеты Intel) и 32-бит.
+          - { abi: arm64-v8a,   label: "ARM 64-bit (arm64-v8a)",   rust_target: aarch64-linux-android }
+          - { abi: armeabi-v7a, label: "ARM 32-bit (armeabi-v7a)", rust_target: armv7-linux-androideabi }
+          - { abi: x86_64,      label: "x86 64-bit (x86_64)",      rust_target: x86_64-linux-android }
+          - { abi: x86,         label: "x86 32-bit (x86)",         rust_target: i686-linux-android }
+    env:
+      ANDROID_ABI: ${{ matrix.abi }}
+      ANDROID_BUILD: release
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: aarch64-linux-android }
+        with: { targets: "${{ matrix.rust_target }}" }
       - uses: Swatinem/rust-cache@v2
-        with: { workspaces: platform/ffi }
+        with:
+          workspaces: platform/ffi
+          key: android-${{ matrix.abi }}
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
       - uses: android-actions/setup-android@v4
@@ -172,36 +248,89 @@ jobs:
           python3 -m pip install --user 'meson>=1.3.0,<2'
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: cargo install cargo-ndk --locked
-      - name: Кэш libmpv для Android
+      - name: Кэш libmpv для Android (${{ matrix.abi }})
         uses: actions/cache@v4
         with:
           path: build/mpv
-          key: libmpv-android-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
-      - run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125" ANDROID_SDK_ROOT="$ANDROID_HOME" bash scripts/build-android-compose.sh
-      - name: Проверка APK (ZIP, манифест, ABI-библиотеки, libmpv, шейдеры)
+          key: libmpv-android-${{ matrix.abi }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-mpv/**') }}
+      - name: Ключ подписи APK
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          set -e
-          APK=platform/android-compose/app/build/outputs/apk/debug/app-debug.apk
-          test -s "$APK"
-          unzip -tq "$APK"
-          LIST="$(unzip -Z1 "$APK")"
-          for f in AndroidManifest.xml classes.dex lib/arm64-v8a/libanilot_ffi.so lib/arm64-v8a/libmpv.so lib/arm64-v8a/libavcodec.so assets/shaders/Anime4K_Clamp_Highlights.glsl; do
+          set -euo pipefail
+          KS="$RUNNER_TEMP/anilot-release.jks"
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KS_ALIAS" ]; then
+            echo "$KS_B64" | base64 -d > "$KS"
+            echo "ANILOT_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "ANILOT_KEY_ALIAS=$KS_ALIAS" >> "$GITHUB_ENV"
+            echo "ANILOT_KEY_PASSWORD=${KEY_PASS:-$KS_PASS}" >> "$GITHUB_ENV"
+            echo "SIGNING=repository-secret" >> "$GITHUB_ENV"
+            echo "Подпись: ключ из секретов репозитория"
+          else
+            # Секретов нет (fork / pull request / не настроены). Релизный тег с временным ключом публиковать нельзя:
+            # обновления поверх такой версии не установятся (подпись будет другая).
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::Для релизного тега нужны секреты ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS (и при необходимости ANDROID_KEY_PASSWORD) — см. docs/RELEASE_SIGNING.md" >&2
+              exit 1
+            fi
+            PASS="$(openssl rand -hex 16)"
+            echo "::add-mask::$PASS"
+            keytool -genkeypair -noprompt -keystore "$KS" -storetype PKCS12 -storepass "$PASS" -keypass "$PASS" \
+              -alias anilot-ci -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=AniLot CI (temporary key), O=AniLot"
+            echo "ANILOT_KEYSTORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "ANILOT_KEY_ALIAS=anilot-ci" >> "$GITHUB_ENV"
+            echo "ANILOT_KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "SIGNING=temporary" >> "$GITHUB_ENV"
+            echo "::warning::Секреты подписи не заданы — APK подписан ВРЕМЕННЫМ ключом (подходит для проверки, не для распространения)."
+          fi
+          echo "ANILOT_KEYSTORE=$KS" >> "$GITHUB_ENV"
+      - name: Версия
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then V="${GITHUB_REF_NAME#v}"; else V="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"; fi
+          echo "ANILOT_VERSION_NAME=$V" >> "$GITHUB_ENV"
+      - name: Сборка (libmpv, Rust FFI, подписанный release APK)
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125" ANDROID_SDK_ROOT="$ANDROID_HOME" bash scripts/build-android-compose.sh
+      - name: Проверка APK (ZIP, подпись, манифест, ABI-библиотеки, libmpv, шейдеры)
+        run: |
+          set -euo pipefail
+          ABI="${{ matrix.abi }}"
+          APK=platform/android-compose/app/build/outputs/apk/release/app-release.apk
+          OUT="anilot-android-$ABI.apk"
+          cp "$APK" "$OUT"
+          test -s "$OUT"
+          unzip -tq "$OUT"
+          LIST="$(unzip -Z1 "$OUT")"
+          for f in AndroidManifest.xml classes.dex "lib/$ABI/libanilot_ffi.so" "lib/$ABI/libmpv.so" "lib/$ABI/libavcodec.so" assets/shaders/Anime4K_Clamp_Highlights.glsl; do
             echo "$LIST" | grep -q -x -- "$f" || { echo "В APK нет $f" >&2; exit 1; }
           done
-          # Нативные библиотеки лежат только в ABI-каталоге arm64-v8a
-          if echo "$LIST" | grep -E '^lib/' | grep -v '^lib/arm64-v8a/'; then echo "Лишние ABI в APK" >&2; exit 1; fi
-          AAPT="$ANDROID_HOME/build-tools/34.0.0/aapt"
-          "$AAPT" dump badging "$APK" | grep -q "package: name='org.aateam.anilot'"
-          "$AAPT" dump xmltree "$APK" AndroidManifest.xml | grep -q PlayerActivity
+          # Нативные библиотеки лежат только в каталоге своего ABI
+          if echo "$LIST" | grep -E '^lib/' | grep -v "^lib/$ABI/"; then echo "Лишние ABI в APK" >&2; exit 1; fi
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          # Подпись: схема v2+ действительна, сертификат печатается в лог
+          "$BT/apksigner" verify --verbose --print-certs "$OUT" | tee /tmp/apksigner.txt
+          grep -q 'Verified using v2 scheme (APK Signature Scheme v2): true' /tmp/apksigner.txt
+          if [ "$SIGNING" = repository-secret ] && grep -q 'Android Debug' /tmp/apksigner.txt; then echo "APK подписан отладочным ключом" >&2; exit 1; fi
+          # Выравнивание страниц (zipalign) — требование установщика для несжатых .so
+          "$BT/zipalign" -c 4 "$OUT"
+          "$BT/aapt" dump badging "$OUT" > /tmp/badging.txt
+          grep -q "package: name='org.aateam.anilot'" /tmp/badging.txt
+          grep -q "native-code: '$ABI'" /tmp/badging.txt
+          if grep -q "application-debuggable" /tmp/badging.txt; then echo "APK отладочный (debuggable)" >&2; exit 1; fi
+          grep -E "^package:|^native-code" /tmp/badging.txt
+          "$BT/aapt" dump xmltree "$OUT" AndroidManifest.xml | grep -q PlayerActivity
           # JNI-адаптер поверхности и JNI_OnLoad экспортируются из libanilot_ffi.so
-          TMP="$(mktemp -d)"; unzip -q "$APK" lib/arm64-v8a/libanilot_ffi.so -d "$TMP"
+          TMP="$(mktemp -d)"; unzip -q "$OUT" "lib/$ABI/libanilot_ffi.so" -d "$TMP"
           for sym in Java_dev_anilot_app_PlayerNative_nativeAttachSurface Java_dev_anilot_app_PlayerNative_nativeDetachSurface JNI_OnLoad; do
-            strings "$TMP/lib/arm64-v8a/libanilot_ffi.so" | grep -q "$sym" || { echo "Нет символа $sym" >&2; exit 1; }
+            strings "$TMP/lib/$ABI/libanilot_ffi.so" | grep -q "$sym" || { echo "Нет символа $sym" >&2; exit 1; }
           done
+          ls -l "$OUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: anilot-android-debug
-          path: platform/android-compose/app/build/outputs/apk/debug/app-debug.apk
+          name: anilot-android-${{ matrix.abi }}
+          path: anilot-android-${{ matrix.abi }}.apk
           if-no-files-found: error
 
   ios:
@@ -252,9 +381,10 @@ jobs:
 
   release:
     name: Публикация релиза
-    needs: [core, desktop, android, ios]
-    # Релиз — когда собраны и проверены все desktop-платформы. Мобильные сборки (долгие, независимые) прикладываются, если они готовы.
-    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.core.result == 'success' && needs.desktop.result == 'success' }}
+    needs: [core, desktop, macos, android, ios]
+    # Релиз — когда собраны и проверены все desktop-платформы (Windows, Linux, macOS Apple Silicon и Intel).
+    # Мобильные сборки (долгие, независимые) прикладываются, если они готовы.
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.core.result == 'success' && needs.desktop.result == 'success' && needs.macos.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -267,8 +397,12 @@ jobs:
       - name: Обязательные артефакты на месте и не пусты
         run: |
           set -e
-          for f in anilot-windows-x86_64.zip anilot-linux-x86_64.tar.gz anilot-macos-x86_64.tar.gz; do
+          for f in anilot-windows-x86_64.zip anilot-linux-x86_64.tar.gz anilot-macos-apple-silicon.dmg anilot-macos-intel.dmg; do
             test -s "artifacts/$f" || { echo "Нет артефакта $f — релиз не публикуется" >&2; exit 1; }
+          done
+          echo "Android (необязательные, прикладываются если собраны):"
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            if [ -s "artifacts/anilot-android-$abi.apk" ]; then echo "  + $abi"; else echo "  - $abi (нет)"; fi
           done
           ls -l artifacts
       - uses: softprops/action-gh-release@v2

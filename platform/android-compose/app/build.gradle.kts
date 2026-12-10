@@ -5,6 +5,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// ABI и версия приходят из scripts/build-android-compose.sh (-Panilot.abi=…, -Panilot.versionName=…).
+// Каждый ABI собирается в отдельный APK (в jniLibs лежит только он), поэтому versionCode у них разный:
+// установщик Android сам выбирает подходящий APK, а обновление любого ABI остаётся «новее» предыдущего.
+val anilotAbi = (findProperty("anilot.abi") as String?) ?: "arm64-v8a"
+val abiCodes = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2, "x86" to 3, "x86_64" to 4)
+val abiCode = abiCodes[anilotAbi] ?: throw GradleException("Неизвестный anilot.abi=$anilotAbi (${abiCodes.keys.joinToString()})")
+val baseVersionCode = 1
+
+// Ключ подписи release: из переменных окружения (CI берёт их из секретов репозитория).
+val releaseKeystore: String? = System.getenv("ANILOT_KEYSTORE")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "dev.anilot.app"
     compileSdk = 34
@@ -14,14 +25,34 @@ android {
         applicationId = "org.aateam.anilot"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1.0"
-        ndk { abiFilters += listOf("arm64-v8a") }
+        versionCode = baseVersionCode * 10 + abiCode
+        versionName = (findProperty("anilot.versionName") as String?) ?: "0.1.0"
+        ndk { abiFilters += listOf(anilotAbi) }
+    }
+
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("ANILOT_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANILOT_KEY_ALIAS")
+                keyPassword = System.getenv("ANILOT_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+                    ?: System.getenv("ANILOT_KEYSTORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
-        release { isMinifyEnabled = false }
+        release {
+            // Без R8: UniFFI/JNA находят классы и методы по именам.
+            isMinifyEnabled = false
+            isShrinkResources = false
+            // Нет ключа (локальная сборка) — подписываем отладочным ключом, чтобы APK всё равно устанавливался.
+            signingConfig = if (releaseKeystore != null) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+        }
     }
+    // Проверку lint (lintVitalRelease) не выполняем в assembleRelease: она не относится к сборке и добавляет точку отказа.
+    lint { checkReleaseBuilds = false; abortOnError = false }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

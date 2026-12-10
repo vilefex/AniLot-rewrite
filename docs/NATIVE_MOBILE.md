@@ -48,11 +48,11 @@ Raw native pointers не передаются как обычные UniFFI зн�
 | Kotlin namespace | <code>dev.anilot.app</code> |
 | compile / target SDK | 34 / 34 |
 | min SDK | 26 |
-| ABI | Только <code>arm64-v8a</code> |
+| ABI | <code>arm64-v8a</code>, <code>armeabi-v7a</code>, <code>x86_64</code>, <code>x86</code> — отдельный APK на каждый (<code>ANDROID_ABI</code>) |
 | Java | 17 |
 | Gradle | 8.9 |
 | Rust/CI NDK | 26.1.10909125 |
-| CI output | Debug APK |
+| CI output | Подписанный release APK на каждый ABI |
 
 Точки входа: <code>MainActivity.kt</code>, API wrapper <code>Api.kt</code>, release <code>ReleaseScreen.kt</code>, downloads <code>Downloads.kt</code>, player <code>PlayerActivity.kt</code>, <code>PlayerControls.kt</code>, native loader <code>PlayerNative.kt</code>.
 
@@ -84,7 +84,7 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
 bash scripts/build-android-compose.sh
 ~~~
 
-Результат: <code>platform/android-compose/app/build/outputs/apk/debug/app-debug.apk</code>.
+Результат: <code>platform/android-compose/app/build/outputs/apk/release/app-release.apk</code> (<code>ANDROID_BUILD=debug</code> — <code>apk/debug/app-debug.apk</code>). Подпись — см. [RELEASE_SIGNING.md](RELEASE_SIGNING.md).
 
 Build script генерирует Kotlin bindings, при необходимости собирает media stack и Anime4K, компилирует Rust FFI с JNI feature и запускает Gradle. Важно различать NDK для Rust FFI и NDK, который использует pinned mpv-android build system: это могут быть разные версии. Script сохраняет libc++ из media toolchain и проверяет нужные <code>std::__ndk1</code> symbols, чтобы не упаковать более старую библиотеку, несовместимую с <code>libmpv.so</code>.
 

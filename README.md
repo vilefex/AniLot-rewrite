@@ -261,11 +261,11 @@ The Anixart API client can probe available API mirrors, remember a responsive en
 | --- | --- | --- | --- |
 | Windows | GPUI | x86_64 | Desktop ZIP with <code>anilot.exe</code> and <code>libmpv-2.dll</code> |
 | Linux | GPUI | x86_64 | Desktop TAR.GZ; system libmpv is required |
-| macOS | GPUI | Intel x86_64 CI artifact | Desktop TAR.GZ; Homebrew libmpv is required |
-| Android | Jetpack Compose | ARM64, <code>arm64-v8a</code>; min SDK 26 | Debug APK |
+| macOS | GPUI | Apple Silicon (arm64) and Intel (x86_64) | Two <code>.dmg</code> images with <code>AniLot.app</code>; libmpv and its dependencies are bundled |
+| Android | Jetpack Compose | ARM <code>arm64-v8a</code> / <code>armeabi-v7a</code>, x86 <code>x86_64</code> / <code>x86</code>; min SDK 26 | Signed release APK per ABI |
 | iOS | SwiftUI | ARM64; iOS 16.0+ | Unsigned IPA |
 
-The macOS CI artifact currently targets Intel x86_64. A separate Apple Silicon artifact is not defined in the workflow. Local desktop builds use the host Rust target.
+macOS CI builds two separate images: <code>anilot-macos-apple-silicon.dmg</code> (arm64) and <code>anilot-macos-intel.dmg</code> (x86_64). The app is ad-hoc signed (no Apple Developer ID), so on first launch use right-click → Open. Local desktop builds use the host Rust target.
 
 Android and iOS have dedicated build jobs in the same CI workflow. The latest workflow run can be checked on the [Actions page](https://github.com/vilefex/AniLot-rewrite/actions).
 
@@ -342,7 +342,7 @@ cargo build --release -p anilot-app
 cargo run --release -p anilot-app
 ~~~
 
-The macOS CI archive is Intel x86_64 and does not bundle libmpv. Homebrew provides the runtime library for local use.
+The macOS CI images (<code>.dmg</code>, Apple Silicon and Intel) contain <code>AniLot.app</code> with libmpv and its Homebrew dependencies in <code>Contents/Frameworks</code>. To build one locally: <code>brew install mpv dylibbundler</code>, <code>cargo build --release -p anilot-app</code>, then <code>bash scripts/package-macos-dmg.sh target/release/anilot AniLot.dmg</code>.
 
 ### Android
 
@@ -375,11 +375,13 @@ bash scripts/build-android-compose.sh
 
 The script generates Kotlin UniFFI bindings, builds the pinned Android libmpv dependencies and Anime4K shaders, compiles the Rust FFI library and runs Gradle. The Rust NDK configured for CI and the NDK used internally by the pinned mpv-android build scripts can differ; the script checks that the packaged <code>libc++_shared.so</code> exports the symbols required by libmpv.
 
+The ABI is chosen with <code>ANDROID_ABI</code> (<code>arm64-v8a</code> by default, also <code>armeabi-v7a</code>, <code>x86_64</code>, <code>x86</code>); one run produces one APK for that ABI. <code>ANDROID_BUILD=debug</code> builds a debug APK instead of the default release one.
+
 Output:
 
-<code>platform/android-compose/app/build/outputs/apk/debug/app-debug.apk</code>
+<code>platform/android-compose/app/build/outputs/apk/release/app-release.apk</code>
 
-This script produces a **debug APK**, not a signed Play Store release.
+The release APK is signed with the key from <code>ANILOT_KEYSTORE</code>, <code>ANILOT_KEYSTORE_PASSWORD</code>, <code>ANILOT_KEY_ALIAS</code>, <code>ANILOT_KEY_PASSWORD</code>; without them the local build falls back to the Android debug key. See [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md).
 
 ### iOS
 
@@ -599,8 +601,8 @@ The workflow at <code>.github/workflows/ci.yml</code> runs on pushes to <code>ma
 | Core | Core, player and FFI tests; desktop app and FFI compile checks; real-libmpv smoke test on Linux |
 | Windows | Desktop build, real-libmpv smoke test and ZIP package |
 | Linux | Desktop build, real-libmpv smoke test and TAR.GZ package |
-| macOS | Intel desktop build, real-libmpv smoke test and TAR.GZ package |
-| Android | Compose debug APK build and APK content/native-library checks |
+| macOS (Apple Silicon, Intel) | Desktop build, real-libmpv smoke test, <code>.app</code> with bundled libmpv, <code>.dmg</code> package and its checks |
+| Android (arm64-v8a, armeabi-v7a, x86_64, x86) | One job per ABI: signed release APK, signature/alignment and APK content/native-library checks |
 | iOS | SwiftUI unsigned IPA build and app, architecture, libmpv and shader checks |
 | Release | Publishes build artifacts for version tags |
 
@@ -618,13 +620,13 @@ The real-libmpv smoke tests exercise the memory video output path; they do not v
 - Provider pages and stream URLs can change, expire or require different headers; a working source today may stop resolving later.
 - Stream variants and subtitle availability depend on the selected provider.
 - DRM-protected streams and HLS SAMPLE-AES downloads are not supported.
-- Android builds currently target <code>arm64-v8a</code> only.
-- Android CI produces a debug APK; it is not a Play Store release package.
+- Android CI produces one signed APK per ABI (<code>arm64-v8a</code>, <code>armeabi-v7a</code>, <code>x86_64</code>, <code>x86</code>); there is no universal APK or Play Store bundle (AAB). Without the signing secrets only a temporary key is used (see [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md)).
+- The 32-bit Android ABIs (<code>armeabi-v7a</code>, <code>x86</code>) are built by the same scripts but have had less device testing.
 - The iOS CI artifact is an unsigned IPA and requires signing before device installation.
 - Android PiP is implemented in the code but still needs validation on physical devices and different Android builds.
 - iOS PiP is not implemented.
 - Desktop video normally uses platform-native video planes. If a plane fails, playback falls back to memory; GLSL shaders then require a working off-screen OpenGL renderer. If that renderer is unavailable, playback can continue without GLSL shaders.
-- The macOS CI artifact currently targets Intel x86_64; no separate Apple Silicon CI artifact is defined.
+- macOS <code>.dmg</code> images are ad-hoc signed and not notarized; Gatekeeper asks for confirmation on first launch.
 - External players differ in their support for headers, subtitles, position reporting, watched-state events and automatic episode progression.
 - The mobile projects and dependency build scripts require the corresponding native SDKs; they cannot be built on every host OS.
 

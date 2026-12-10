@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # libmpv + FFmpeg + libass для Android через скрипты mpv-android на зафиксированном коммите.
-# ABI: ТОЛЬКО arm64-v8a (намеренно; совпадает с abiFilters в app/build.gradle.kts и с `cargo ndk -t arm64-v8a`).
-# Результат: platform/android-compose/app/src/main/jniLibs/arm64-v8a/*.so (libmpv.so и ВСЕ транзитивные зависимости).
+# ABI выбирается переменной ANDROID_ABI: arm64-v8a (по умолчанию), armeabi-v7a, x86_64 или x86.
+# Один запуск = один ABI; он обязан совпадать с `cargo ndk -t <abi>` и с -Panilot.abi в Gradle (см. build-android-compose.sh).
+# Результат: platform/android-compose/app/src/main/jniLibs/<abi>/*.so (libmpv.so и ВСЕ транзитивные зависимости).
 #   Нужны: Android SDK/NDK (ANDROID_NDK_HOME), JDK 17, meson, ninja, nasm, pkg-config, git.
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
-OUT="$ROOT/platform/android-compose/app/src/main/jniLibs/arm64-v8a"
-STAMP="$(build_stamp android.sh "abi=arm64-v8a" "mpv-android")"
-DONE="$BUILD_ROOT/android-arm64.done-$STAMP"   # маркер вне jniLibs: в APK попадают только .so
-if [ -f "$DONE" ] && [ -f "$OUT/libmpv.so" ]; then echo "libmpv для Android уже собрана (кэш $STAMP)"; exit 0; fi
-rm -f "$BUILD_ROOT"/android-arm64.done-*
+ABI="${ANDROID_ABI:-arm64-v8a}"
+MPV_ARCH="$(android_mpv_arch "$ABI")"            # имя архитектуры в скриптах mpv-android (и каталога prefix/)
+OUT="$ROOT/platform/android-compose/app/src/main/jniLibs/$ABI"
+STAMP="$(build_stamp android.sh "abi=$ABI" "mpv-android")"
+DONE="$BUILD_ROOT/android-$ABI.done-$STAMP"      # маркер вне jniLibs: в APK попадают только .so
+if [ -f "$DONE" ] && [ -f "$OUT/libmpv.so" ]; then echo "libmpv для Android ($ABI) уже собрана (кэш $STAMP)"; exit 0; fi
+rm -f "$BUILD_ROOT"/android-"$ABI".done-*
 
 fetch_pinned mpv-android "$MPV_ANDROID_REPO" "" "$MPV_ANDROID_COMMIT"
 SRC="$BUILD_ROOT/src/mpv-android/buildscripts"
 cd "$SRC"
-# Загрузка зависимостей по их собственным зафиксированным версиям (include/depinfo.sh) и сборка только arm64.
+# Загрузка зависимостей по их собственным зафиксированным версиям (include/depinfo.sh) и сборка только выбранного ABI.
 ./download.sh
 
 # The pinned mpv-android scripts enable GPL in both FFmpeg and mpv by default.
@@ -44,8 +47,8 @@ grep -Fq -- '--enable-version3' "$FFMPEG_SCRIPT"
 ! grep -Fq -- '--enable-{gpl,version3}' "$FFMPEG_SCRIPT"
 grep -Fq -- '-Dgpl=false' "$MPV_SCRIPT"
 
-./buildall.sh --arch arm64 mpv
-PREFIX="$SRC/prefix/arm64"
+./buildall.sh --arch "$MPV_ARCH" mpv
+PREFIX="$SRC/prefix/$MPV_ARCH"
 
 # NDK, которым mpv-android собрал libmpv/FFmpeg (скачивается его download.sh; версия — v_ndk в include/depinfo.sh).
 # libc++_shared.so ОБЯЗАНА быть из этого же NDK: libmpv требует более новые символы libc++, чем есть в NDK 26 из CI
@@ -67,7 +70,7 @@ find_dep() { # имя → путь: сначала prefix mpv-android, зате�
   local dep="$1" p
   [ -f "$PREFIX/lib/$dep" ] && { echo "$PREFIX/lib/$dep"; return; }
   if [ "$dep" = libc++_shared.so ]; then
-    p="$(ls "$MPV_NDK_DIR"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so 2>/dev/null | head -1 || true)"
+    p="$(ls "$MPV_NDK_DIR"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/$(android_triple "$ABI")/libc++_shared.so 2>/dev/null | head -1 || true)"
     [ -n "$p" ] && echo "$p"
   fi
   return 0
@@ -86,8 +89,8 @@ while [ "$changed" = 1 ]; do
 done
 # libc++_shared.so из NDK mpv-android запоминается отдельно: `cargo ndk -o` (шаг сборки Rust) может положить в jniLibs свою,
 # более старую копию — build-android-compose.sh возвращает эту.
-mkdir -p "$BUILD_ROOT/android-libcxx"
-if [ -f "$OUT/libc++_shared.so" ]; then cp -v "$OUT/libc++_shared.so" "$BUILD_ROOT/android-libcxx/libc++_shared.so"; fi
+mkdir -p "$BUILD_ROOT/android-libcxx/$ABI"
+if [ -f "$OUT/libc++_shared.so" ]; then cp -v "$OUT/libc++_shared.so" "$BUILD_ROOT/android-libcxx/$ABI/libc++_shared.so"; fi
 # FFmpeg для MediaCodec ищется через libavcodec.so рядом с libmpv.so.
 test -f "$OUT/libavcodec.so" || { echo "ОШИБКА: libavcodec.so не попала в jniLibs" >&2; exit 1; }
 verify_elf_deps "$OUT"

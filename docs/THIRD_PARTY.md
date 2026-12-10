@@ -33,11 +33,11 @@
 | --- | --- | --- |
 | Windows x86_64 | LGPL build <code>libmpv-2.dll</code> из [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild), checksum сверяется с release metadata | Да, DLL кладётся рядом с <code>anilot.exe</code> в ZIP |
 | Linux x86_64 | Системный пакет <code>libmpv2</code> | Нет; пользователь устанавливает runtime dependency из дистрибутива |
-| macOS Intel x86_64 | Homebrew <code>mpv</code> | Нет; требуется установленная Homebrew libmpv |
-| Android arm64-v8a | Сборка через pinned mpv-android scripts | Да, libmpv и транзитивные <code>.so</code> входят в APK |
+| macOS Apple Silicon arm64 и Intel x86_64 | Homebrew <code>mpv</code> (на runner своей архитектуры) | Да: libmpv и транзитивные <code>.dylib</code> копируются <code>dylibbundler</code> в <code>AniLot.app/Contents/Frameworks</code>; список — <code>Resources/BUNDLED-LIBRARIES.txt</code>. Сборка Homebrew может содержать GPL-компоненты — учитывайте при распространении |
+| Android arm64-v8a, armeabi-v7a, x86_64, x86 | Сборка через pinned mpv-android scripts (отдельно под каждый ABI) | Да, libmpv и транзитивные <code>.so</code> входят в APK своего ABI |
 | iOS arm64 | Локальная MPVKit 0.40.0 build/XCFramework, static-link | Статически линкуется с приложением; IPA неподписан |
 
-<code>scripts/build-mpv/desktop.sh</code> остаётся отдельным сценарием ручной сборки desktop libmpv. Текущий CI workflow не использует его для Windows/Linux/macOS artifacts: он использует Windows DLL и system runtime для Linux/macOS.
+<code>scripts/build-mpv/desktop.sh</code> остаётся отдельным сценарием ручной сборки desktop libmpv. Текущий CI workflow не использует его для Windows/Linux/macOS artifacts: он использует Windows DLL, system runtime для Linux и Homebrew libmpv (вложенную в .app) для macOS.
 
 ## Конфигурация сборки и лицензионные проверки
 

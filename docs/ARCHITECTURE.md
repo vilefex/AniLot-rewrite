@@ -137,7 +137,7 @@ Ignored smoke test настоящей libmpv:
 ANILOT_LIBMPV_TEST=1 cargo test -p anilot-player --test libmpv_smoke -- --ignored --nocapture --test-threads=1
 ~~~
 
-Текущий CI проверяет core/player/FFI, compile desktop app, desktop builds для Windows/Linux/Intel macOS, Android debug APK и iOS unsigned IPA. Real-libmpv smoke tests запускаются на Linux core и в desktop matrix. Эти smoke tests проверяют в том числе memory output, а не полноэкранное отображение native plane в реальном GPU окружении.
+Текущий CI проверяет core/player/FFI, compile desktop app, desktop builds для Windows/Linux, macOS .dmg (Apple Silicon и Intel), подписанные Android release APK (arm64-v8a, armeabi-v7a, x86_64, x86) и iOS unsigned IPA. Real-libmpv smoke tests запускаются на Linux core и в desktop и macOS matrix. Эти smoke tests проверяют в том числе memory output, а не полноэкранное отображение native plane в реальном GPU окружении.
 
 На момент обновления документации run [#47908597426](https://github.com/vilefex/AniLot-rewrite/actions/runs/47908597426) для source SHA <code>b436745012de80a53f48620343f60f9db8210ec5</code> завершил core, Windows, Linux, macOS, Android и iOS jobs с success; release job был skipped, поскольку это был push, а не version tag. Android и iOS jobs имеют <code>continue-on-error</code> и не являются обязательным условием desktop release. Успешный CI не заменяет тесты на реальных устройствах.
 

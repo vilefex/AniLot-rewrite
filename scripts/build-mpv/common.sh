@@ -88,6 +88,29 @@ verify_elf_deps() { # каталог-с-.so
   [ "$missing" = 0 ] && echo "Зависимости .so в $dir: все на месте"
 }
 
+# Android: ABI → имя архитектуры в mpv-android (`buildall.sh --arch`) и NDK-triple (каталог sysroot/usr/lib/<triple>).
+android_mpv_arch() { # abi
+  case "$1" in
+    arm64-v8a) echo arm64 ;; armeabi-v7a) echo armv7l ;; x86) echo x86 ;; x86_64) echo x86_64 ;;
+    *) echo "ОШИБКА: неизвестный ANDROID_ABI '$1' (arm64-v8a | armeabi-v7a | x86_64 | x86)" >&2; return 1 ;;
+  esac
+}
+android_triple() { # abi
+  case "$1" in
+    arm64-v8a) echo aarch64-linux-android ;; armeabi-v7a) echo arm-linux-androideabi ;;
+    x86) echo i686-linux-android ;; x86_64) echo x86_64-linux-android ;;
+    *) echo "ОШИБКА: неизвестный ANDROID_ABI '$1'" >&2; return 1 ;;
+  esac
+}
+# Android: ABI → Rust-цель (rustup target add …).
+android_rust_target() { # abi
+  case "$1" in
+    arm64-v8a) echo aarch64-linux-android ;; armeabi-v7a) echo armv7-linux-androideabi ;;
+    x86) echo i686-linux-android ;; x86_64) echo x86_64-linux-android ;;
+    *) return 1 ;;
+  esac
+}
+
 # Инструмент из NDK (llvm-nm, llvm-readelf…): PATH → NDK, с которым собиралась libmpv (MPV_NDK_DIR) → ANDROID_NDK_HOME.
 find_ndk_tool() { # имя
   local name="$1" p d

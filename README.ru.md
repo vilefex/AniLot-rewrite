@@ -261,11 +261,11 @@ AniSkip предоставляет временные интервалы опе�
 | --- | --- | --- | --- |
 | Windows | GPUI | x86_64 | Desktop ZIP с <code>anilot.exe</code> и <code>libmpv-2.dll</code> |
 | Linux | GPUI | x86_64 | Desktop TAR.GZ; требуется системная libmpv |
-| macOS | GPUI | Intel x86_64 в CI | Desktop TAR.GZ; требуется libmpv из Homebrew |
-| Android | Jetpack Compose | ARM64, <code>arm64-v8a</code>; min SDK 26 | Debug APK |
+| macOS | GPUI | Apple Silicon (arm64) и Intel (x86_64) | Два образа <code>.dmg</code> с <code>AniLot.app</code>; libmpv и её зависимости внутри |
+| Android | Jetpack Compose | ARM <code>arm64-v8a</code> / <code>armeabi-v7a</code>, x86 <code>x86_64</code> / <code>x86</code>; min SDK 26 | Подписанный release APK под каждый ABI |
 | iOS | SwiftUI | ARM64; iOS 16.0+ | Неподписанный IPA |
 
-Текущий CI-артефакт macOS собирается для Intel x86_64. Отдельная сборка Apple Silicon в workflow не объявлена. Локальные desktop-сборки используют целевую архитектуру установленного Rust toolchain.
+CI собирает два отдельных образа macOS: <code>anilot-macos-apple-silicon.dmg</code> (arm64) и <code>anilot-macos-intel.dmg</code> (x86_64). Приложение подписано ad-hoc (без Apple Developer ID), поэтому при первом запуске нужно открыть его через ПКМ → «Открыть». Локальные desktop-сборки используют целевую архитектуру установленного Rust toolchain.
 
 Для Android и iOS предусмотрены отдельные задания сборки в общем CI workflow. Состояние запусков можно смотреть на странице [Actions](https://github.com/vilefex/AniLot-rewrite/actions).
 
@@ -342,7 +342,7 @@ cargo build --release -p anilot-app
 cargo run --release -p anilot-app
 ~~~
 
-Архив CI для macOS собран для Intel и не содержит libmpv. Для локального запуска runtime-библиотека предоставляется Homebrew.
+Образы CI для macOS (<code>.dmg</code>, Apple Silicon и Intel) содержат <code>AniLot.app</code>, в <code>Contents/Frameworks</code> которой лежат libmpv и её зависимости из Homebrew. Локальная сборка: <code>brew install mpv dylibbundler</code>, <code>cargo build --release -p anilot-app</code>, затем <code>bash scripts/package-macos-dmg.sh target/release/anilot AniLot.dmg</code>.
 
 ### Android
 
@@ -375,11 +375,13 @@ bash scripts/build-android-compose.sh
 
 Скрипт генерирует Kotlin UniFFI bindings, собирает зафиксированные зависимости libmpv для Android и шейдеры Anime4K, компилирует Rust FFI-библиотеку и запускает Gradle. NDK для Rust FFI и NDK внутри pinned mpv-android build scripts могут отличаться; скрипт проверяет, что в APK попала подходящая <code>libc++_shared.so</code> с требуемыми символами libmpv.
 
+ABI выбирается переменной <code>ANDROID_ABI</code> (по умолчанию <code>arm64-v8a</code>, также <code>armeabi-v7a</code>, <code>x86_64</code>, <code>x86</code>); один запуск — один APK под этот ABI. <code>ANDROID_BUILD=debug</code> собирает debug APK вместо release.
+
 Результат:
 
-<code>platform/android-compose/app/build/outputs/apk/debug/app-debug.apk</code>
+<code>platform/android-compose/app/build/outputs/apk/release/app-release.apk</code>
 
-Скрипт создаёт **debug APK**, а не подписанный релиз для Google Play.
+Release APK подписывается ключом из <code>ANILOT_KEYSTORE</code>, <code>ANILOT_KEYSTORE_PASSWORD</code>, <code>ANILOT_KEY_ALIAS</code>, <code>ANILOT_KEY_PASSWORD</code>; без них локальная сборка подписывается отладочным ключом Android. См. [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md).
 
 ### iOS
 
@@ -599,8 +601,8 @@ Workflow <code>.github/workflows/ci.yml</code> запускается при pus
 | Core | Тесты ядра, плеера и FFI; compile checks desktop-приложения и FFI; smoke test настоящей libmpv на Linux |
 | Windows | Desktop-сборка, smoke test настоящей libmpv и ZIP-архив |
 | Linux | Desktop-сборка, smoke test настоящей libmpv и TAR.GZ-архив |
-| macOS | Intel desktop-сборка, smoke test настоящей libmpv и TAR.GZ-архив |
-| Android | Сборка debug APK на Compose и проверки содержимого APK/нативных библиотек |
+| macOS (Apple Silicon, Intel) | Desktop-сборка, smoke test настоящей libmpv, <code>.app</code> с libmpv внутри, пакет <code>.dmg</code> и его проверки |
+| Android (arm64-v8a, armeabi-v7a, x86_64, x86) | Отдельное задание на каждый ABI: подписанный release APK, проверки подписи/выравнивания и содержимого APK/нативных библиотек |
 | iOS | Сборка неподписанного SwiftUI IPA и проверки приложения, архитектуры, libmpv и шейдеров |
 | Release | Публикация артефактов сборки для тегов версий |
 
@@ -618,13 +620,13 @@ Real-libmpv smoke tests проверяют memory video output; они не пр
 - Страницы провайдеров и ссылки на потоки могут измениться, истечь или начать требовать другие заголовки. Источник, который работает сегодня, позже может перестать открываться.
 - Варианты качества и доступность субтитров зависят от выбранного провайдера.
 - DRM-защищённые потоки и загрузка HLS SAMPLE-AES не поддерживаются.
-- Android-сборка сейчас рассчитана только на <code>arm64-v8a</code>.
-- CI собирает Android debug APK, а не пакет для публикации в Google Play.
+- CI собирает по одному подписанному APK на каждый ABI (<code>arm64-v8a</code>, <code>armeabi-v7a</code>, <code>x86_64</code>, <code>x86</code>); универсального APK и пакета AAB для Google Play нет. Без секретов подписи используется временный ключ (см. [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md)).
+- 32-битные ABI Android (<code>armeabi-v7a</code>, <code>x86</code>) собираются теми же скриптами, но проверены на устройствах меньше.
 - iOS-артефакт CI — неподписанный IPA; перед установкой на устройство потребуется подпись.
 - PiP на Android реализован в коде, но требует проверки на реальных устройствах и разных версиях Android.
 - PiP на iOS не реализован.
 - При отказе desktop native video plane воспроизведение переходит на memory fallback; GLSL-шейдеры в нём требуют рабочего offscreen OpenGL renderer. Если OpenGL недоступен, видео продолжает воспроизводиться без GLSL.
-- Текущий CI-артефакт macOS рассчитан на Intel x86_64; отдельной сборки Apple Silicon в workflow нет.
+- Образы macOS <code>.dmg</code> подписаны ad-hoc и не нотаризованы; при первом запуске Gatekeeper просит подтверждение.
 - Внешние плееры различаются по поддержке заголовков, субтитров, передачи позиции, событий отметки просмотра и автоматического перехода к следующей серии.
 - Для мобильных проектов и сборки медиазависимостей нужны соответствующие нативные SDK; их нельзя собрать на любой ОС без дополнительной среды.
 
