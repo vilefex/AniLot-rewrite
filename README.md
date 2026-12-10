@@ -181,6 +181,12 @@ Some providers require HTTP headers such as <code>Referer</code> or <code>User-A
 
 Subtitle discovery covers HTML <code>&lt;track&gt;</code> elements and common PlayerJS / JSON player configurations. The subtitle parser supports SubRip (<code>.srt</code>), WebVTT (<code>.vtt</code>) and ASS/SSA (<code>.ass</code>, <code>.ssa</code>) tracks. Actual streams, subtitle languages and quality variants depend on each provider and can change without notice.
 
+### Torrents
+
+[](#torrents)
+
+Torrents from **AniLibria, Rutor, Nyaa** and, through Prowlarr, **RuTracker, Kinozal** and other indexers are merged into the dubbing/source lists. For each episode the best release is chosen by resolution first, then bitrate and source (Remux, BD, WEB-DL…), and only then by seeders; up to three releases are kept as fallbacks. Playback goes through **TorrServer**: a private instance is downloaded from the official releases on first use, listens on `127.0.0.1` only and is tuned for maximum bitrate (1 GB read cache, 95 % read-ahead); an existing server can be configured instead. See [docs/TORRENTS.md](docs/TORRENTS.md) (in Russian) for details. Kodik also gets a hidden 1080p variant, added only after its manifest has been verified.
+
 ### AniSkip
 
 AniSkip supplies opening, ending and recap time ranges for supported anime episodes.
@@ -440,6 +446,9 @@ To **export a list**, complete Shikimori authorization first. The progress synch
 | <code>ANILOT_DATA_DIR</code> | Overrides the application data directory |
 | <code>ANILOT_SHIKIMORI_BASE</code> | Shikimori mirror/base URL to try before built-in endpoints |
 | <code>ANILOT_EXTERNAL_SOURCES=0</code> | Disables merging AnimeLib, AnimeVost, SameBand and YummyAnime results into Anixart episode lists |
+| <code>ANILOT_TORRENTS=0</code> | Disables torrent sources entirely |
+| <code>ANILOT_TORRSERVER_URL</code> | TorrServer address (default: private instance on 127.0.0.1:8090) |
+| <code>ANILOT_PROWLARR_URL</code>, <code>ANILOT_PROWLARR_KEY</code> | Prowlarr address and API key (RuTracker, Kinozal and other indexers) |
 | <code>ANILOT_LIBMPV_DIR</code> | Additional directory to search for the dynamically loaded libmpv library |
 | <code>ANILOT_SOFTWARE_VIDEO=1</code> | Disables desktop native video planes and forces the in-memory video fallback |
 | <code>ANILOT_X11_UNDERLAY</code> | X11 video underlay mode: <code>managed</code> (window-manager-managed window below the app; automatic on Mutter/GNOME) or <code>override</code> (override-redirect window) |

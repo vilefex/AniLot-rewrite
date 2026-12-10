@@ -261,6 +261,10 @@ pub struct AniLotApp {
     /// Выбор любого цвета акцента: оттенок (0–360), насыщенность и яркость (0–1) и поле HEX.
     pub accent_hsl: (f32, f32, f32),
     pub accent_hex: Entity<TextField>,
+    /// Адреса торрент-источников: TorrServer, Prowlarr и ключ API Prowlarr.
+    pub torrserver_url: Entity<TextField>,
+    pub prowlarr_url: Entity<TextField>,
+    pub prowlarr_key: Entity<TextField>,
     /// Запрос на загрузку, ждущий выбора качества.
     pub download_pick: Option<crate::downloads::DownloadPick>,
 
@@ -308,6 +312,13 @@ impl AniLotApp {
         shiki.nick.update(cx, |f, cx| f.set_text(&settings.last_import_nickname, cx));
         shiki.client_id.update(cx, |f, cx| f.set_text(&settings.shikimori_client_id, cx));
         shiki.client_secret.update(cx, |f, cx| f.set_text(&settings.shikimori_client_secret, cx));
+
+        let torrserver_url = cx.new(|cx| TextField::new(cx, "http://127.0.0.1:8090 (пусто — собственный TorrServer)", false));
+        torrserver_url.update(cx, |f, cx| f.set_text(&settings.torrents.torrserver_url, cx));
+        let prowlarr_url = cx.new(|cx| TextField::new(cx, "Адрес Prowlarr, например http://127.0.0.1:9696", false));
+        prowlarr_url.update(cx, |f, cx| f.set_text(&settings.torrents.prowlarr_url, cx));
+        let prowlarr_key = cx.new(|cx| TextField::new(cx, "Ключ API Prowlarr", true));
+        prowlarr_key.update(cx, |f, cx| f.set_text(&settings.torrents.prowlarr_key, cx));
 
         let accent_hex = cx.new(|cx| TextField::new(cx, "HEX, например FF8A1F", false));
         accent_hex.update(cx, |f, cx| f.set_text(&format!("{:06X}", settings.accent & 0xFFFFFF), cx));
@@ -379,6 +390,9 @@ impl AniLotApp {
             update_busy: false,
             accent_hsl,
             accent_hex,
+            torrserver_url,
+            prowlarr_url,
+            prowlarr_key,
             download_pick: None,
             jobs: Vec::new(),
             next_job_id: 0,

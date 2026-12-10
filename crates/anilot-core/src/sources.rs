@@ -310,7 +310,35 @@ fn resolve_kodik(http: &Http, url: &str) -> Result<ResolvedMedia> {
         media.variants.push(StreamVariant { label: quality.clone(), url: link });
     }
     media.headers = vec![("Referer".into(), format!("{origin}/")), ("User-Agent".into(), crate::http::BROWSER_USER_AGENT.into())];
+    add_hidden_kodik_quality(http, &mut media);
     Ok(media)
+}
+
+/// Ответ Kodik содержит только 360/480/720, но на его CDN у большинства серий лежит и манифест 1080p:
+/// тот же путь, где в имени файла `720.mp4` заменено на `1080.mp4`. Ссылку подставляем лишь после проверки,
+/// что манифест существует, — для части серий 1080p действительно нет.
+fn add_hidden_kodik_quality(http: &Http, media: &mut ResolvedMedia) {
+    const HIDDEN: u32 = 1080;
+    let Some(best) = media.variants.iter().max_by_key(|v| quality_value(&v.label)).cloned() else { return };
+    if quality_value(&best.label) >= HIDDEN as i32 {
+        return;
+    }
+    let Some(candidate) = kodik_quality_url(&best.url, HIDDEN) else { return };
+    if media.variants.iter().any(|v| v.url == candidate) {
+        return;
+    }
+    let headers = media.header_refs();
+    let Ok(resp) = http.get_retry(&candidate, &headers, 2) else { return };
+    if resp.ok() && resp.text().trim_start().starts_with("#EXTM3U") {
+        media.variants.push(StreamVariant { label: HIDDEN.to_string(), url: candidate });
+    }
+}
+
+/// Та же ссылка Kodik для другого качества: `…/720.mp4:hls:manifest.m3u8` → `…/1080.mp4:hls:manifest.m3u8`.
+pub fn kodik_quality_url(url: &str, height: u32) -> Option<String> {
+    static FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/(\d{3,4})\.mp4").unwrap());
+    let current: u32 = FILE.captures(url)?[1].parse().ok()?;
+    (current != height).then(|| FILE.replace(url, format!("/{height}.mp4").as_str()).into_owned())
 }
 
 // ───────────────────────── Libria / AniLiberty ─────────────────────────
@@ -320,7 +348,7 @@ fn first_match(re: &str, text: &str) -> Option<String> {
 }
 
 /// Зеркала API Libria / AniLiberty. Часть доменов бывает недоступна у провайдера или за Cloudflare-капчей.
-const LIBRIA_API: [&str; 3] =
+pub(crate) const LIBRIA_API: [&str; 3] =
     ["https://aniliberty.top/api/v1", "https://anilibria.top/api/v1", "https://api.anilibria.app/api/v1"];
 
 /// Поля, которые нужны разбору: ответ целиком (описание, торренты, участники…) на длинных тайтлах весит сотни килобайт,
@@ -617,6 +645,17 @@ mod tests {
         ensure_user_agent(&mut empty);
         assert_eq!(empty.headers.len(), 1);
         assert_eq!(empty.headers[0].1, crate::http::BROWSER_USER_AGENT);
+    }
+
+    #[test]
+    fn kodik_hidden_quality_url() {
+        let url = "https://cloud.kodik-storage.com/useruploads/abc/def/720.mp4:hls:manifest.m3u8";
+        assert_eq!(
+            kodik_quality_url(url, 1080).as_deref(),
+            Some("https://cloud.kodik-storage.com/useruploads/abc/def/1080.mp4:hls:manifest.m3u8")
+        );
+        assert_eq!(kodik_quality_url("https://x/1080.mp4:hls:manifest.m3u8", 1080), None);
+        assert_eq!(kodik_quality_url("https://x/master.m3u8", 1080), None);
     }
 
     #[test]

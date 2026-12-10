@@ -1,6 +1,7 @@
 //! Настройки приложения (раздел «Настройки» оригинала).
 
 use crate::storage::Storage;
+use crate::torrent::TorrentSettings;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -127,6 +128,8 @@ pub struct Settings {
     pub shikimori_client_secret: String,
     pub last_import_nickname: String,
     pub last_update_check: f64,
+    /// Торрент-источники и TorrServer.
+    pub torrents: TorrentSettings,
 }
 
 impl Default for Settings {
@@ -155,6 +158,7 @@ impl Default for Settings {
             shikimori_client_secret: String::new(),
             last_import_nickname: String::new(),
             last_update_check: 0.0,
+            torrents: TorrentSettings::default(),
         }
     }
 }
@@ -163,10 +167,13 @@ const KEY: &str = "settings";
 
 impl Settings {
     pub fn load(storage: &Storage) -> Self {
-        storage.get(KEY).unwrap_or_default()
+        let s: Self = storage.get(KEY).unwrap_or_default();
+        crate::torrent::apply(&s.torrents);
+        s
     }
 
     pub fn save(&self, storage: &Storage) {
+        crate::torrent::apply(&self.torrents);
         storage.set(KEY, self);
     }
 }

@@ -181,6 +181,12 @@ AniLot преобразует страницу источника серии в 
 
 Поиск субтитров выполняется в HTML-элементах <code>&lt;track&gt;</code> и распространённых конфигурациях PlayerJS / JSON. Парсер поддерживает SubRip (<code>.srt</code>), WebVTT (<code>.vtt</code>) и ASS/SSA (<code>.ass</code>, <code>.ssa</code>). Доступность конкретных потоков, языков субтитров и вариантов качества зависит от источника и может меняться.
 
+### Торренты
+
+[](#torrents)
+
+К озвучкам и источникам серии добавляются раздачи с **AniLibria, Rutor, Nyaa** и (через Prowlarr) **RuTracker, Kinozal** и других индексаторов. Для каждой серии выбирается лучшая раздача: сначала по разрешению, затем по битрейту и источнику (Remux, BD, WEB-DL…), и только потом по числу раздающих; до трёх раздач хранятся на случай, если первая не отвечает. Воспроизведение идёт через **TorrServer**: собственный экземпляр скачивается из официальных релизов при первом запуске торрента, слушает только `127.0.0.1` и настраивается на максимальный битрейт (кэш 1 ГБ, упреждающее чтение 95 %); можно указать и свой сервер. Подробности и настройки — в [docs/TORRENTS.md](docs/TORRENTS.md). Kodik дополнительно получает скрытое качество 1080p, которое добавляется после проверки манифеста.
+
 ### AniSkip
 
 AniSkip предоставляет временные интервалы опенингов, эндингов и рекапов для поддерживаемых серий.
@@ -440,6 +446,9 @@ bash scripts/build-ios-swiftui.sh
 | <code>ANILOT_DATA_DIR</code> | Переопределяет каталог данных приложения |
 | <code>ANILOT_SHIKIMORI_BASE</code> | Адрес зеркала/основы Shikimori, который проверяется до встроенного списка адресов |
 | <code>ANILOT_EXTERNAL_SOURCES=0</code> | Отключает добавление источников AnimeLib, AnimeVost, SameBand и YummyAnime к списку серий Anixart |
+| <code>ANILOT_TORRENTS=0</code> | Полностью отключает торрент-источники |
+| <code>ANILOT_TORRSERVER_URL</code> | Адрес TorrServer (по умолчанию собственный на 127.0.0.1:8090) |
+| <code>ANILOT_PROWLARR_URL</code>, <code>ANILOT_PROWLARR_KEY</code> | Адрес и ключ API Prowlarr (RuTracker, Kinozal и другие индексаторы) |
 | <code>ANILOT_LIBMPV_DIR</code> | Дополнительный каталог для поиска динамической библиотеки libmpv |
 | <code>ANILOT_SOFTWARE_VIDEO=1</code> | Отключает desktop native video planes и принудительно включает memory video fallback |
 | <code>ANILOT_X11_UNDERLAY</code> | Режим подложки видео на X11: <code>managed</code> (обычное окно под приложением; автоматически в Mutter/GNOME) или <code>override</code> (override-redirect окно) |

@@ -38,6 +38,11 @@ pub fn init_app(cx: &mut App) {
     cx.open_window(options, |window, cx| cx.new(|cx| app::AniLotApp::new(window, cx)))
         .expect("не удалось открыть окно");
     cx.activate(true);
+    // Собственный TorrServer не должен переживать приложение.
+    cx.on_app_quit(|_| async {
+        anilot_core::torrent::shutdown();
+    })
+    .detach();
 }
 
 /// Точка входа настольных систем (Windows / Linux / macOS).

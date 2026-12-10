@@ -46,3 +46,34 @@ fn anixart_search_and_episodes() {
         }
     }
 }
+
+#[test]
+#[ignore]
+fn torrent_sources_are_discovered() {
+    use anilot_core::external::Query;
+    let q = Query { title_ru: "Провожающая в последний путь Фрирен".into(), title_orig: "Sousou no Frieren".into(), year: 2023, episodes: 28 };
+    let found = anilot_core::torrent::discover(&q);
+    for s in &found {
+        println!("{:<22} {:<22} sub={:<5} episodes={}", s.name, s.dub_name, s.is_sub, s.episodes.len());
+    }
+    assert!(!found.is_empty(), "ни один трекер не вернул раздач");
+}
+
+/// Полный путь: поиск → TorrServer (скачивается и запускается сам) → прямая ссылка на поток.
+#[test]
+#[ignore]
+fn torrent_episode_streams_through_torrserver() {
+    use anilot_core::external::Query;
+    let dir = std::env::temp_dir().join("anilot-live-torrserver");
+    anilot_core::torrent::set_data_dir(&dir);
+    let q = Query { title_ru: "Провожающая в последний путь Фрирен".into(), title_orig: "Sousou no Frieren".into(), year: 2023, episodes: 28 };
+    let found = anilot_core::torrent::discover(&q);
+    let src = found.iter().find(|s| s.name.starts_with("AniLibria")).or_else(|| found.first()).expect("нет источников");
+    let ep = src.episodes.iter().find(|e| e.position == 1).expect("нет первой серии");
+    println!("{} / {} → {}", src.name, src.dub_name, ep.url.chars().take(160).collect::<String>());
+    let http = Http::new();
+    let media = sources::resolve(&http, &ep.url).expect("resolve");
+    println!("{} → {:?}", media.provider, media.variants);
+    anilot_core::torrent::shutdown();
+    assert!(!media.variants.is_empty());
+}

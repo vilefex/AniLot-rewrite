@@ -800,6 +800,9 @@ pub fn is_media_signature(head: &[u8]) -> bool {
 
 /// Точка входа для внутренней схемы; `None`, если ссылка другая.
 pub fn resolve_internal(http: &Http, url: &str) -> Option<Result<ResolvedMedia>> {
+    if url.starts_with(crate::torrent::SCHEME) {
+        return Some(crate::torrent::resolve(http, url));
+    }
     url.starts_with(EXT_SCHEME).then(|| resolve_ext_direct(http, url))
 }
 

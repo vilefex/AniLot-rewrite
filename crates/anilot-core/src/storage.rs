@@ -82,6 +82,8 @@ impl Storage {
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref();
         std::fs::create_dir_all(dir)?;
+        // Здесь же живёт собственный экземпляр TorrServer (бинарник и база).
+        crate::torrent::set_data_dir(dir);
         let path = dir.join("store.json");
         let data = std::fs::read(&path)
             .ok()

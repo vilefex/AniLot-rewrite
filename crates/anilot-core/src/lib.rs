@@ -12,6 +12,7 @@
 //! * [`aniskip`] — получение и кэширование интервалов пропуска через Shikimori/MAL;
 //! * [`settings`] / [`storage`] — настройки и локальное хранилище;
 //! * [`crypto`] — AES-256-GCM для сохранённых паролей;
+//! * [`torrent`] — торрент-источники (AniLibria, Rutor, Nyaa, Prowlarr, RuTracker, Kinozal) и TorrServer;
 //! * [`update`] — проверка GitHub Releases без автоматической установки обновлений.
 
 pub mod aniskip;
@@ -30,6 +31,7 @@ pub mod sources;
 pub mod storage;
 pub mod subtitles;
 pub mod titlematch;
+pub mod torrent;
 pub mod update;
 
 pub use error::{Error, Result};

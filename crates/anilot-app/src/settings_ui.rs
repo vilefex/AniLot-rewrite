@@ -308,8 +308,61 @@ impl AniLotApp {
         let proxy = self.settings.image_proxy_enabled;
         col = col.child(self.toggle_row("img-proxy", "Прокси, если CDN обложек недоступен", proxy, cx, |this| this.settings.image_proxy_enabled = !this.settings.image_proxy_enabled));
         col = col.child(self.note("Обложки загружаются параллельно и сохраняются на устройстве в уменьшенном виде, поэтому лента открывается быстро, а повторные просмотры не требуют сети. Прокси подключается только если основной адрес не отвечает.", cx));
+        col = col.child(self.torrent_blocks(cx));
         col = col.child(self.data_blocks(cx));
         col.into_any_element()
+    }
+
+    // ───────────────────────── Торренты ─────────────────────────
+
+    /// Торрент-источники и TorrServer — часть раздела «Сеть и кэш».
+    fn torrent_blocks(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let t = self.settings.torrents.clone();
+        let mut col = div().flex().flex_col().gap_2();
+        col = col.child(self.group_title("Торренты", cx));
+        col = col.child(self.toggle_row("tor-on", "Искать раздачи и показывать их среди источников", t.enabled, cx, |this| {
+            this.settings.torrents.enabled = !this.settings.torrents.enabled
+        }));
+        if t.enabled {
+            col = col.child(self.toggle_row("tor-anilibria", "AniLibria", t.anilibria, cx, |this| this.settings.torrents.anilibria = !this.settings.torrents.anilibria));
+            col = col.child(self.toggle_row("tor-rutor", "Rutor", t.rutor, cx, |this| this.settings.torrents.rutor = !this.settings.torrents.rutor));
+            col = col.child(self.toggle_row("tor-nyaa", "Nyaa", t.nyaa, cx, |this| this.settings.torrents.nyaa = !this.settings.torrents.nyaa));
+            col = col.child(self.toggle_row("tor-prowlarr", "Prowlarr (прочие индексаторы)", t.prowlarr, cx, |this| this.settings.torrents.prowlarr = !this.settings.torrents.prowlarr));
+            col = col.child(self.toggle_row("tor-rutracker", "RuTracker (через Prowlarr)", t.rutracker, cx, |this| this.settings.torrents.rutracker = !this.settings.torrents.rutracker));
+            col = col.child(self.toggle_row("tor-kinozal", "Kinozal (через Prowlarr)", t.kinozal, cx, |this| this.settings.torrents.kinozal = !this.settings.torrents.kinozal));
+            col = col.child(self.toggle_row("tor-passkey", "Пропускать раздачи с личным ключом трекера", t.skip_passkey, cx, |this| {
+                this.settings.torrents.skip_passkey = !this.settings.torrents.skip_passkey
+            }));
+            col = col.child(self.note("Из всех раздач для серии выбирается лучшая: сначала по разрешению, затем по битрейту (размер на серию) и источнику (Remux, BD, WEB-DL), и только потом по числу раздающих. До двух запасных раздач хранятся на случай, если первая не отвечает. RuTracker и Kinozal доступны через Prowlarr: укажите его адрес и ключ API ниже.", cx));
+
+            col = col.child(self.group_title("TorrServer", cx));
+            col = col.child(self.toggle_row("tor-manage", "Скачать и запустить TorrServer автоматически", t.torrserver_manage, cx, |this| {
+                this.settings.torrents.torrserver_manage = !this.settings.torrents.torrserver_manage
+            }));
+            col = col.child(self.toggle_row("tor-tune", "Настроить внешний сервер на максимальный битрейт", t.torrserver_tune, cx, |this| {
+                this.settings.torrents.torrserver_tune = !this.settings.torrents.torrserver_tune
+            }));
+            col = col.child(self.torrserver_url.clone());
+            col = col.child(self.note("Собственный TorrServer загружается из официальных релизов при первом воспроизведении торрента, слушает только 127.0.0.1 и работает с большим кэшем чтения (1 ГБ) и упреждающим чтением 95 %. Чтобы использовать свой сервер, впишите его адрес (можно с логином: http://user:pass@host:8090).", cx));
+
+            col = col.child(self.group_title("Prowlarr", cx));
+            col = col.child(self.prowlarr_url.clone());
+            col = col.child(self.prowlarr_key.clone());
+            col = col.child(div().flex().child(theme::button("tor-save", "Сохранить адреса", &p, true).on_click(cx.listener(|this, _, _, cx| {
+                let url = this.torrserver_url.read(cx).text().trim().to_string();
+                let prowlarr = this.prowlarr_url.read(cx).text().trim().to_string();
+                let key = this.prowlarr_key.read(cx).text().trim().to_string();
+                this.settings.torrents.torrserver_url = url;
+                this.settings.torrents.prowlarr_url = prowlarr;
+                this.settings.torrents.prowlarr_key = key;
+                this.save_settings(cx);
+                // Каталог источников кэшируется на 10 минут — новые адреса должны вступить в силу сразу.
+                anilot_core::external::forget_all();
+                this.toast("Адреса сохранены. Откройте релиз заново, чтобы обновить список источников", cx);
+            }))));
+        }
+        col
     }
 
     // ───────────────────────── Данные ─────────────────────────

@@ -35,6 +35,8 @@ macro_rules! rx {
 pub const SOURCE_BASE: i64 = 100_000_000;
 pub const SOURCE_STRIDE: i64 = 10;
 pub const EXTERNAL_DUBBER_BASE: i64 = 1_000_000_000;
+/// Начало диапазона идентификаторов торрент-источников; выше любого `SOURCE_BASE + озвучка * 10 + 9`.
+pub const TORRENT_SOURCE_BASE: i64 = 30_000_000_000;
 
 /// Индексы провайдеров внутри идентификатора источника (совпадают с AnixApp; 1 зарезервирован под Alloha).
 pub mod index {
@@ -43,6 +45,14 @@ pub mod index {
     pub const ANIMELIB: i64 = 4;
     pub const ANIMEVOST: i64 = 5;
     pub const SAMEBAND: i64 = 6;
+    // Торрент-источники. Индексы 0–9 заняты схемой `SOURCE_BASE + озвучка * 10 + индекс`, поэтому эти идут
+    // в отдельном диапазоне (см. [`super::source_id`]) и не сдвигают уже сохранённые идентификаторы.
+    pub const TORRENT_ANILIBRIA: i64 = 10;
+    pub const TORRENT_RUTOR: i64 = 11;
+    pub const TORRENT_NYAA: i64 = 12;
+    pub const TORRENT_PROWLARR: i64 = 13;
+    pub const TORRENT_RUTRACKER: i64 = 14;
+    pub const TORRENT_KINOZAL: i64 = 15;
 }
 
 const YUMMY_PROVIDERS: [(&str, i64, &str); 2] =
@@ -75,6 +85,9 @@ pub fn is_external_source(source_id: i64) -> bool {
 }
 
 pub fn source_id(dubber_id: i64, provider_index: i64) -> i64 {
+    if provider_index >= SOURCE_STRIDE {
+        return TORRENT_SOURCE_BASE + dubber_id * SOURCE_STRIDE + (provider_index - SOURCE_STRIDE);
+    }
     SOURCE_BASE + dubber_id * SOURCE_STRIDE + provider_index
 }
 
@@ -114,6 +127,8 @@ pub struct Query {
     pub title_ru: String,
     pub title_orig: String,
     pub year: i32,
+    /// Число серий релиза (максимум из всего и вышедших); `0` — неизвестно.
+    pub episodes: i32,
 }
 
 impl Query {
@@ -122,6 +137,7 @@ impl Query {
             title_ru: r.title_ru.trim().to_string(),
             title_orig: r.title_original.trim().to_string(),
             year: r.year.trim().parse().unwrap_or(0),
+            episodes: r.episodes_total.max(r.episodes_released).max(0),
         }
     }
 
@@ -134,7 +150,7 @@ impl Query {
         }
     }
 
-    fn unique_titles(&self) -> Vec<String> {
+    pub(crate) fn unique_titles(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for t in [&self.title_ru, &self.title_orig] {
             if !t.is_empty() && !out.contains(t) {
@@ -317,6 +333,11 @@ pub fn store_layout(release_id: i64, layout: Arc<Layout>) {
     });
 }
 
+/// Сбрасывает каталоги всех релизов (например, после смены адресов торрент-источников).
+pub fn forget_all() {
+    with_cache(|c| c.clear());
+}
+
 pub fn forget(release_id: i64) {
     with_cache(|c| {
         c.remove(&release_id);
@@ -333,7 +354,7 @@ pub fn discover(query: &Query) -> Catalog {
     if query.title().is_empty() {
         return catalog;
     }
-    let jobs: [Job; 4] = [animelib, animevost, sameband, yummy];
+    let jobs: [Job; 5] = [animelib, animevost, sameband, yummy, torrents];
     let http = Http::with_timeouts(4, 7);
     let (tx, rx) = mpsc::channel::<(usize, Vec<ExtSource>)>();
     for (i, job) in jobs.into_iter().enumerate() {
@@ -355,6 +376,11 @@ pub fn discover(query: &Query) -> Catalog {
         }
     }
     catalog
+}
+
+/// Торрент-источники: AniLibria, Rutor, Nyaa, Prowlarr (RuTracker, Kinozal). Свои сроки ожидания и настройки.
+fn torrents(_http: &Http, q: &Query) -> Vec<ExtSource> {
+    crate::torrent::discover(q)
 }
 
 // ───────────────────────── Общие помощники ─────────────────────────
@@ -1081,7 +1107,7 @@ mod tests {
     use serde_json::json;
 
     fn q(ru: &str, orig: &str, year: i32) -> Query {
-        Query { title_ru: ru.into(), title_orig: orig.into(), year }
+        Query { title_ru: ru.into(), title_orig: orig.into(), year, ..Default::default() }
     }
 
     #[test]
@@ -1214,7 +1240,7 @@ mod tests {
             {"anime_id": "1", "title": "Фрирен", "year": "2023", "remote_ids": {"shikimori_id": 10}},
             {"anime_id": "2", "title": "Фрирен 2", "year": "2026", "remote_ids": {"shikimori_id": 20}}
         ]});
-        let q = Query { title_ru: "Фрирен".into(), title_orig: String::new(), year: 2023 };
+        let q = Query { title_ru: "Фрирен".into(), title_orig: String::new(), year: 2023, ..Default::default() };
         assert_eq!(yummy_find_by_title(&search, &q), Some((1, 10)));
         let wrong_year = Query { year: 2020, ..q.clone() };
         assert_eq!(yummy_find_by_title(&search, &wrong_year), None);
