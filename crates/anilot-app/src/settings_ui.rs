@@ -202,6 +202,9 @@ impl AniLotApp {
 
         col = col.child(self.nav_row("nav-net", "🌐", "Сеть и кэш", "Резервный адрес API, прокси, кэш обложек".into(), Screen::SettingsNetwork, cx));
 
+        let torrents = self.torrents_summary();
+        col = col.child(self.nav_row("nav-torrents", "🧲", "Торренты", torrents, Screen::SettingsTorrents, cx));
+
         let shiki = self.shikimori(cx, "", "").nickname().map(|n| format!("Подключён: {n}")).unwrap_or_else(|| "Синхронизация списков".into());
         col = col.child(self.nav_row("nav-shiki", "🔄", "Shikimori", shiki, Screen::Shikimori, cx));
 
@@ -308,14 +311,72 @@ impl AniLotApp {
         let proxy = self.settings.image_proxy_enabled;
         col = col.child(self.toggle_row("img-proxy", "Прокси, если CDN обложек недоступен", proxy, cx, |this| this.settings.image_proxy_enabled = !this.settings.image_proxy_enabled));
         col = col.child(self.note("Обложки загружаются параллельно и сохраняются на устройстве в уменьшенном виде, поэтому лента открывается быстро, а повторные просмотры не требуют сети. Прокси подключается только если основной адрес не отвечает.", cx));
-        col = col.child(self.torrent_blocks(cx));
         col = col.child(self.data_blocks(cx));
         col.into_any_element()
     }
 
     // ───────────────────────── Торренты ─────────────────────────
 
-    /// Торрент-источники и TorrServer — часть раздела «Сеть и кэш».
+    /// Подпись пункта «Торренты» в списке настроек.
+    fn torrents_summary(&self) -> String {
+        let t = &self.settings.torrents;
+        if !t.enabled {
+            return "Выключены".into();
+        }
+        let mut names: Vec<&str> = Vec::new();
+        for (on, name) in [(t.anilibria, "AniLibria"), (t.rutor, "Rutor"), (t.nyaa, "Nyaa")] {
+            if on {
+                names.push(name);
+            }
+        }
+        if (t.prowlarr || t.rutracker || t.kinozal) && !t.prowlarr_url.trim().is_empty() {
+            names.push("Prowlarr");
+        }
+        if names.is_empty() {
+            "Источники не выбраны".into()
+        } else {
+            format!("TorrServer · {}", names.join(", "))
+        }
+    }
+
+    /// Экран «Торренты» (`Screen::SettingsTorrents`): источники, TorrServer и Prowlarr.
+    pub fn render_settings_torrents(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap_2().child(self.back_header("Торренты", cx));
+        col = col.child(self.torrent_blocks(cx));
+        col = col.child(div().flex().child(theme::button("tor-check", "Проверить TorrServer", &p, false).on_click(cx.listener(|this, _, _, cx| this.check_torrserver(cx)))));
+        col.into_any_element()
+    }
+
+    /// Проверяет, отвечает ли TorrServer по введённому адресу (пусто — адрес по умолчанию).
+    fn check_torrserver(&mut self, cx: &mut Context<Self>) {
+        let typed = self.torrserver_url.read(cx).text().trim().trim_end_matches('/').to_string();
+        self.toast("Проверяем TorrServer…", cx);
+        self.bg(
+            cx,
+            move |_| -> Result<String, String> {
+                let base = match typed.as_str() {
+                    "" => "http://127.0.0.1:8090".to_string(),
+                    t if t.contains("://") => t.to_string(),
+                    t => format!("http://{t}"),
+                };
+                match anilot_core::http::Http::with_timeouts(2, 4).get(&format!("{base}/echo"), &[]) {
+                    Err(e) => Err(e.to_string()),
+                    Ok(resp) => match resp.status {
+                        200..=299 => Ok(resp.text().trim().to_string()),
+                        401 | 403 => Err("сервер отвечает, но не принял логин и пароль".to_string()),
+                        code => Err(format!("сервер ответил кодом {code}")),
+                    },
+                }
+            },
+            |this, result: Result<String, String>, cx| match result {
+                Ok(version) => this.toast(format!("TorrServer {version} отвечает"), cx),
+                Err(e) => this.toast(format!("TorrServer: {e}"), cx),
+            },
+        );
+    }
+
+    /// Торрент-источники и TorrServer: содержимое экрана «Торренты».
     fn torrent_blocks(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let t = self.settings.torrents.clone();

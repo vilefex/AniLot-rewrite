@@ -107,6 +107,8 @@ pub enum Screen {
     Shikimori,
     /// Подключение, обложки и кэш.
     SettingsNetwork,
+    /// Торрент-источники, TorrServer и Prowlarr.
+    SettingsTorrents,
     /// О приложении и обновления.
     SettingsAbout,
 }

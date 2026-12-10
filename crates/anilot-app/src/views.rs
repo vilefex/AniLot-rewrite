@@ -30,6 +30,7 @@ impl AniLotApp {
             Screen::SettingsDownloads => self.render_settings_downloads(cx),
             Screen::Shikimori => self.render_shikimori(cx),
             Screen::SettingsNetwork => self.render_settings_network(cx),
+            Screen::SettingsTorrents => self.render_settings_torrents(cx),
             Screen::SettingsAbout => self.render_settings_about(cx),
         }
     }
