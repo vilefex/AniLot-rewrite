@@ -54,6 +54,9 @@ chmod u+w "$FW/libmpv.2.dylib"
 lipo -archs "$FW/libmpv.2.dylib" | grep -qw "${ARCH%% *}" || { echo "Архитектура libmpv не совпадает с бинарником ($ARCH)" >&2; exit 1; }
 dylibbundler -of -b -cd -x "$FW/libmpv.2.dylib" -d "$FW" -p "@loader_path/" -s "$BREW/lib" -s "$(dirname "$MPV_LIB")"
 
+# Homebrew's libmpv keeps its absolute Homebrew install-name even after its dependencies are bundled.
+install_name_tool -id "@loader_path/libmpv.2.dylib" "$FW/libmpv.2.dylib"
+
 # После dylibbundler в бандле не должно остаться ссылок на Homebrew — иначе у пользователя без Homebrew приложение не запустится.
 BAD=0
 while IFS= read -r f; do

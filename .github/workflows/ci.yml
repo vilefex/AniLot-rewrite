@@ -144,9 +144,12 @@ jobs:
     name: ${{ matrix.name }}
     needs: core
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    # libmpv may compile several Homebrew dependencies from source on Intel.
+    timeout-minutes: 180
     strategy:
       fail-fast: false
+      # Avoid launching both macOS architectures into the hosted runner queue at once.
+      max-parallel: 1
       matrix:
         include:
           # macos-15 — Apple Silicon (arm64). macos-15-intel — Intel (x86_64).
