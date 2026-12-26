@@ -245,6 +245,10 @@ pub struct AniLotApp {
     pub view_h: f32,
     pub community: crate::community::Community,
     pub comment_input: Entity<TextField>,
+    /// Комментарий к посту ленты (черновик отдельный от комментариев релиза).
+    pub article_input: Entity<TextField>,
+    /// Строка поиска на экране «Друзья».
+    pub friend_search: Entity<TextField>,
     /// Какой выпадающий список сейчас раскрыт.
     pub open_dropdown: Option<&'static str>,
     pub list_counts: [Option<i64>; 7],
@@ -304,6 +308,20 @@ impl AniLotApp {
             if matches!(ev, TextFieldEvent::Submit) {
                 this.send_comment(cx);
             }
+        })
+        .detach();
+        let article_input = cx.new(|cx| TextField::new(cx, "Ваш комментарий", false));
+        cx.subscribe(&article_input, |this, _, ev: &TextFieldEvent, cx| {
+            if matches!(ev, TextFieldEvent::Submit) {
+                this.send_article_comment(cx);
+            }
+        })
+        .detach();
+        let friend_search = cx.new(|cx| TextField::new(cx, "Поиск друзей по нику", false));
+        cx.subscribe(&friend_search, |this, _, ev: &TextFieldEvent, cx| match ev {
+            TextFieldEvent::Submit => this.search_people(0, cx),
+            // Список друзей фильтруется по мере набора.
+            TextFieldEvent::Changed => cx.notify(),
         })
         .detach();
         let auth_login = cx.new(|cx| TextField::new(cx, "Логин или e-mail", false));
@@ -395,6 +413,8 @@ impl AniLotApp {
             view_h: 0.0,
             community: Default::default(),
             comment_input,
+            article_input,
+            friend_search,
             open_dropdown: None,
             list_counts: [None; 7],
             videos: Load::Idle,

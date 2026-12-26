@@ -795,6 +795,12 @@ impl AnixartClient {
         Self::page(&v)
     }
 
+    /// Поиск пользователей по логину (чтобы найти новых друзей).
+    pub fn search_profiles(&self, query: &str, page: i32) -> Result<Page<Profile>> {
+        let v = self.post_value(&format!("/search/profiles/{page}"), &json!({"query": query, "searchBy": 0}))?;
+        Self::page(&resolve_refs(v))
+    }
+
     /// Отправляет заявку в друзья (или принимает входящую). Возвращает новое состояние дружбы.
     pub fn friend_request_send(&self, profile_id: i64) -> Result<Option<i32>> {
         let v = self.get_value(&format!("/profile/friend/request/send/{profile_id}"), &[])?;
@@ -839,6 +845,22 @@ impl AnixartClient {
     pub fn article_comments(&self, id: i64, page: i32) -> Result<Page<Comment>> {
         let v = self.get_value(&format!("/article/comment/all/{id}/{page}"), &[("sort", "3".into())])?;
         Self::page(&resolve_refs(v))
+    }
+
+    /// Комментарий к статье (посту ленты). `parent` и `reply_to` — для ответа внутри ветки.
+    pub fn add_article_comment(
+        &self,
+        article_id: i64,
+        message: &str,
+        spoiler: bool,
+        parent: Option<i64>,
+        reply_to: Option<i64>,
+    ) -> Result<()> {
+        self.post_value(
+            &format!("/article/comment/add/{article_id}"),
+            &json!({"message": message, "parentCommentId": parent, "replyToProfileId": reply_to, "isSpoiler": spoiler}),
+        )?;
+        Ok(())
     }
 
     pub fn channel(&self, id: i64) -> Result<Channel> {

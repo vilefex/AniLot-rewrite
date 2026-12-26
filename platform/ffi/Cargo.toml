@@ -47,6 +47,23 @@ codegen-units = 4
 opt-level = "s"
 strip = true
 
+# Всё приложение собирается «на размер», но декодирование и уменьшение обложек — на скорость
+# (desktop собирается с opt-level = 3). `anilot-core` в списке: туда инстанцируется обобщённый код `image`.
+[profile.release.package.anilot-core]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.zune-core]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+
 # UniFFI reads proc-macro metadata from the host cdylib. Stripping removes it,
 # so bindings must be generated from this otherwise release-equivalent profile.
 [profile.uniffi]

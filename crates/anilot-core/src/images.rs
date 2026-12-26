@@ -16,8 +16,11 @@
 
 use crate::http::{Http, ANIXART_USER_AGENT, BROWSER_USER_AGENT};
 use crate::{Error, Result};
-use std::sync::mpsc;
-use std::time::Duration;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const REFERER: &str = "https://anixart.tv/";
 
@@ -175,33 +178,84 @@ pub fn downscale(bytes: &[u8], max_side: u32) -> Option<Vec<u8>> {
     (out.len() < bytes.len()).then_some(out)
 }
 
+/// Сколько помнить сработавший обходной путь, прежде чем снова начать с прямого.
+const ROUTE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Путь, сработавший для CDN: вид попытки и узел, к которому она обращалась.
+type Route = (&'static str, String);
+
+fn routes() -> MutexGuard<'static, HashMap<String, (Route, Instant)>> {
+    static ROUTES: OnceLock<Mutex<HashMap<String, (Route, Instant)>>> = OnceLock::new();
+    ROUTES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn host_of(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| format!("{h}:{}", u.port_or_known_default().unwrap_or(0))))
+        .unwrap_or_default()
+}
+
+fn route_of(a: &Attempt) -> Route {
+    (a.label, host_of(&a.url))
+}
+
+/// Ставит первым путь, недавно сработавший для этого CDN. Остальные остаются запасными.
+/// Отключённые пути (например прокси) не появляются: переставляется только то, что есть в плане.
+fn prefer_known(attempts: &mut [Attempt], source: &str) {
+    let known = routes().get(source).filter(|(_, at)| at.elapsed() < ROUTE_TTL).map(|(r, _)| r.clone());
+    let Some(route) = known else { return };
+    if let Some(i) = attempts.iter().position(|a| route_of(a) == route) {
+        attempts[..=i].rotate_right(1);
+    }
+}
+
+/// `first` — путь, стоящий первым без подсказок: если победил он, помнить нечего.
+fn remember_route(source: &str, winner: &Attempt, first: &Route) {
+    let route = route_of(winner);
+    let mut map = routes();
+    if route == *first {
+        map.remove(source);
+    } else if map.get(source).is_none_or(|(r, at)| *r != route || at.elapsed() >= ROUTE_TTL) {
+        // Время не продлевается повторными успехами: раз в `ROUTE_TTL` прямой путь проверяется снова.
+        map.insert(source.to_string(), (route, Instant::now()));
+    }
+}
+
 /// Скачивает изображение по цепочке попыток (блокирующий вызов).
 pub fn fetch(http: &Http, url: &str, opts: &ImageOptions) -> Result<Vec<u8>> {
     if url.trim().is_empty() {
         return Err(Error::msg("пустая ссылка"));
     }
-    let attempts = plan(url, opts);
+    let mut attempts = plan(url, opts);
+    let source = host_of(&upgrade_https(url));
+    let first = attempts.first().map(route_of).unwrap_or_default();
+    prefer_known(&mut attempts, &source);
     // Запасной путь стартует, если основной не ответил за это время (первый удачный ответ побеждает).
     let stagger = Duration::from_millis(if opts.alternative { 400 } else { 1200 });
-    let (tx, rx) = mpsc::channel::<Result<Vec<u8>>>();
+    let (tx, rx) = mpsc::channel::<(usize, Result<Vec<u8>>)>();
     let total = attempts.len();
     let (mut launched, mut finished) = (0usize, 0usize);
     let mut last: Option<Error> = None;
 
     let launch = |launched: &mut usize| {
-        let a = attempts[*launched].clone();
+        let index = *launched;
+        let a = attempts[index].clone();
         let (http, tx) = (http.clone(), tx.clone());
         *launched += 1;
         std::thread::spawn(move || {
-            let _ = tx.send(run_attempt(&http, &a));
+            let _ = tx.send((index, run_attempt(&http, &a)));
         });
     };
 
     launch(&mut launched);
     loop {
         match rx.recv_timeout(stagger) {
-            Ok(Ok(bytes)) => return Ok(bytes),
-            Ok(Err(e)) => {
+            Ok((index, Ok(bytes))) => {
+                remember_route(&source, &attempts[index], &first);
+                return Ok(bytes);
+            }
+            Ok((_, Err(e))) => {
                 finished += 1;
                 last = Some(e);
                 if launched < total {
@@ -220,6 +274,49 @@ pub fn fetch(http: &Http, url: &str, opts: &ImageOptions) -> Result<Vec<u8>> {
         }
     }
     Err(last.unwrap_or_else(|| Error::msg("изображение недоступно")))
+}
+
+/// Замки по файлам кэша, которые сейчас скачиваются.
+type InFlight = Mutex<HashMap<std::path::PathBuf, Arc<Mutex<()>>>>;
+
+/// Скачивает изображение в файл `path`; `max_side` — уменьшить перед сохранением.
+///
+/// Готовый файл возвращается без обращения к сети. Одновременные вызовы для одного `path`
+/// (одна обложка в двух блоках экрана) делят одну загрузку, а не пишут наперегонки во временный файл.
+pub fn fetch_to_file(http: &Http, url: &str, opts: &ImageOptions, path: &Path, max_side: Option<u32>) -> Result<()> {
+    static IN_FLIGHT: OnceLock<InFlight> = OnceLock::new();
+    static TMP: AtomicU64 = AtomicU64::new(0);
+
+    if path.exists() {
+        return Ok(());
+    }
+    let in_flight = IN_FLIGHT.get_or_init(Default::default);
+    let lock = in_flight.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_default().clone();
+    let result = {
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Пока ждали замок, файл мог скачать другой поток.
+        if path.exists() {
+            Ok(())
+        } else {
+            fetch(http, url, opts).and_then(|bytes| {
+                let bytes = max_side.and_then(|side| downscale(&bytes, side)).unwrap_or(bytes);
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).map_err(|e| Error::msg(e.to_string()))?;
+                }
+                // Атомарная запись: недокачанный файл не будет принят за готовую обложку.
+                let tmp = path.with_extension(format!("{}.part", TMP.fetch_add(1, Ordering::Relaxed)));
+                std::fs::write(&tmp, &bytes)
+                    .and_then(|()| std::fs::rename(&tmp, path))
+                    .map_err(|e| Error::msg(e.to_string()))
+            })
+        }
+    };
+    let mut map = in_flight.lock().unwrap_or_else(|e| e.into_inner());
+    // 2 ссылки — карта и наша копия: ждущих нет, запись больше не нужна.
+    if Arc::strong_count(&lock) <= 2 {
+        map.remove(path);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -313,5 +410,73 @@ mod tests {
         let opts = ImageOptions { proxy_enabled: false, alternative: true, ..Default::default() };
         let got = fetch(&Http::for_images(), &format!("http://127.0.0.1:{port}/a.png"), &opts).unwrap();
         assert_eq!(got, png);
+    }
+
+    /// Локальный сервер: отдаёт PNG-сигнатуру на любой запрос с задержкой и считает обращения.
+    fn counting_server() -> (String, Arc<AtomicU64>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicU64::new(0));
+        let counter = hits.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut stream = stream;
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                // TLS-рукопожатие (попытки по https) сразу обрываем.
+                if !buf[..n].starts_with(b"GET ") {
+                    continue;
+                }
+                counter.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(100));
+                let body = [0x89, b'P', b'N', b'G', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(&body));
+            }
+        });
+        (base, hits)
+    }
+
+    #[test]
+    fn concurrent_requests_share_one_download() {
+        let (base, hits) = counting_server();
+        let dir = std::env::temp_dir().join(format!("anilot-img-dedup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("a.img");
+        let opts = ImageOptions { proxy_enabled: false, ..Default::default() };
+        let url = format!("{base}/a.png");
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| fetch_to_file(&Http::for_images(), &url, &opts, &path, Some(560)).unwrap());
+            }
+        });
+        assert!(path.exists());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "временные файлы не остаются");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn working_route_goes_first_next_time() {
+        let opts = ImageOptions::default();
+        let mut attempts = plan("https://route-test.invalid/a.jpg", &opts);
+        let source = host_of("https://route-test.invalid/a.jpg");
+        let first = route_of(&attempts[0]);
+        let proxy = attempts.iter().find(|a| a.label == "proxy").unwrap().clone();
+        remember_route(&source, &proxy, &first);
+
+        prefer_known(&mut attempts, &source);
+        assert_eq!(route_of(&attempts[0]), route_of(&proxy));
+        assert_eq!(attempts[1].label, "https", "прямой путь остаётся первым запасным");
+        assert_eq!(attempts.len(), plan("https://route-test.invalid/a.jpg", &opts).len());
+
+        // Прокси выключен в настройках — подсказка не должна его вернуть.
+        let mut direct = plan("https://route-test.invalid/a.jpg", &ImageOptions { proxy_enabled: false, ..opts });
+        prefer_known(&mut direct, &source);
+        assert!(direct.iter().all(|a| a.label != "proxy"));
+
+        let original = plan("https://route-test.invalid/a.jpg", &ImageOptions::default());
+        remember_route(&source, &original[0], &first);
+        assert!(!routes().contains_key(&source), "прямой путь снова работает — подсказка забыта");
     }
 }

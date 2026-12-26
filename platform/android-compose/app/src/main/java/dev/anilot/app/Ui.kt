@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -239,8 +240,19 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 /** Обложка: файл из кэша ядра, показывается через Coil. */
 @Composable
 fun Poster(url: String, modifier: Modifier = Modifier, thumb: Boolean = true) {
-    val path by produceState<String?>(null, url) {
-        value = if (url.isBlank()) null else Api.imagePath(url, thumb)
+    // Значение из памяти берётся сразу: при прокрутке назад заглушка не мигает.
+    var path by remember(url, thumb) { mutableStateOf(ImageStore.peek(url, thumb)) }
+    LaunchedEffect(url, thumb) {
+        var pause = 2_000L
+        // Сбой сети не оставляет пустую карточку навсегда: ещё три попытки с растущей паузой.
+        for (attempt in 1..4) {
+            if (path != null || url.isBlank()) break
+            path = ImageStore.load(url, thumb)
+            if (path == null && attempt < 4) {
+                delay(pause)
+                pause *= 3
+            }
+        }
     }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
         path?.let {

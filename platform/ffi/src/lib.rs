@@ -126,6 +126,16 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Файл кэша обложки. Миниатюры (`thumb`) лежат отдельно от оригиналов.
+    fn image_file(&self, url: &str, thumb: bool) -> PathBuf {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        // http/https-варианты одной ссылки делят один файл кэша
+        images::upgrade_https(url).hash(&mut h);
+        let suffix = if thumb { "_s.jpg" } else { ".img" };
+        self.data_dir.join("images").join(format!("{:016x}{suffix}", h.finish()))
+    }
+
     fn st(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -555,32 +565,19 @@ impl Engine {
         js(&st.settings)
     }
 
+    /// Путь к уже скачанной обложке (без сети) — чтобы кэш не стоял в очереди за загрузками.
+    pub fn cached_image_path(&self, url: String, thumb: bool) -> Option<String> {
+        let path = self.image_file(&url, thumb);
+        path.exists().then(|| path.to_string_lossy().into_owned())
+    }
+
     /// Скачивает обложку в кэш (HTTPS-апгрейд → альтернативное подключение → прокси) и возвращает путь к файлу.
     pub fn image_path(&self, url: String, thumb: bool) -> FfiResult<String> {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        images::upgrade_https(&url).hash(&mut h);
-        let name = if thumb {
-            format!("{:016x}_s.jpg", h.finish())
-        } else {
-            format!("{:016x}.img", h.finish())
-        };
-        let dir = self.data_dir.join("images");
-        let path = dir.join(name);
-        if path.exists() {
-            return Ok(path.to_string_lossy().into_owned());
+        let path = self.image_file(&url, thumb);
+        if !path.exists() {
+            let side = thumb.then_some(THUMB_SIDE);
+            images::fetch_to_file(&self.http_img, &url, &self.image_opts(), &path, side).map_err(err)?;
         }
-        let _ = std::fs::create_dir_all(&dir);
-        let opts = self.image_opts();
-        let bytes = images::fetch(&self.http_img, &url, &opts).map_err(err)?;
-        let bytes = if thumb {
-            images::downscale(&bytes, THUMB_SIDE).unwrap_or(bytes)
-        } else {
-            bytes
-        };
-        let tmp = path.with_extension("part");
-        std::fs::write(&tmp, &bytes).map_err(err)?;
-        std::fs::rename(&tmp, &path).map_err(err)?;
         Ok(path.to_string_lossy().into_owned())
     }
 

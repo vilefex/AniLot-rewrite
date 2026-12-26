@@ -130,24 +130,10 @@ impl AniLotApp {
         let pill = Rgba { a: 0.16, ..p.accent };
         let clear = Rgba { a: 0.0, ..p.accent };
 
-        let mut brand = div().flex().items_center().gap_3().pb_4().child(
-            div()
-                .size(px(34.))
-                .flex_shrink_0()
-                .rounded_lg()
-                .bg(p.accent)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(p.on_accent)
-                .font_weight(FontWeight::BOLD)
-                .child("A"),
-        );
-        brand = if compact {
-            brand.justify_center()
-        } else {
-            brand.px_2().child(div().text_lg().font_weight(FontWeight::BOLD).child("AniLot"))
-        };
+        // Название приложения без значка; в узкой панели — мельче, чтобы помещалось.
+        let brand = div().flex().items_center().pb_4().whitespace_nowrap().font_weight(FontWeight::BOLD);
+        let brand = if compact { brand.justify_center().text_base() } else { brand.px_2().text_2xl() };
+        let brand = brand.child("AniLot");
 
         let mut col = div()
             .w(px(width))

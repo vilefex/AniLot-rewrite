@@ -6,8 +6,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
 import uniffi.anilot_ffi.Engine
@@ -16,7 +14,6 @@ import java.io.File
 /** Единственная точка доступа к Rust-ядру. Все вызовы уходят на Dispatchers.IO. */
 object Api {
     private lateinit var engine: Engine
-    private val imageGate = Semaphore(4)
 
     // ── Встроенный плеер (libmpv). Один PlayerHandle — один экземпляр mpv. ──
     fun newPlayer(shaderDir: String): uniffi.anilot_ffi.PlayerHandle = engine.playerCreate(shaderDir)
@@ -73,10 +70,10 @@ object Api {
     suspend fun forgetAccount(login: String) = run { it.forgetAccount(login) }
 
     // Каталог
-    suspend fun catalog(kind: String, page: Int = 0): Page<Release> = get { it.catalog(kind, page) }
-    suspend fun recommendations(page: Int = 0): Page<Release> = get { it.recommendations(page, 0) }
+    suspend fun catalog(kind: String, page: Int = 0): Page<Release> = get<Page<Release>> { it.catalog(kind, page) }.prefetched()
+    suspend fun recommendations(page: Int = 0): Page<Release> = get<Page<Release>> { it.recommendations(page, 0) }.prefetched()
     suspend fun schedule(): List<ScheduleDay> = get { it.schedule() }
-    suspend fun search(query: String, page: Int): Page<Release> = get { it.search(query, page) }
+    suspend fun search(query: String, page: Int): Page<Release> = get<Page<Release>> { it.search(query, page) }.prefetched()
     suspend fun searchHistory(): List<String> = get { it.searchHistory() }
     suspend fun clearSearchHistory() = run { it.clearSearchHistory() }
 
@@ -90,7 +87,7 @@ object Api {
     suspend fun commentVote(id: Long, vote: Int) = run { it.commentVote(id, vote) }
     suspend fun profileComments(profileId: Long, kind: String, page: Int): Page<Comment> = get { it.profileComments(profileId, kind, page) }
     suspend fun profileCollections(profileId: Long, page: Int): Page<UserCollection> = get { it.profileCollections(profileId, page) }
-    suspend fun collectionReleases(id: Long, page: Int): Page<Release> = get { it.collectionReleases(id, page) }
+    suspend fun collectionReleases(id: Long, page: Int): Page<Release> = get<Page<Release>> { it.collectionReleases(id, page) }.prefetched()
     suspend fun vote(id: Long, stars: Int) = run { it.vote(id, stars) }
     suspend fun setListStatus(id: Long, old: Int, status: Int) = run { it.setListStatus(id, old, status) }
     suspend fun setFavorite(id: Long, on: Boolean) = run { it.setFavorite(id, on) }
@@ -111,9 +108,9 @@ object Api {
         run { it.rememberSource(releaseId, d.id, d.name, s.id, s.name) }
 
     // Списки и профиль
-    suspend fun myList(status: Int, page: Int): Page<Release> = get { it.myList(status, page) }
-    suspend fun favorites(page: Int): Page<Release> = get { it.favorites(page) }
-    suspend fun history(page: Int): Page<Release> = get { it.history(page) }
+    suspend fun myList(status: Int, page: Int): Page<Release> = get<Page<Release>> { it.myList(status, page) }.prefetched()
+    suspend fun favorites(page: Int): Page<Release> = get<Page<Release>> { it.favorites(page) }.prefetched()
+    suspend fun history(page: Int): Page<Release> = get<Page<Release>> { it.history(page) }.prefetched()
     suspend fun profile(id: Long): Profile = get { it.profile(id) }
 
     // Лента
@@ -130,13 +127,13 @@ object Api {
 
     // Главная
     suspend fun interesting(): List<Interesting> = get { it.interesting() }
-    suspend fun watching(page: Int = 0): Page<Release> = get { it.discoverWatching(page) }
-    suspend fun discussing(): Page<Release> = get { it.discoverDiscussing() }
+    suspend fun watching(page: Int = 0): Page<Release> = get<Page<Release>> { it.discoverWatching(page) }.prefetched()
+    suspend fun discussing(): Page<Release> = get<Page<Release>> { it.discoverDiscussing() }.prefetched()
     suspend fun releaseVideos(id: Long): List<VideoBlock> = get { it.releaseVideos(id) }
 
     // Профили и друзья
-    suspend fun profileList(profileId: Long, status: Int, page: Int): Page<Release> = get { it.profileList(profileId, status, page) }
-    suspend fun profileVotes(profileId: Long, page: Int): Page<Release> = get { it.profileVotes(profileId, page) }
+    suspend fun profileList(profileId: Long, status: Int, page: Int): Page<Release> = get<Page<Release>> { it.profileList(profileId, status, page) }.prefetched()
+    suspend fun profileVotes(profileId: Long, page: Int): Page<Release> = get<Page<Release>> { it.profileVotes(profileId, page) }.prefetched()
     suspend fun friends(profileId: Long, page: Int): Page<Profile> = get { it.friends(profileId, page) }
     /** Новый статус дружбы (null — никаких отношений). */
     suspend fun friendRequest(profileId: Long, send: Boolean): Int? =
@@ -177,13 +174,16 @@ object Api {
     // Настройки и кэш
     suspend fun settings(): AppSettings = get { it.settings() }
     suspend fun setSetting(key: String, valueJson: String): AppSettings = get { it.setSetting(key, valueJson) }
-    suspend fun clearImageCache(): Long = withContext(Dispatchers.IO) { engine.clearImageCache().toLong() }
+    suspend fun clearImageCache(): Long = withContext(Dispatchers.IO) { engine.clearImageCache().toLong() }.also { ImageStore.clear() }
     suspend fun version(): String = withContext(Dispatchers.IO) { engine.version() }
 
-    /** Путь к файлу обложки в кэше ядра (HTTPS-апгрейд → альтернативное подключение → прокси). */
-    suspend fun imagePath(url: String, thumb: Boolean): String? = imageGate.withPermit {
-        withContext(Dispatchers.IO) { runCatching { engine.imagePath(url, thumb) }.getOrNull() }
-    }
+    // Обложки: вызовы блокирующие, очередями и кэшем путей управляет [ImageStore].
+    fun cachedImagePath(url: String, thumb: Boolean): String? = runCatching { engine.cachedImagePath(url, thumb) }.getOrNull()
+
+    /** Скачивает в кэш ядра (HTTPS-апгрейд → альтернативное подключение → прокси). */
+    fun downloadImage(url: String, thumb: Boolean): String? = runCatching { engine.imagePath(url, thumb) }.getOrNull()
+
+    private fun Page<Release>.prefetched() = also { page -> ImageStore.prefetch(page.items.map { it.image }) }
 }
 
 object Auth {

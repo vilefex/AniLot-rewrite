@@ -6,7 +6,7 @@ use crate::app::{AniLotApp, Load, Screen, Tab};
 use crate::host;
 use crate::theme::{self, pal};
 use anilot_core::anixart::*;
-use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight};
+use gpui::{div, prelude::*, px, AnyElement, Context, Focusable, FontWeight};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -85,7 +85,20 @@ impl Default for ProfileData {
     }
 }
 
+/// Форма комментария к посту: одна на приложение, привязана к одной статье.
+#[derive(Default)]
+pub struct ArticleComposer {
+    /// Статья, к которой относится черновик.
+    pub article: i64,
+    /// Форма раскрыта под карточкой в ленте / канале.
+    pub open: bool,
+    pub sending: bool,
+}
+
 pub struct Social {
+    pub composer: ArticleComposer,
+    /// Поиск пользователей на экране «Друзья»: запрос и найденное.
+    pub people: (String, Paged<Profile>),
     pub feed_mode: FeedMode,
     pub feed: Paged<Article>,
     pub article: (i64, Load<Article>),
@@ -99,6 +112,8 @@ pub struct Social {
 impl Default for Social {
     fn default() -> Self {
         Self {
+            composer: ArticleComposer::default(),
+            people: (String::new(), Paged::default()),
             feed_mode: FeedMode::Latest,
             feed: Paged::default(),
             article: (0, Load::Idle),
@@ -252,6 +267,86 @@ impl AniLotApp {
                 }
             },
         );
+    }
+
+    /// Привязывает форму комментария к статье; черновик другой статьи сбрасывается.
+    fn target_composer(&mut self, id: i64, cx: &mut Context<Self>) {
+        if self.social.composer.article != id {
+            self.social.composer.article = id;
+            self.social.composer.open = false;
+            self.article_input.update(cx, |f, cx| f.set_text("", cx));
+        }
+    }
+
+    /// Кнопка «Комментировать» под карточкой: раскрывает / сворачивает форму. `true` — раскрыта.
+    fn toggle_composer(&mut self, id: i64, cx: &mut Context<Self>) -> bool {
+        self.target_composer(id, cx);
+        self.social.composer.open = !self.social.composer.open;
+        cx.notify();
+        self.social.composer.open
+    }
+
+    pub fn send_article_comment(&mut self, cx: &mut Context<Self>) {
+        let message = self.article_input.read(cx).text().trim().to_string();
+        let id = self.social.composer.article;
+        if message.is_empty() || id <= 0 || self.social.composer.sending || !self.is_authorized() {
+            return;
+        }
+        self.social.composer.sending = true;
+        cx.notify();
+        self.bg(
+            cx,
+            move |b| b.client().add_article_comment(id, &message, false, None, None).map_err(|e| e.to_string()),
+            move |this, r, cx| {
+                this.social.composer.sending = false;
+                match r {
+                    Ok(()) => {
+                        if this.social.composer.article == id {
+                            this.social.composer.open = false;
+                            this.article_input.update(cx, |f, cx| f.set_text("", cx));
+                        }
+                        // Счётчики 💬 в ленте, канале и открытой статье.
+                        for a in this.social.feed.items.iter_mut().chain(this.social.channel_articles.items.iter_mut()) {
+                            if a.id == id {
+                                a.comment_count += 1;
+                            }
+                        }
+                        if let (aid, Load::Ready(a)) = &mut this.social.article {
+                            if *aid == id {
+                                a.comment_count += 1;
+                            }
+                        }
+                        if this.social.article_comments.0 == id {
+                            this.social.article_comments.1.restart();
+                            this.load_article_comments(id, 0, cx);
+                        }
+                        this.toast("Комментарий отправлен", cx);
+                    }
+                    Err(e) => this.toast(format!("Не удалось отправить комментарий: {e}"), cx),
+                }
+            },
+        );
+    }
+
+    fn article_composer(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        if !self.is_authorized() {
+            return div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().flex_1().min_w_0().child(theme::muted("Войдите в аккаунт, чтобы писать комментарии", &p)))
+                .child(theme::button("art-login", "Войти", &p, true).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| this.push(Screen::Auth, cx))))
+                .into_any_element();
+        }
+        let send = if self.social.composer.sending { "Отправка…" } else { "Отправить" };
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(self.article_input.clone()))
+            .child(theme::button("art-send", send, &p, true).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| this.send_article_comment(cx))))
+            .into_any_element()
     }
 
     pub fn open_channel(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -414,8 +509,42 @@ impl AniLotApp {
     }
 
     pub fn open_friends(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.social.people = (String::new(), Paged::default());
+        self.friend_search.update(cx, |f, cx| f.set_text("", cx));
         self.push(Screen::Friends(id), cx);
         self.load_friends(id, 0, cx);
+    }
+
+    /// Поиск пользователей по нику среди всех (новые друзья).
+    pub fn search_people(&mut self, page: i32, cx: &mut Context<Self>) {
+        let query = self.friend_search.read(cx).text().trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        if !self.is_authorized() {
+            self.toast("Войдите в аккаунт, чтобы искать пользователей", cx);
+            return;
+        }
+        if page == 0 {
+            self.social.people.0 = query.clone();
+            self.social.people.1.restart();
+        } else {
+            self.social.people.1.state = Load::Loading;
+        }
+        cx.notify();
+        self.bg(
+            cx,
+            {
+                let query = query.clone();
+                move |b| b.client().search_profiles(&query, page).map_err(|e| e.to_string())
+            },
+            move |this, r, _| {
+                // Ответ на уже заменённый запрос не показываем.
+                if this.social.people.0 == query {
+                    this.social.people.1.apply(page, r);
+                }
+            },
+        );
     }
 
     fn load_friends(&mut self, id: i64, page: i32, cx: &mut Context<Self>) {
@@ -436,6 +565,8 @@ impl AniLotApp {
     pub fn reset_social_for_user(&mut self) {
         self.social.profiles.clear();
         self.social.friends.clear();
+        self.social.people = (String::new(), Paged::default());
+        self.social.composer = ArticleComposer::default();
         self.social.feed = Paged::default();
         self.social.feed_mode = FeedMode::Latest;
     }
@@ -528,11 +659,26 @@ impl AniLotApp {
 
         let mut foot = div().flex().gap_4().text_sm().text_color(p.muted);
         foot = foot.child(div().text_color(if a.vote == 1 { p.accent } else { p.muted }).child(format!("▲ {}", a.vote_count)));
-        foot = foot.child(div().child(format!("💬 {}", a.comment_count)));
+        foot = foot.child(
+            div()
+                .id((id, idx * 4 + 2))
+                .cursor_pointer()
+                .hover(move |s| s.text_color(p.accent))
+                .child(format!("💬 {} · Комментировать", a.comment_count))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.toggle_composer(aid, cx) && this.is_authorized() {
+                        window.focus(&this.article_input.focus_handle(cx));
+                    }
+                })),
+        );
         if a.repost_count > 0 {
             foot = foot.child(div().child(format!("↻ {}", a.repost_count)));
         }
-        theme::card(&p).flex().flex_col().gap_3().child(head).child(body).child(foot).into_any_element()
+        let mut card = theme::card(&p).flex().flex_col().gap_3().child(head).child(body).child(foot);
+        if self.social.composer.open && self.social.composer.article == aid {
+            card = card.child(self.article_composer(cx));
+        }
+        card.into_any_element()
     }
 
     pub fn render_feed(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -691,6 +837,8 @@ impl AniLotApp {
 
         // комментарии
         col = col.child(theme::section(format!("Комментарии · {}", article.comment_count), &p));
+        self.target_composer(id, cx);
+        col = col.child(self.article_composer(cx));
         let comments = self.social.article_comments.1.items.clone();
         for (i, c) in comments.iter().enumerate() {
             col = col.child(self.comment_card(i, c, cx));
@@ -1023,43 +1171,101 @@ impl AniLotApp {
         col.into_any_element()
     }
 
+    /// Строка пользователя (список друзей и результаты поиска).
+    fn person_row(&mut self, id: &'static str, idx: usize, u: &Profile, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let uid = u.id;
+        let avatar = self.avatar(&u.avatar, 44.0, cx);
+        let mut info = div().flex_1().min_w_0().flex().flex_col().child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(u.login.clone()));
+        if !u.status.trim().is_empty() {
+            info = info.child(theme::muted(u.status.clone(), &p).truncate());
+        }
+        div()
+            .id((id, idx))
+            .flex()
+            .gap_3()
+            .items_center()
+            .p_2()
+            .rounded_xl()
+            .bg(p.surface)
+            .cursor_pointer()
+            .hover(move |s| s.bg(p.surface2))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_profile(uid, cx)))
+            .child(avatar)
+            .child(info)
+            .into_any_element()
+    }
+
     pub fn render_friends(&mut self, id: i64, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let mut col = div().flex().flex_col().gap_3().child(self.back_header("Друзья", cx));
         if !self.social.friends.contains_key(&id) {
             self.load_friends(id, 0, cx);
         }
-        let items = self.social.friends.get(&id).map(|f| f.items.clone()).unwrap_or_default();
+
+        let query = self.friend_search.read(cx).text().trim().to_string();
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().min_w_0().child(self.friend_search.clone()));
+        if !query.is_empty() {
+            bar = bar.child(theme::chip("friend-search-clear", "✕", false, &p).on_click(cx.listener(|this, _, _, cx| {
+                this.friend_search.update(cx, |f, cx| f.set_text("", cx));
+                cx.notify();
+            })));
+        }
+        col = col.child(bar.child(theme::button("friend-search", "Найти", &p, true).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| this.search_people(0, cx)))));
+
+        // Фильтр должен видеть всех друзей, а не только загруженную страницу: догружаем остальные.
+        let next_page = self
+            .social
+            .friends
+            .get(&id)
+            .filter(|f| !query.is_empty() && f.more && matches!(f.state, Load::Ready(())) && f.page < MAX_FRIEND_PAGES)
+            .map(|f| f.page + 1);
+        if let Some(next) = next_page {
+            self.load_friends(id, next, cx);
+        }
+
+        let mut items = self.social.friends.get(&id).map(|f| f.items.clone()).unwrap_or_default();
+        items.retain(|u| login_matches(&u.login, &query));
+        if !query.is_empty() {
+            col = col.child(theme::section("В списке друзей", &p));
+        }
         for (i, u) in items.iter().enumerate() {
-            let uid = u.id;
-            let avatar = self.avatar(&u.avatar, 44.0, cx);
-            let mut info = div().flex_1().min_w_0().flex().flex_col().child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(u.login.clone()));
-            if !u.status.trim().is_empty() {
-                info = info.child(theme::muted(u.status.clone(), &p).truncate());
-            }
-            col = col.child(
-                div()
-                    .id(("friend", i))
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .p_2()
-                    .rounded_xl()
-                    .bg(p.surface)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(p.surface2))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_profile(uid, cx)))
-                    .child(avatar)
-                    .child(info),
-            );
+            col = col.child(self.person_row("friend", i, u, cx));
         }
         if let Some(f) = self.social.friends.get(&id) {
             if let Some(el) = self.state_footer(f, "Друзей пока нет", cx) {
                 col = col.child(el);
+            } else if !query.is_empty() && items.is_empty() {
+                let hint = if f.is_loading() { "Ищем среди друзей…" } else { "Среди друзей никого не нашлось" };
+                col = col.child(theme::muted(hint, &p));
             }
-            if f.more && !matches!(f.state, Load::Failed(_)) {
+            if query.is_empty() && f.more && !matches!(f.state, Load::Failed(_)) {
                 let (next, loading) = (f.page + 1, f.is_loading());
                 col = col.child(self.more_button("friends-more", loading, cx, move |this, cx| this.load_friends(id, next, cx)));
+            }
+        }
+
+        if !query.is_empty() {
+            col = col.child(theme::section("Все пользователи", &p));
+            if self.social.people.0 != query {
+                col = col.child(theme::muted("Нажмите «Найти» или Enter, чтобы искать среди всех пользователей", &p));
+            } else {
+                let found = self.social.people.1.items.clone();
+                for (i, u) in found.iter().enumerate() {
+                    col = col.child(self.person_row("person", i, u, cx));
+                }
+                if let Some(el) = self.state_footer(&self.social.people.1, "Пользователи не найдены", cx) {
+                    col = col.child(el);
+                }
+                let paged = &self.social.people.1;
+                if paged.more && !matches!(paged.state, Load::Failed(_)) {
+                    let (next, loading) = (paged.page + 1, paged.is_loading());
+                    col = col.child(self.more_button("people-more", loading, cx, move |this, cx| this.search_people(next, cx)));
+                }
             }
         }
         col.into_any_element()
@@ -1087,6 +1293,14 @@ impl AniLotApp {
     }
 }
 
+/// Предел автоматической догрузки списка друзей при поиске.
+const MAX_FRIEND_PAGES: i32 = 40;
+
+/// Подходит ли ник под запрос (без учёта регистра; пустой запрос подходит всем).
+fn login_matches(login: &str, query: &str) -> bool {
+    login.to_lowercase().contains(&query.trim().to_lowercase())
+}
+
 fn list_count(p: &Profile, s: ListStatus) -> i32 {
     match s {
         ListStatus::Watching => p.watching_count,
@@ -1101,6 +1315,15 @@ fn list_count(p: &Profile, s: ListStatus) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn friend_filter_ignores_case() {
+        assert!(!login_matches("SakuraФан", "саку"));
+        assert!(login_matches("SakuraФан", "sAkUrA"));
+        assert!(login_matches("SakuraФан", "фАН"));
+        assert!(login_matches("anyone", "  "));
+        assert!(!login_matches("anyone", "zzz"));
+    }
 
     #[test]
     fn dates_and_durations() {

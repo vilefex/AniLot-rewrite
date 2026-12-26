@@ -259,9 +259,8 @@ impl AniLotApp {
             div()
                 .flex()
                 .items_center()
-                .justify_between()
+                .justify_end()
                 .pb_2()
-                .child(theme::heading("AniLot", &p))
                 .child(theme::button("reload", "⟳", &p, false).on_click(cx.listener(|this, _, _, cx| this.load_home(cx)))),
         );
         col = col.child(self.home_tiles(cx));
