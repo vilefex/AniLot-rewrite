@@ -5,6 +5,7 @@
 //! Они используют только `anilot-core` через UniFFI-мост `platform/ffi`.
 
 mod app;
+mod community;
 mod backend;
 mod desktop;
 mod downloads;

@@ -72,12 +72,26 @@ enum Api {
     static func release(_ id: Int64) async throws -> Release { try await call { try $0.release(id: id) } }
     static func randomRelease() async throws -> Release { try await call { try $0.randomRelease() } }
     static func comments(_ id: Int64, page: Int) async throws -> Page<Comment> { try await call { try $0.releaseComments(id: id, pageNo: Int32(page)) } }
-    static func addComment(_ id: Int64, _ text: String) async throws { try await run { try $0.addComment(releaseId: id, message: text, spoiler: false) } }
     static func vote(_ id: Int64, _ stars: Int) async throws { try await run { try $0.vote(releaseId: id, stars: Int32(stars)) } }
     static func setListStatus(_ id: Int64, old: Int, new: Int) async throws {
         try await run { try $0.setListStatus(releaseId: id, oldStatus: Int32(old), status: Int32(new)) }
     }
     static func setFavorite(_ id: Int64, _ on: Bool) async throws { try await run { try $0.setFavorite(releaseId: id, on: on) } }
+
+    static func replyComment(_ rid: Int64, _ text: String, spoiler: Bool, parent: Int64, replyTo: Int64) async throws {
+        try await run { try $0.replyComment(releaseId: rid, message: text, spoiler: spoiler, parentId: parent, replyToProfileId: replyTo) }
+    }
+    static func commentReplies(_ id: Int64) async throws -> [Comment] { try await call { try $0.commentReplies(commentId: id) } }
+    static func commentVote(_ id: Int64, _ vote: Int) async throws { try await run { try $0.commentVote(commentId: id, vote: Int32(vote)) } }
+    static func profileComments(_ pid: Int64, _ kind: String, page: Int) async throws -> Page<Comment> {
+        try await call { try $0.profileComments(profileId: pid, kind: kind, pageNo: Int32(page)) }
+    }
+    static func profileCollections(_ pid: Int64, page: Int) async throws -> Page<UserCollection> {
+        try await call { try $0.profileCollections(profileId: pid, pageNo: Int32(page)) }
+    }
+    static func collectionReleases(_ id: Int64, page: Int) async throws -> Page<Release> {
+        try await call { try $0.collectionReleases(collectionId: id, pageNo: Int32(page)) }
+    }
 
     // Серии
     static func dubbers(_ rid: Int64) async throws -> [Dubber] { try await call { try $0.episodeTypes(releaseId: rid) } }

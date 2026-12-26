@@ -82,10 +82,14 @@ pub enum Screen {
     Player,
     /// Встроенный плеер на libmpv (`player_ui.rs`).
     Video,
-    /// Отдельные экраны больше не открываются: комментарии и видео раскрываются прямо на странице
-    /// релиза (`ReleasePanel`), одинаково на всех устройствах. Варианты оставлены для совместимости.
-    #[allow(dead_code)]
+    /// Серии выбранной озвучки (открывается из списка озвучек `Watch`).
+    Episodes(i64),
+    /// Страница комментариев релиза (см. `community.rs`).
     Comments(i64),
+    UserComments(i64),
+    Collections(i64),
+    Collection(i64),
+    /// Видео раскрываются прямо на странице релиза (`ReleasePanel`); вариант оставлен для совместимости.
     #[allow(dead_code)]
     Videos(i64),
     Gallery { urls: Vec<String>, index: usize },
@@ -140,7 +144,6 @@ pub enum ListSource {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ReleasePanel {
     None,
-    Comments,
     Videos,
 }
 
@@ -240,7 +243,11 @@ pub struct AniLotApp {
     /// Встроенный плеер (libmpv): поверхность, контроллер и последний снимок состояния.
     pub embedded: Option<crate::player_ui::EmbeddedPlayer>,
     pub view_h: f32,
-    pub comments: Load<Page<Comment>>,
+    pub community: crate::community::Community,
+    pub comment_input: Entity<TextField>,
+    /// Какой выпадающий список сейчас раскрыт.
+    pub open_dropdown: Option<&'static str>,
+    pub list_counts: [Option<i64>; 7],
     /// Какая раскрывающаяся панель открыта на странице релиза (комментарии / видео).
     pub release_panel: ReleasePanel,
     /// Низ последнего элемента контента относительно начала области прокрутки (экран, значение): измеряется
@@ -289,6 +296,13 @@ impl AniLotApp {
         cx.subscribe(&search_field, |this, _, ev: &TextFieldEvent, cx| {
             if matches!(ev, TextFieldEvent::Submit) {
                 this.run_search(true, cx);
+            }
+        })
+        .detach();
+        let comment_input = cx.new(|cx| TextField::new(cx, "Ваш комментарий", false));
+        cx.subscribe(&comment_input, |this, _, ev: &TextFieldEvent, cx| {
+            if matches!(ev, TextFieldEvent::Submit) {
+                this.send_comment(cx);
             }
         })
         .detach();
@@ -379,7 +393,10 @@ impl AniLotApp {
             player: None,
             embedded: None,
             view_h: 0.0,
-            comments: Load::Idle,
+            community: Default::default(),
+            comment_input,
+            open_dropdown: None,
+            list_counts: [None; 7],
             videos: Load::Idle,
             profile: Load::Idle,
             auth_login,
@@ -455,6 +472,7 @@ impl AniLotApp {
     }
 
     pub fn push(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        self.open_dropdown = None;
         self.stack.push(screen);
         // Новый экран всегда открывается с самого верха.
         let key = self.scroll_key();
@@ -465,6 +483,7 @@ impl AniLotApp {
     pub fn pop(&mut self, cx: &mut Context<Self>) {
         let key = self.scroll_key();
         self.scrolls.remove(&key);
+        self.open_dropdown = None;
         self.stack.pop();
         cx.notify();
     }
@@ -726,6 +745,9 @@ impl AniLotApp {
     }
 
     pub fn load_list(&mut self, source: ListSource, page: i32, cx: &mut Context<Self>) {
+        if page == 0 {
+            self.load_list_counts(cx);
+        }
         self.list_source = source;
         self.list_page = page;
         if page == 0 {
@@ -763,13 +785,19 @@ impl AniLotApp {
         self.release_panel = ReleasePanel::None;
         self.watch = None;
         self.push(Screen::Release(id), cx);
+        self.load_release(id, cx);
+    }
+
+    /// Загружает страницу релиза (и повторно — при возврате с другого релиза).
+    pub fn load_release(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.release = Load::Loading;
+        self.load_comment_preview(id, cx);
         self.bg(
             cx,
             move |b| b.client().release(id).map_err(|e| e.to_string()),
             move |this, r, cx| {
                 this.release = r.map(Load::Ready).unwrap_or_else(Load::Failed);
-                // Серии (озвучка → источник → список) загружаются сразу и показываются прямо на
-                // странице релиза — одинаково на ПК и на телефонах.
+                // Озвучки загружаются заранее, чтобы экран после «Смотреть» открывался без ожидания.
                 let playable = matches!(&this.release, Load::Ready(rel) if rel.id == id && !rel.is_play_disabled);
                 if playable {
                     this.begin_watch(id, false, cx);
@@ -934,6 +962,8 @@ impl AniLotApp {
         self.profile_id = 0;
         self.profile = Load::Idle;
         self.list = Load::Idle;
+        self.list_counts = [None; 7];
+        self.community = Default::default();
         self.home_recs = Load::Idle;
         self.reset_social_for_user();
     }

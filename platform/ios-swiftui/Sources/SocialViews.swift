@@ -5,7 +5,7 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.pal) private var pal
-    @State private var openId: Int64?
+    @Environment(\.pushRoute) private var pushRoute
     @State private var errorText: String?
 
     var body: some View {
@@ -19,7 +19,7 @@ struct HomeView: View {
                     HStack(spacing: 12) {
                         Text("Войдите в аккаунт Anixart, чтобы видеть персональные рекомендации").font(.footnote).foregroundStyle(pal.muted)
                         Spacer()
-                        NavigationLink("Войти") { LoginView().aniScreen() }.buttonStyle(AniButtonStyle())
+                        NavigationLink("Войти", value: Route.login).buttonStyle(AniButtonStyle())
                     }
                     .padding(14).aniCard().padding(.horizontal, 16).padding(.vertical, 8)
                 }
@@ -43,9 +43,6 @@ struct HomeView: View {
                 Button { Task { await random() } } label: { Image(systemName: "dice") }
             }
         }
-        .navigationDestination(isPresented: Binding(get: { openId != nil }, set: { if !$0 { openId = nil } })) {
-            if let id = openId { ReleaseView(id: id) }
-        }
         .alert("Ошибка", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(errorText ?? "") }
@@ -63,7 +60,7 @@ struct HomeView: View {
     }
 
     private func random() async {
-        do { openId = try await Api.randomRelease().id } catch { errorText = humanMessage(error) }
+        do { pushRoute(.release(try await Api.randomRelease().id)) } catch { errorText = humanMessage(error) }
     }
 }
 
@@ -534,13 +531,23 @@ private struct ProfileBody: View {
         if let f = p.favoriteCount, f > 0 { items.append(("\(f)", "в избранном")) }
         return LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                VStack(spacing: 2) {
-                    Text(item.0).font(.title3.bold())
-                    Text(item.1).font(.caption).foregroundStyle(pal.muted).lineLimit(1)
+                if item.1 == "комментариев" {
+                    NavigationLink(value: Route.userComments(p.id)) { statCard(item, link: true) }.buttonStyle(.plain)
+                } else if item.1 == "коллекций" {
+                    NavigationLink(value: Route.collections(p.id)) { statCard(item, link: true) }.buttonStyle(.plain)
+                } else {
+                    statCard(item, link: false)
                 }
-                .frame(maxWidth: .infinity).padding(12).aniCard()
             }
         }
+    }
+
+    private func statCard(_ item: (String, String), link: Bool) -> some View {
+        VStack(spacing: 2) {
+            Text(item.0).font(.title3.bold())
+            Text(link ? "\(item.1) ›" : item.1).font(.caption).foregroundStyle(link ? pal.accent : pal.muted).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity).padding(12).aniCard()
     }
 
     @ViewBuilder
@@ -646,10 +653,10 @@ struct MoreView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 8) {
-                NavRow(icon: "person.crop.circle", title: "Профиль", subtitle: "Ваш профиль, друзья, списки") { ProfileView(userId: nil) }
+                NavRow(icon: "person.crop.circle", title: "Профиль", subtitle: "Ваш профиль, друзья, списки", route: .profile)
                 NavRow(icon: "arrow.down.circle", title: "Загрузки",
-                       subtitle: store.jobs.contains(where: { $0.active }) ? "Идёт загрузка…" : "Скачанные серии и очередь") { DownloadsView() }
-                NavRow(icon: "gearshape", title: "Настройки", subtitle: "Внешний вид, плеер, Shikimori, данные") { SettingsView() }
+                       subtitle: store.jobs.contains(where: { $0.active }) ? "Идёт загрузка…" : "Скачанные серии и очередь", route: .downloads)
+                NavRow(icon: "gearshape", title: "Настройки", subtitle: "Внешний вид, плеер, Shikimori, данные", route: .settings)
             }
             .padding(16)
         }

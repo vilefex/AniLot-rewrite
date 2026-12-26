@@ -306,6 +306,7 @@ private fun ProfileBody(p: Profile, isMe: Boolean, onAccount: () -> Unit, onFrie
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var friendStatus by remember { mutableStateOf(p.friendStatus) }
+    val navigate = LocalNavigate.current
     var busy by remember { mutableStateOf(false) }
     // 1..5 — списки, 0 — оценки
     var which by rememberSaveable { mutableIntStateOf(1) }
@@ -377,10 +378,15 @@ private fun ProfileBody(p: Profile, isMe: Boolean, onAccount: () -> Unit, onFrie
                 stats.chunked(2).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { (value, label) ->
-                            AniCard(Modifier.weight(1f)) {
+                            val target = when (label) {
+                                "комментариев" -> "user-comments/${p.id}"
+                                "коллекций" -> "collections/${p.id}"
+                                else -> null
+                            }
+                            AniCard(Modifier.weight(1f), target?.let { t -> { navigate(t) } }) {
                                 Column(Modifier.padding(12.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                                    Text(label, fontSize = 12.sp, color = pal.muted, maxLines = 1)
+                                    Text(if (target != null) "$label ›" else label, fontSize = 12.sp, color = if (target != null) pal.accent else pal.muted, maxLines = 1)
                                 }
                             }
                         }

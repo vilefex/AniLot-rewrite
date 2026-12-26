@@ -60,8 +60,8 @@ pub fn max_content_width(screen: Option<&Screen>, tab: Tab) -> f32 {
             Tab::Settings => 980.0,
         },
         Some(screen) => match screen {
-            Screen::Catalog | Screen::Profile(_) | Screen::Friends(_) => 1760.0,
-            Screen::Release(_) | Screen::Watch(_) => 1360.0,
+            Screen::Catalog | Screen::Profile(_) | Screen::Friends(_) | Screen::Collection(_) => 1760.0,
+            Screen::Release(_) | Screen::Watch(_) | Screen::Episodes(_) => 1360.0,
             Screen::Gallery { .. } => 1760.0,
             _ => 980.0,
         },

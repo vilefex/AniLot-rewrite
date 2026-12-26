@@ -21,19 +21,19 @@ struct SettingsView: View {
                     if app.authorized {
                         Button("Выйти") { Task { try? await Api.signOut(); app.session = SessionInfo() } }.buttonStyle(AniButtonStyle(primary: false))
                     } else {
-                        NavigationLink("Войти") { LoginView().aniScreen() }.buttonStyle(AniButtonStyle())
+                        NavigationLink("Войти", value: Route.login).buttonStyle(AniButtonStyle())
                     }
                 }
                 .padding(14).aniCard()
 
                 // Семь разделов одним списком: всё, что относится к одной теме, лежит внутри раздела.
-                NavRow(icon: "person", title: "Аккаунт", subtitle: accounts == 0 ? "Вход и запомненные пароли" : "Запомнено аккаунтов: \(accounts)") { AccountSettings() }
-                NavRow(icon: "paintpalette", title: "Внешний вид", subtitle: "\(s.theme == "Light" ? "Светлая" : "Тёмная") тема · акцент #\(String(format: "%06X", Int(s.accent) & 0xFFFFFF))") { AppearanceSettings() }
-                NavRow(icon: "film", title: "Воспроизведение", subtitle: "\(playerLabel(s.player)) · качество \(qualityLabel(s.preferredQuality))") { PlaybackSettings() }
-                NavRow(icon: "arrow.down.circle", title: "Загрузки", subtitle: "Качество: \(qualityLabel(s.downloadQuality)) · \(s.openDownloadsInSystemPlayer ? "«Открыть в…»" : "плеер из настроек")") { DownloadSettings() }
-                NavRow(icon: "network", title: "Сеть и кэш", subtitle: "Резервный адрес API, прокси, кэш обложек") { NetworkSettings() }
-                NavRow(icon: "cloud", title: "Shikimori", subtitle: shiki.nickname.map { "Подключён: \($0)" } ?? "Синхронизация списков") { ShikimoriSettings() }
-                NavRow(icon: "info.circle", title: "О приложении", subtitle: "AniLot \(version) · обновления") { AboutSettings() }
+                NavRow(icon: "person", title: "Аккаунт", subtitle: accounts == 0 ? "Вход и запомненные пароли" : "Запомнено аккаунтов: \(accounts)", route: .settingsPage(.account))
+                NavRow(icon: "paintpalette", title: "Внешний вид", subtitle: "\(s.theme == "Light" ? "Светлая" : "Тёмная") тема · акцент #\(String(format: "%06X", Int(s.accent) & 0xFFFFFF))", route: .settingsPage(.appearance))
+                NavRow(icon: "film", title: "Воспроизведение", subtitle: "\(playerLabel(s.player)) · качество \(qualityLabel(s.preferredQuality))", route: .settingsPage(.playback))
+                NavRow(icon: "arrow.down.circle", title: "Загрузки", subtitle: "Качество: \(qualityLabel(s.downloadQuality)) · \(s.openDownloadsInSystemPlayer ? "«Открыть в…»" : "плеер из настроек")", route: .settingsPage(.downloads))
+                NavRow(icon: "network", title: "Сеть и кэш", subtitle: "Резервный адрес API, прокси, кэш обложек", route: .settingsPage(.network))
+                NavRow(icon: "cloud", title: "Shikimori", subtitle: shiki.nickname.map { "Подключён: \($0)" } ?? "Синхронизация списков", route: .settingsPage(.shikimori))
+                NavRow(icon: "info.circle", title: "О приложении", subtitle: "AniLot \(version) · обновления", route: .settingsPage(.about))
             }
             .padding(16)
         }
@@ -43,6 +43,22 @@ struct SettingsView: View {
             version = await Api.version()
             accounts = (try? await Api.savedAccounts().count) ?? 0
             shiki = (try? await Api.shikiState()) ?? ShikiState()
+        }
+    }
+}
+
+/// Страница раздела настроек по значению маршрута.
+struct SettingsSectionView: View {
+    let section: SettingsSection
+    var body: some View {
+        switch section {
+        case .account: AccountSettings()
+        case .appearance: AppearanceSettings()
+        case .playback: PlaybackSettings()
+        case .downloads: DownloadSettings()
+        case .network: NetworkSettings()
+        case .shikimori: ShikimoriSettings()
+        case .about: AboutSettings()
         }
     }
 }
@@ -110,7 +126,7 @@ private struct AccountSettings: View {
                 if app.authorized {
                     Button("Выйти") { Task { try? await Api.signOut(); app.session = SessionInfo() } }.buttonStyle(AniButtonStyle(primary: false))
                 } else {
-                    NavigationLink("Войти") { LoginView().aniScreen() }.buttonStyle(AniButtonStyle())
+                    NavigationLink("Войти", value: Route.login).buttonStyle(AniButtonStyle())
                 }
             }
             .padding(14).aniCard()
@@ -146,9 +162,8 @@ private struct AppearanceSettings: View {
     var body: some View {
         SettingsPage(title: "Внешний вид") {
             GroupTitle("Тема")
-            HStack(spacing: 8) {
-                Chip(title: "Тёмная", selected: app.settings.theme != "Light") { Task { await app.set("theme", "\"Dark\"") } }
-                Chip(title: "Светлая", selected: app.settings.theme == "Light") { Task { await app.set("theme", "\"Light\"") } }
+            DropdownRow(title: "Тема", selection: app.settings.theme == "Light" ? "Light" : "Dark", options: [("Dark", "Тёмная"), ("Light", "Светлая")]) { v in
+                Task { await app.set("theme", jsonString(v)) }
             }
             GroupTitle("Цвет акцента")
             ScrollView(.horizontal, showsIndicators: false) {
@@ -201,39 +216,17 @@ private struct PlayerSettings: View {
 
     var body: some View {
         Group {
-            GroupTitle("Плеер")
-            ForEach(playerOptions, id: \.0) { id, label in
-                Button {
-                    Task { await app.set("player", jsonString(id)) }
-                } label: {
-                    HStack {
-                        Image(systemName: app.settings.player == id ? "largecircle.fill.circle" : "circle").foregroundStyle(app.pal.accent)
-                        Text(label).foregroundStyle(app.pal.text)
-                        Spacer()
-                    }.padding(.vertical, 6)
-                }.buttonStyle(.plain)
+            GroupTitle("Плеер и качество")
+            DropdownRow(title: "Плеер", selection: app.settings.player, options: playerOptions) { id in
+                Task { await app.set("player", jsonString(id)) }
             }
-            NoteText("В приложении нет встроенного декодера: серия открывается в VLC, Outplayer, nPlayer или системном плеере.")
-
-            GroupTitle("Качество просмотра")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(qualities, id: \.self) { q in
-                        Chip(title: qualityLabel(q), selected: app.settings.preferredQuality == q) {
-                            Task { await app.set("preferred_quality", jsonString(q)) }
-                        }
-                    }
-                }
+            DropdownRow(title: "Качество", selection: app.settings.preferredQuality, options: qualities.map { ($0, qualityLabel($0)) }) { q in
+                Task { await app.set("preferred_quality", jsonString(q)) }
+            }
+            DropdownRow(title: "Скорость", selection: app.settings.playbackSpeed, options: speeds.map { ($0, "\($0)×") }) { v in
+                Task { await app.set("playback_speed", String(v)) }
             }
             NoteText("Максимум — 2160p (4K). Если у серии нет выбранного качества, берётся ближайшее меньшее; «Авто» — лучшее из доступных.")
-            GroupTitle("Скорость воспроизведения")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(speeds, id: \.self) { v in
-                        Chip(title: "\(v)×", selected: app.settings.playbackSpeed == v) { Task { await app.set("playback_speed", String(v)) } }
-                    }
-                }
-            }
         }
     }
 }
@@ -277,14 +270,8 @@ private struct DownloadSettings: View {
         let s = app.settings
         SettingsPage(title: "Загрузки") {
             GroupTitle("Качество загрузки")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(["ask"] + qualityOptions, id: \.self) { q in
-                        Chip(title: qualityLabel(q), selected: s.downloadQuality == q) {
-                            Task { await app.set("download_quality", jsonString(q)) }
-                        }
-                    }
-                }
+            DropdownRow(title: "Качество", selection: s.downloadQuality, options: (["ask"] + qualityOptions).map { ($0, qualityLabel($0)) }) { q in
+                Task { await app.set("download_quality", jsonString(q)) }
             }
             NoteText("«Спрашивать» — при каждой загрузке показывается список качеств, доступных у этой серии. Если выбранного качества нет, скачивается ближайшее меньшее; «Авто» — лучшее из доступных.")
 

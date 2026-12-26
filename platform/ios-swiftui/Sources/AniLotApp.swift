@@ -41,6 +41,26 @@ enum Route: Hashable {
     case schedule
     case settings
     case downloads
+    case profile
+    case login
+    case settingsPage(SettingsSection)
+    case comments(Int64)
+    case voiceovers(Int64)
+    case episodes(Int64, Dubber)
+    case userComments(Int64)
+    case collections(Int64)
+    case collection(Int64)
+}
+
+enum SettingsSection: Hashable { case account, appearance, playback, downloads, network, shikimori, about }
+
+/// Программный переход по тому же стеку, что и обычные ссылки.
+private struct PushRouteKey: EnvironmentKey { static let defaultValue: (Route) -> Void = { _ in } }
+extension EnvironmentValues {
+    var pushRoute: (Route) -> Void {
+        get { self[PushRouteKey.self] }
+        set { self[PushRouteKey.self] = newValue }
+    }
 }
 
 struct RootView: View {
@@ -63,10 +83,11 @@ struct RootView: View {
 
 struct TabRoot<Content: View>: View {
     private let content: Content
+    @State private var path: [Route] = []
     init(@ViewBuilder content: () -> Content) { self.content = content() }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             content.navigationDestination(for: Route.self) { route in
                 switch route {
                 case .release(let id): ReleaseView(id: id)
@@ -78,8 +99,20 @@ struct TabRoot<Content: View>: View {
                 case .schedule: ScheduleView()
                 case .settings: SettingsView()
                 case .downloads: DownloadsView()
+                case .profile: ProfileView(userId: nil)
+                case .login: LoginView().aniScreen()
+                case .settingsPage(let section): SettingsSectionView(section: section)
+                case .comments(let id): CommentsView(releaseId: id)
+                case .voiceovers(let id): VoiceoversView(releaseId: id)
+                case .episodes(let id, let dubber): EpisodesView(releaseId: id, dubber: dubber)
+                case .userComments(let id): UserCommentsView(profileId: id)
+                case .collections(let id): CollectionsView(profileId: id)
+                case .collection(let id):
+                    PagedGrid { try await Api.collectionReleases(id, page: $0) }
+                        .aniScreen().navigationTitle("Коллекция")
                 }
             }
         }
+        .environment(\.pushRoute, { (route: Route) in path.append(route) })
     }
 }

@@ -73,6 +73,8 @@ struct SearchView: View {
 struct BookmarksView: View {
     @EnvironmentObject var app: AppState
     @State private var sel = 1
+    /// Сколько аниме в каждой закладке.
+    @State private var counts: [Int: Int] = [:]
     private let tabs: [(Int, String)] = [
         (1, "Смотрю"), (2, "В планах"), (3, "Просмотрено"), (4, "Отложено"), (5, "Брошено"), (6, "Избранное"), (7, "История"),
     ]
@@ -90,7 +92,7 @@ struct BookmarksView: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack {
                             ForEach(tabs, id: \.0) { id, label in
-                                Button(label) { sel = id }
+                                Button(counts[id].map { "\(label) · \($0)" } ?? label) { sel = id }
                                     .buttonStyle(.bordered)
                                     .tint(sel == id ? .accentColor : .gray)
                             }
@@ -106,7 +108,18 @@ struct BookmarksView: View {
                 }
             }
         }
+        .task(id: "\(app.session.profileId)-\(sel)") { await loadCounts() }
         .navigationTitle("Закладки")
+    }
+
+    private func loadCounts() async {
+        guard app.authorized else { counts = [:]; return }
+        if let p = try? await Api.profile(app.session.profileId) {
+            counts[1] = p.watchingCount; counts[2] = p.planCount; counts[3] = p.completedCount
+            counts[4] = p.holdOnCount; counts[5] = p.droppedCount
+        }
+        if let f = try? await Api.favorites(page: 0) { counts[6] = Int(f.totalCount) }
+        if let h = try? await Api.history(page: 0) { counts[7] = Int(h.totalCount) }
     }
 }
 

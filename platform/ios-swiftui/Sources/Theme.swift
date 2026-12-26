@@ -167,17 +167,15 @@ struct DubberChip: View {
 }
 
 /// Строка меню «иконка · заголовок · подзаголовок · ›» (`nav_row` на desktop).
-struct NavRow<Dest: View>: View {
+struct NavRow: View {
     @Environment(\.pal) private var pal
     let icon: String
     let title: String
     let subtitle: String
-    @ViewBuilder let destination: () -> Dest
+    let route: Route
 
     var body: some View {
-        NavigationLink {
-            destination()
-        } label: {
+        NavigationLink(value: route) {
             HStack(spacing: 14) {
                 Image(systemName: icon).foregroundStyle(pal.accent).frame(width: 26)
                 VStack(alignment: .leading, spacing: 2) {
@@ -265,4 +263,39 @@ func watchTimeText(_ seconds: Int64) -> String {
 func clock(_ sec: Double) -> String {
     let t = max(0, Int(sec))
     return String(format: "%d:%02d", t / 60, t % 60)
+}
+
+/// Подпись «выпадающей» строки: название, текущее значение и стрелка. Используется как label у `Menu`.
+struct DropdownLabel: View {
+    let title: String
+    let value: String
+    @Environment(\.pal) private var pal
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.body.weight(.semibold)).foregroundStyle(pal.text)
+            Spacer()
+            Text(value).font(.subheadline).foregroundStyle(pal.accent).lineLimit(1)
+            Image(systemName: "chevron.up.chevron.down").font(.caption).foregroundStyle(pal.muted)
+        }
+        .padding(14).aniCard().contentShape(Rectangle())
+    }
+}
+
+/// Настройка с одним вариантом из списка: нажатие по строке раскрывает список.
+struct DropdownRow<Value: Hashable>: View {
+    let title: String
+    let selection: Value
+    let options: [(Value, String)]
+    let onSelect: (Value) -> Void
+
+    var body: some View {
+        Menu {
+            Picker(title, selection: Binding(get: { selection }, set: onSelect)) {
+                ForEach(options, id: \.0) { value, label in Text(label).tag(value) }
+            }
+        } label: {
+            DropdownLabel(title: title, value: options.first { $0.0 == selection }?.1 ?? "\(selection)")
+        }
+    }
 }

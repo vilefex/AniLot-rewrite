@@ -84,7 +84,13 @@ object Api {
     suspend fun release(id: Long): Release = get { it.release(id) }
     suspend fun randomRelease(): Release = get { it.randomRelease() }
     suspend fun comments(id: Long, page: Int): Page<Comment> = get { it.releaseComments(id, page) }
-    suspend fun addComment(id: Long, message: String, spoiler: Boolean) = run { it.addComment(id, message, spoiler) }
+    suspend fun replyComment(id: Long, message: String, spoiler: Boolean, parentId: Long, replyTo: Long) =
+        run { it.replyComment(id, message, spoiler, parentId, replyTo) }
+    suspend fun commentReplies(id: Long): List<Comment> = get { it.commentReplies(id) }
+    suspend fun commentVote(id: Long, vote: Int) = run { it.commentVote(id, vote) }
+    suspend fun profileComments(profileId: Long, kind: String, page: Int): Page<Comment> = get { it.profileComments(profileId, kind, page) }
+    suspend fun profileCollections(profileId: Long, page: Int): Page<UserCollection> = get { it.profileCollections(profileId, page) }
+    suspend fun collectionReleases(id: Long, page: Int): Page<Release> = get { it.collectionReleases(id, page) }
     suspend fun vote(id: Long, stars: Int) = run { it.vote(id, stars) }
     suspend fun setListStatus(id: Long, old: Int, status: Int) = run { it.setListStatus(id, old, status) }
     suspend fun setFavorite(id: Long, on: Boolean) = run { it.setFavorite(id, on) }

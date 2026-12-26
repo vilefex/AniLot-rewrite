@@ -1093,35 +1093,35 @@ impl AniLotApp {
         let s = self.player_settings();
         let mut col = div().flex().flex_col().gap_2().child(theme::section("Встроенный плеер (libmpv)", &p));
 
-        col = col.child(theme::muted("Аппаратное декодирование", &p));
-        let mut hw = div().flex().flex_wrap().gap_2();
-        hw = hw.child(theme::chip("bs-hw-auto", "Авто", s.hwdec == HwDecodeMode::Auto, &p).on_click(cx.listener(|this, _, _, cx| this.update_player_settings(cx, |s| s.hwdec = HwDecodeMode::Auto))));
-        hw = hw.child(theme::chip("bs-hw-off", "Выкл (программное)", s.hwdec == HwDecodeMode::Off, &p).on_click(cx.listener(|this, _, _, cx| this.update_player_settings(cx, |s| s.hwdec = HwDecodeMode::Off))));
-        for (i, name) in HwDecodeMode::available(anilot_player::Platform::current()).iter().enumerate() {
-            let n = name.to_string();
-            hw = hw.child(theme::chip(("bs-hw", i), *name, s.hwdec == HwDecodeMode::Prefer(n.clone()), &p).on_click(cx.listener(move |this, _, _, cx| {
-                let n = n.clone();
-                this.update_player_settings(cx, move |s| s.hwdec = HwDecodeMode::Prefer(n));
-            })));
+        let preferred: Vec<String> = HwDecodeMode::available(anilot_player::Platform::current()).iter().map(|n| n.to_string()).collect();
+        let mut modes = vec![HwDecodeMode::Auto, HwDecodeMode::Off];
+        let mut labels = vec!["Авто".to_string(), "Выкл (программное)".to_string()];
+        for name in preferred {
+            labels.push(name.clone());
+            modes.push(HwDecodeMode::Prefer(name));
         }
-        col = col.child(hw);
+        let selected = modes.iter().position(|m| *m == s.hwdec);
+        col = col.child(self.dropdown("bs-hw", "Аппаратное декодирование", labels, selected, cx, move |this, i, cx| {
+            let mode = modes[i].clone();
+            this.update_player_settings(cx, move |s| s.hwdec = mode);
+        }));
 
         col = col.child(theme::muted("Шейдеры Anime4K выбираются прямо в плеере (вкладка «Шейдеры»): они работают через OpenGL, если контекст удалось создать.", &p));
 
-        col = col.child(theme::muted("Размер субтитров", &p));
-        let mut sub = div().flex().flex_wrap().gap_2();
-        for (i, v) in [0.8f64, 1.0, 1.2, 1.5].into_iter().enumerate() {
-            sub = sub.child(theme::chip(("bs-ss", i), format!("{:.0}%", v * 100.0), (s.sub_scale - v).abs() < 0.01, &p).on_click(cx.listener(move |this, _, _, cx| this.update_player_settings(cx, move |s| s.sub_scale = v))));
-        }
-        sub = sub.child(theme::chip("bs-ass", "Стили ASS: свои", s.override_ass_style, &p).on_click(cx.listener(|this, _, _, cx| this.update_player_settings(cx, |s| s.override_ass_style = !s.override_ass_style))));
-        col = col.child(sub);
+        const SCALES: [f64; 4] = [0.8, 1.0, 1.2, 1.5];
+        let labels = SCALES.iter().map(|v| format!("{:.0}%", v * 100.0)).collect();
+        let selected = SCALES.iter().position(|v| (s.sub_scale - v).abs() < 0.01);
+        col = col.child(self.dropdown("bs-scale", "Размер субтитров", labels, selected, cx, |this, i, cx| {
+            this.update_player_settings(cx, move |s| s.sub_scale = SCALES[i])
+        }));
+        col = col.child(div().flex().child(theme::chip("bs-ass", "Стили ASS: свои", s.override_ass_style, &p).on_click(cx.listener(|this, _, _, cx| this.update_player_settings(cx, |s| s.override_ass_style = !s.override_ass_style)))));
 
-        col = col.child(theme::muted("При ошибке воспроизведения", &p));
-        let mut err = div().flex().flex_wrap().gap_2();
-        for (i, (label, mode)) in [("Показать ошибку", OnError::Stay), ("Повторить 3 раза", OnError::Retry), ("Закрыть плеер", OnError::Close)].into_iter().enumerate() {
-            err = err.child(theme::chip(("bs-err", i), label, s.on_error == mode, &p).on_click(cx.listener(move |this, _, _, cx| this.update_player_settings(cx, move |s| s.on_error = mode))));
-        }
-        col = col.child(err);
+        const ON_ERROR: [(&str, OnError); 3] = [("Показать ошибку", OnError::Stay), ("Повторить 3 раза", OnError::Retry), ("Закрыть плеер", OnError::Close)];
+        let labels = ON_ERROR.iter().map(|(l, _)| l.to_string()).collect();
+        let selected = ON_ERROR.iter().position(|(_, m)| *m == s.on_error);
+        col = col.child(self.dropdown("bs-err", "При ошибке воспроизведения", labels, selected, cx, |this, i, cx| {
+            this.update_player_settings(cx, move |s| s.on_error = ON_ERROR[i].1)
+        }));
 
         col = col.child(theme::muted("Позиция просмотра", &p));
         col = col.child(

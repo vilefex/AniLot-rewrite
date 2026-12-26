@@ -254,9 +254,23 @@ fun BookmarksScreen(onOpen: (Long) -> Unit, onLogin: () -> Unit) {
     }
     val tabs = listOf(1 to "Смотрю", 2 to "В планах", 3 to "Просмотрено", 4 to "Отложено", 5 to "Брошено", 6 to "Избранное", 7 to "История")
     var sel by rememberSaveable { mutableIntStateOf(1) }
+    // Сколько аниме в каждой закладке.
+    var counts by remember { mutableStateOf(emptyMap<Int, Long>()) }
+    LaunchedEffect(sel, Auth.info.profileId) {
+        suspend fun <T> safe(block: suspend () -> T): T? =
+            try { block() } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (_: Exception) { null }
+        val next = counts.toMutableMap()
+        safe { Api.profile(Auth.info.profileId) }?.let { p ->
+            listOf(p.watchingCount, p.planCount, p.completedCount, p.holdOnCount, p.droppedCount)
+                .forEachIndexed { i, n -> next[i + 1] = n.toLong() }
+        }
+        safe { Api.favorites(0) }?.let { next[6] = it.totalCount }
+        safe { Api.history(0) }?.let { next[7] = it.totalCount }
+        counts = next
+    }
     Column(Modifier.fillMaxSize()) {
         ScrollableTabRow(selectedTabIndex = sel - 1, edgePadding = 8.dp) {
-            tabs.forEach { (id, label) -> Tab(selected = sel == id, onClick = { sel = id }, text = { Text(label) }) }
+            tabs.forEach { (id, label) -> Tab(selected = sel == id, onClick = { sel = id }, text = { Text(counts[id]?.let { "$label · $it" } ?: label) }) }
         }
         PagedReleases(sel, onOpen) { p ->
             when (sel) {

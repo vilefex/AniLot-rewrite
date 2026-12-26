@@ -535,14 +535,11 @@ impl AniLotApp {
         let mut col = div().flex().flex_col().gap_2().child(self.back_header("Внешний вид", cx));
 
         col = col.child(self.group_title("Тема", cx));
-        let mut themes = div().flex().gap_2();
-        for (i, (t, label)) in [(Theme::Dark, "Тёмная"), (Theme::Light, "Светлая")].into_iter().enumerate() {
-            themes = themes.child(theme::chip(("theme", i), label, self.settings.theme == t, &p).on_click(cx.listener(move |this, _, _, cx| {
-                this.settings.theme = t;
-                this.save_settings(cx);
-            })));
-        }
-        col = col.child(themes);
+        let selected = Some(usize::from(self.settings.theme == Theme::Light));
+        col = col.child(self.dropdown("set-theme", "Тема", vec!["Тёмная".into(), "Светлая".into()], selected, cx, |this, i, cx| {
+            this.settings.theme = if i == 1 { Theme::Light } else { Theme::Dark };
+            this.save_settings(cx);
+        }));
 
         col = col.child(self.group_title("Цвет акцента", cx));
         let mut swatches = div().flex().flex_wrap().gap_2();
@@ -734,13 +731,13 @@ impl AniLotApp {
         let p = pal(cx);
         let mut col = div().flex().flex_col().gap_2().child(self.back_header("Воспроизведение", cx));
         col = col.child(self.group_title("Плеер", cx));
-        let mut players = div().flex().flex_wrap().gap_2();
-        for (i, pl) in crate::playback::available_players().into_iter().enumerate() {
-            players = players.child(theme::chip(("player", i), pl.label(), self.settings.player == pl, &p).on_click(cx.listener(move |this, _, _, cx| {
-                this.settings.player = pl;
-                this.save_settings(cx);
-            })));
-        }
+        let players = crate::playback::available_players();
+        let labels = players.iter().map(|pl| pl.label().to_string()).collect();
+        let selected = players.iter().position(|pl| *pl == self.settings.player);
+        let players = self.dropdown("set-player", "Плеер", labels, selected, cx, move |this, i, cx| {
+            this.settings.player = players[i];
+            this.save_settings(cx);
+        });
         let hint = if self.settings.player == anilot_core::settings::DefaultPlayer::Builtin {
             "Встроенный плеер на libmpv работает прямо в окне AniLot: ASS/SSA через libass, HLS, GLSL-шейдеры (Anime4K), аппаратное декодирование, AniSkip и возврат позиции. Внешние плееры остаются доступными как запасной вариант."
         } else if cfg!(target_os = "android") {
@@ -753,17 +750,20 @@ impl AniLotApp {
             col = col.child(self.render_builtin_settings(cx));
         }
 
-        col = col.child(self.group_title("Качество просмотра", cx));
-        let mut q = div().flex().flex_wrap().gap_2();
-        for (i, v) in QUALITIES.iter().enumerate() {
-            let v = v.to_string();
-            let sel = self.settings.preferred_quality == v;
-            q = q.child(theme::chip(("pq", i), quality_label(&v), sel, &p).on_click(cx.listener(move |this, _, _, cx| {
-                this.settings.preferred_quality = v.clone();
-                this.save_settings(cx);
-            })));
-        }
-        col = col.child(q);
+        col = col.child(self.group_title("Качество и скорость", cx));
+        let labels = QUALITIES.iter().map(|q| quality_label(q)).map(|l| l.to_string()).collect();
+        let selected = QUALITIES.iter().position(|q| *q == self.settings.preferred_quality);
+        col = col.child(self.dropdown("set-quality", "Качество", labels, selected, cx, |this, i, cx| {
+            this.settings.preferred_quality = QUALITIES[i].to_string();
+            this.save_settings(cx);
+        }));
+        const SPEEDS: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
+        let labels = SPEEDS.iter().map(|v| format!("{v}×")).collect();
+        let selected = SPEEDS.iter().position(|v| *v == self.settings.playback_speed);
+        col = col.child(self.dropdown("set-speed", "Скорость", labels, selected, cx, |this, i, cx| {
+            this.settings.playback_speed = SPEEDS[i];
+            this.save_settings(cx);
+        }));
         col = col.child(self.note("Максимум — 2160p (4K). Если у серии нет выбранного качества, берётся ближайшее меньшее; «Авто» — лучшее из доступных.", cx));
 
         col = col.child(self.behavior_blocks(cx));
@@ -779,15 +779,12 @@ impl AniLotApp {
         col = col.child(self.group_title("Качество загрузки", cx));
         let mut options: Vec<String> = vec![settings::DOWNLOAD_ASK.to_string()];
         options.extend(QUALITIES.iter().map(|q| q.to_string()));
-        let mut chips = div().flex().flex_wrap().gap_2();
-        for (i, v) in options.into_iter().enumerate() {
-            let selected = self.settings.download_quality == v;
-            chips = chips.child(theme::chip(("dq", i), quality_label(&v), selected, &p).on_click(cx.listener(move |this, _, _, cx| {
-                this.settings.download_quality = v.clone();
-                this.save_settings(cx);
-            })));
-        }
-        col = col.child(chips);
+        let labels = options.iter().map(|v| quality_label(v).to_string()).collect();
+        let selected = options.iter().position(|v| *v == self.settings.download_quality);
+        col = col.child(self.dropdown("set-dl-quality", "Качество", labels, selected, cx, move |this, i, cx| {
+            this.settings.download_quality = options[i].clone();
+            this.save_settings(cx);
+        }));
         col = col.child(self.note("«Спрашивать» — при каждой загрузке показывается список качеств, доступных у этой серии. Если выбранного качества нет, скачивается ближайшее меньшее; «Авто» — лучшее из доступных.", cx));
 
         col = col.child(self.group_title("Скачанные серии", cx));

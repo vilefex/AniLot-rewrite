@@ -223,10 +223,7 @@ private fun AppearanceSettings(onBack: () -> Unit) {
     }
     SettingsPageScaffold("Внешний вид", onBack) {
         SectionTitle("Тема")
-        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = s.theme != "Light", onClick = { set("theme", quote("Dark")) }, label = { Text("Тёмная") })
-            FilterChip(selected = s.theme == "Light", onClick = { set("theme", quote("Light")) }, label = { Text("Светлая") })
-        }
+        DropdownRow("Тема", if (s.theme == "Light") "Light" else "Dark", listOf("Dark" to "Тёмная", "Light" to "Светлая")) { set("theme", quote(it)) }
         SectionTitle("Цвет акцента")
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             accents.forEach { c ->
@@ -283,11 +280,7 @@ private fun DownloadSettings(onBack: () -> Unit) {
     LaunchedEffect(Unit) { size = runCatching { Api.downloadsSize() }.getOrDefault(0L) }
     SettingsPageScaffold("Загрузки", onBack) {
         SectionTitle("Качество загрузки")
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            (listOf("ask") + QUALITIES).forEach { q ->
-                FilterChip(selected = s.downloadQuality == q, onClick = { set("download_quality", quote(q)) }, label = { Text(qualityLabel(q)) })
-            }
-        }
+        DropdownRow("Качество", s.downloadQuality, (listOf("ask") + QUALITIES).map { it to qualityLabel(it) }) { set("download_quality", quote(it)) }
         Note("«Спрашивать» — при каждой загрузке показывается список качеств, доступных у этой серии. Если выбранного качества нет, скачивается ближайшее меньшее; «Авто» — лучшее из доступных.")
         SectionTitle("Скачанные серии")
         SwitchRow("Открывать в плеере по умолчанию", s.openDownloadsInSystemPlayer) { set("open_downloads_in_system_player", "$it") }
@@ -305,27 +298,13 @@ private fun PlayerSettings(onBack: () -> Unit) {
     val qualities = QUALITIES
     val speeds = listOf(0.75, 1.0, 1.25, 1.5, 2.0)
     SettingsPageScaffold("Плеер", onBack) {
-        playerOptions.forEach { (id, label) ->
-            Row(Modifier.fillMaxWidth().clickable { set("player", quote(id)) }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = s.player == id, onClick = { set("player", quote(id)) })
-                Text(label)
-            }
-        }
+        DropdownRow("Плеер", s.player, playerOptions) { set("player", quote(it)) }
         Note(if (s.player == "Builtin") "Встроенный плеер на libmpv: ASS/SSA, HLS, шейдеры Anime4K, аппаратное декодирование (MediaCodec), AniSkip, PiP. Внешние плееры остаются запасным вариантом." else "Серия открывается во внешнем плеере: mpv-android, VLC или системном.")
         BuiltinPlayerSettings()
-        SectionTitle("Качество просмотра")
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            qualities.forEach { q ->
-                FilterChip(selected = s.preferredQuality == q, onClick = { set("preferred_quality", quote(q)) }, label = { Text(qualityLabel(q)) })
-            }
-        }
+        SectionTitle("Качество и скорость")
+        DropdownRow("Качество", s.preferredQuality, qualities.map { it to qualityLabel(it) }) { set("preferred_quality", quote(it)) }
+        DropdownRow("Скорость", s.playbackSpeed, speeds.map { it to "${it}×" }) { set("playback_speed", it.toString()) }
         Note("Максимум — 2160p (4K). Если у серии нет выбранного качества, берётся ближайшее меньшее; «Авто» — лучшее из доступных.")
-        SectionTitle("Скорость воспроизведения")
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            speeds.forEach { v ->
-                FilterChip(selected = s.playbackSpeed == v, onClick = { set("playback_speed", v.toString()) }, label = { Text("${v}×") })
-            }
-        }
     }
 }
 

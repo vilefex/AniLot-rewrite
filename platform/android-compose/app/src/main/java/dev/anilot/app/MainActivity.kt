@@ -5,6 +5,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -81,6 +83,7 @@ fun App() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Root() {
     val nav = rememberNavController()
@@ -104,7 +107,11 @@ private fun Root() {
         if (DeepLinks.shikiCode != null) nav.navigate("settings/shikimori") { launchSingleTop = true }
     }
 
-    CompositionLocalProvider(LocalOpenProfile provides openProfile, LocalOpenChannel provides openChannel) {
+    CompositionLocalProvider(
+        LocalOpenProfile provides openProfile,
+        LocalOpenChannel provides openChannel,
+        LocalNavigate provides { to: String -> nav.navigate(to) },
+    ) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
@@ -135,7 +142,7 @@ private fun Root() {
                 }
             },
         ) { pad ->
-            NavHost(nav, startDestination = "home", modifier = Modifier.padding(pad)) {
+            NavHost(nav, startDestination = "home", modifier = Modifier.padding(pad).consumeWindowInsets(pad)) {
                 composable("home") {
                     HomeScreen(openRelease, { nav.navigate("schedule") }, { nav.navigate("catalog/$it") }, { nav.navigate("auth") })
                 }
@@ -152,6 +159,27 @@ private fun Root() {
                 composable("settings") { SettingsHub({ nav.navigate(it) }, { nav.navigate("auth") }, back) }
                 composable("settings/{page}", listOf(navArgument("page") { type = NavType.StringType })) {
                     SettingsPage(it.arguments?.getString("page").orEmpty(), back) { nav.navigate("auth") }
+                }
+                composable("comments/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    CommentsScreen(it.arguments?.getLong("id") ?: 0L, back)
+                }
+                composable("voiceovers/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    VoiceoversScreen(it.arguments?.getLong("id") ?: 0L, back)
+                }
+                composable("user-comments/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    UserCommentsScreen(it.arguments?.getLong("id") ?: 0L, back)
+                }
+                composable("collections/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    CollectionsScreen(it.arguments?.getLong("id") ?: 0L, back)
+                }
+                composable("collection/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    CollectionScreen(it.arguments?.getLong("id") ?: 0L, back, openRelease)
+                }
+                composable(
+                    "episodes/{id}/{type}",
+                    listOf(navArgument("id") { type = NavType.LongType }, navArgument("type") { type = NavType.LongType }),
+                ) {
+                    EpisodesScreen(it.arguments?.getLong("id") ?: 0L, it.arguments?.getLong("type") ?: 0L, back)
                 }
                 composable("auth") { LoginScreen(onDone = back) }
                 composable("schedule") { ScheduleScreen(back, openRelease) }

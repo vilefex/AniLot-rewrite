@@ -440,20 +440,17 @@ fun BuiltinPlayerSettings() {
     fun str(k: String) = cur[k]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
     fun num(k: String) = cur[k]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toDoubleOrNull() }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Аппаратное декодирование", fontSize = 14.sp)
+        val row = Modifier.padding(vertical = 2.dp)
         val hw = cur["hwdec"]
         val hwName = when { hw is kotlinx.serialization.json.JsonPrimitive -> hw.content; hw is kotlinx.serialization.json.JsonObject -> hw.keys.firstOrNull() ?: "Auto"; else -> "Auto" }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = hwName == "Auto", onClick = { update("hwdec", kotlinx.serialization.json.JsonPrimitive("Auto")) }, label = { Text("Авто (MediaCodec)") })
-            FilterChip(selected = hwName == "Off", onClick = { update("hwdec", kotlinx.serialization.json.JsonPrimitive("Off")) }, label = { Text("Выкл") })
+        DropdownRow("Декодирование", hwName, listOf("Auto" to "Авто (MediaCodec)", "Off" to "Программное"), row) {
+            update("hwdec", kotlinx.serialization.json.JsonPrimitive(it))
         }
-        Text("Размер субтитров", fontSize = 14.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(0.8, 1.0, 1.2, 1.5).forEach { v -> FilterChip(selected = num("sub_scale") == v, onClick = { update("sub_scale", kotlinx.serialization.json.JsonPrimitive(v)) }, label = { Text("${(v * 100).toInt()}%") }) }
+        DropdownRow("Размер субтитров", num("sub_scale") ?: 1.0, listOf(0.8, 1.0, 1.2, 1.5).map { it to "${(it * 100).toInt()}%" }, row) {
+            update("sub_scale", kotlinx.serialization.json.JsonPrimitive(it))
         }
-        Text("При ошибке воспроизведения", fontSize = 14.sp)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Stay" to "Показать ошибку", "Retry" to "Повторить", "Close" to "Закрыть").forEach { (k, l) -> FilterChip(selected = str("on_error") == k, onClick = { update("on_error", kotlinx.serialization.json.JsonPrimitive(k)) }, label = { Text(l) }) }
+        DropdownRow("При ошибке", str("on_error") ?: "Stay", listOf("Stay" to "Показать ошибку", "Retry" to "Повторить", "Close" to "Закрыть"), row) {
+            update("on_error", kotlinx.serialization.json.JsonPrimitive(it))
         }
         Note2("Профили Anime4K выбираются прямо в плеере (кнопка «Шейдеры»). Файлы шейдеров кладутся в каталог shaders приложения при сборке.")
     }

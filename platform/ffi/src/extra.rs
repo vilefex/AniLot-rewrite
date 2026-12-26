@@ -270,6 +270,61 @@ impl Engine {
         Ok(status.map_err(err)?.unwrap_or(-1))
     }
 
+    // ───────── Комментарии и коллекции ─────────
+
+    /// `parent_id` / `reply_to_profile_id` = 0 — обычный комментарий.
+    pub fn reply_comment(
+        &self,
+        release_id: i64,
+        message: String,
+        spoiler: bool,
+        parent_id: i64,
+        reply_to_profile_id: i64,
+    ) -> FfiResult<()> {
+        self.client()
+            .reply_comment(
+                release_id,
+                &message,
+                spoiler,
+                (parent_id > 0).then_some(parent_id),
+                (reply_to_profile_id > 0).then_some(reply_to_profile_id),
+            )
+            .map_err(err)
+    }
+
+    /// Ответы на комментарий: JSON-массив.
+    pub fn comment_replies(&self, comment_id: i64) -> FfiResult<String> {
+        js(&self.client().comment_replies(comment_id).map_err(err)?)
+    }
+
+    pub fn comment_vote(&self, comment_id: i64, vote: i32) -> FfiResult<()> {
+        self.client().comment_vote(comment_id, vote).map_err(err)
+    }
+
+    pub fn profile_comments(&self, profile_id: i64, kind: String, page_no: i32) -> FfiResult<String> {
+        page(
+            self.client()
+                .profile_comments(profile_id, &kind, page_no)
+                .map_err(err)?,
+        )
+    }
+
+    pub fn profile_collections(&self, profile_id: i64, page_no: i32) -> FfiResult<String> {
+        page(
+            self.client()
+                .profile_collections(profile_id, page_no)
+                .map_err(err)?,
+        )
+    }
+
+    pub fn collection_releases(&self, collection_id: i64, page_no: i32) -> FfiResult<String> {
+        page(
+            self.client()
+                .collection_releases(collection_id, page_no)
+                .map_err(err)?,
+        )
+    }
+
     // ───────── Лента и каналы ─────────
 
     pub fn article_vote(&self, id: i64, vote: i32) -> FfiResult<()> {

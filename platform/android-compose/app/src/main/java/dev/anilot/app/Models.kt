@@ -49,6 +49,16 @@ data class Release(
     val recommendedReleases: List<Release> = emptyList(),
     val source: String = "",
     val isPlayDisabled: Boolean = false,
+    val watchingCount: Int = 0,
+    val planCount: Int = 0,
+    val completedCount: Int = 0,
+    val holdOnCount: Int = 0,
+    val droppedCount: Int = 0,
+    @SerialName("vote_1_count") val vote1Count: Int = 0,
+    @SerialName("vote_2_count") val vote2Count: Int = 0,
+    @SerialName("vote_3_count") val vote3Count: Int = 0,
+    @SerialName("vote_4_count") val vote4Count: Int = 0,
+    @SerialName("vote_5_count") val vote5Count: Int = 0,
 ) {
     val title: String get() = titleRu.ifBlank { titleOriginal }.ifBlank { titleAlt }
     val episodesText: String
@@ -141,11 +151,31 @@ data class Comment(
     val id: Long = 0,
     val message: String = "",
     val timestamp: Long = 0,
-    val vote: Long = 0,
+    /** Мой голос: 0, 1 (лайк) или 2 (дизлайк). */
+    val vote: Int = 0,
     val replyCount: Int = 0,
     val isSpoiler: Boolean = false,
     val isDeleted: Boolean = false,
     val profile: Profile? = null,
+    val isEdited: Boolean = false,
+    val voteCount: Long = 0,
+    val release: CommentTarget? = null,
+    val collection: CommentTarget? = null,
+    val article: CommentTarget? = null,
+)
+
+@Serializable data class CommentTarget(val id: Long = 0, val titleRu: String = "", val title: String = "")
+
+@Serializable
+data class UserCollection(
+    val id: Long = 0,
+    val title: String = "",
+    val description: String = "",
+    val image: String = "",
+    val releaseCount: Int = 0,
+    val favoritesCount: Int = 0,
+    val commentCount: Int = 0,
+    val isPrivate: Boolean = false,
 )
 
 @Serializable

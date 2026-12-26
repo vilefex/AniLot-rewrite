@@ -938,8 +938,16 @@ impl AniLotApp {
                 .child(self.stat_box(profile.watched_episode_count.to_string(), "серий просмотрено", cx))
                 // `watched_time` приходит в минутах, а не в секундах.
                 .child(self.stat_box(format_watch_time(profile.watched_seconds()), "время просмотра", cx))
-                .child(self.stat_box(profile.comment_count.to_string(), "комментариев", cx))
-                .child(self.stat_box(profile.collection_count.to_string(), "коллекций", cx));
+                .child({
+                    let inner = self.stat_box(profile.comment_count.to_string(), "комментариев ›", cx);
+                    div().id("stat-comments").flex().flex_1().cursor_pointer().child(inner)
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_user_comments(id, cx)))
+                })
+                .child({
+                    let inner = self.stat_box(profile.collection_count.to_string(), "коллекций ›", cx);
+                    div().id("stat-collections").flex().flex_1().cursor_pointer().child(inner)
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_collections(id, cx)))
+                });
             if profile.favorite_count > 0 {
                 stats = stats.child(self.stat_box(profile.favorite_count.to_string(), "в избранном", cx));
             }

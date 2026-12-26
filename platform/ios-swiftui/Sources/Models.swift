@@ -32,6 +32,16 @@ struct Release: Codable, Identifiable {
     var screenshotImages: [String]
     var relatedReleases: [Release]
     var recommendedReleases: [Release]
+    var vote1Count: Int?
+    var vote2Count: Int?
+    var vote3Count: Int?
+    var vote4Count: Int?
+    var vote5Count: Int?
+    var watchingCount: Int?
+    var planCount: Int?
+    var completedCount: Int?
+    var holdOnCount: Int?
+    var droppedCount: Int?
     // Необязательные: старые сохранённые данные без этих полей по-прежнему декодируются.
     var source: String?
     var isPlayDisabled: Bool?
@@ -124,6 +134,28 @@ struct Comment: Codable, Identifiable {
     var isSpoiler: Bool
     var isDeleted: Bool
     var profile: Author?
+    var timestamp: Int64?
+    var isEdited: Bool?
+    /// Мой голос: 0, 1 (лайк) или 2 (дизлайк).
+    var vote: Int?
+    var voteCount: Int?
+    var replyCount: Int?
+    var release: CommentTarget?
+    var collection: CommentTarget?
+    var article: CommentTarget?
+}
+
+struct CommentTarget: Codable { var id: Int64; var titleRu: String?; var title: String? }
+
+struct UserCollection: Codable, Identifiable {
+    var id: Int64
+    var title: String
+    var description: String
+    var image: String
+    var releaseCount: Int
+    var favoritesCount: Int
+    var commentCount: Int
+    var isPrivate: Bool
 }
 
 struct ChannelInfo: Codable { var id: Int64?; var title: String? }

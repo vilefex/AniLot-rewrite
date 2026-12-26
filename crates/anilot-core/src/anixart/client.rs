@@ -649,15 +649,64 @@ impl AnixartClient {
 
     pub fn release_comments(&self, id: i64, page: i32) -> Result<Page<Comment>> {
         let v = self.get_value(&format!("/release/comment/all/{id}/{page}"), &[("sort", "3".into())])?;
-        Self::page(&v)
+        Self::page(&resolve_refs(v))
     }
 
     pub fn add_comment(&self, release_id: i64, message: &str, spoiler: bool) -> Result<()> {
+        self.reply_comment(release_id, message, spoiler, None, None)
+    }
+
+    /// Комментарий или ответ: `parent` — id комментария верхнего уровня, `reply_to` — кому отвечаем.
+    pub fn reply_comment(
+        &self,
+        release_id: i64,
+        message: &str,
+        spoiler: bool,
+        parent: Option<i64>,
+        reply_to: Option<i64>,
+    ) -> Result<()> {
         self.post_value(
             &format!("/release/comment/add/{release_id}"),
-            &json!({"message": message, "parentCommentId": null, "replyToProfileId": null, "isSpoiler": spoiler}),
+            &json!({"message": message, "parentCommentId": parent, "replyToProfileId": reply_to, "isSpoiler": spoiler}),
         )?;
         Ok(())
+    }
+
+    /// Все ответы на комментарий (сервер отдаёт их одной страницей, новые первыми) — в порядке переписки.
+    pub fn comment_replies(&self, comment_id: i64) -> Result<Vec<Comment>> {
+        // Все ответы приходят на нулевой странице.
+        let page = 0;
+        let v = self.post_value(&format!("/release/comment/replies/{comment_id}/{page}"), &json!({}))?;
+        let mut items = Self::page::<Comment>(&resolve_refs(v))?.items;
+        items.sort_by_key(|c| (c.timestamp, c.id));
+        Ok(items)
+    }
+
+    /// `vote`: 1 — лайк, 2 — дизлайк. Повторная отправка того же значения снимает голос.
+    pub fn comment_vote(&self, comment_id: i64, vote: i32) -> Result<()> {
+        self.get_value(&format!("/release/comment/vote/{comment_id}/{vote}"), &[])?;
+        Ok(())
+    }
+
+    /// Комментарии пользователя; `kind` — "release", "collection" или "article".
+    pub fn profile_comments(&self, profile_id: i64, kind: &str, page: i32) -> Result<Page<Comment>> {
+        let path = match kind {
+            "collection" => format!("/collection/comment/all/profile/{profile_id}/{page}"),
+            "article" => format!("/article/comment/all/profile/{profile_id}/{page}"),
+            _ => format!("/release/comment/all/profile/{profile_id}/{page}"),
+        };
+        let v = self.get_value(&path, &[("sort", "0".into())])?;
+        Self::page(&resolve_refs(v))
+    }
+
+    pub fn profile_collections(&self, profile_id: i64, page: i32) -> Result<Page<Collection>> {
+        let v = self.get_value(&format!("/collection/all/profile/{profile_id}/{page}"), &[])?;
+        Self::page(&v)
+    }
+
+    pub fn collection_releases(&self, collection_id: i64, page: i32) -> Result<Page<Release>> {
+        let v = self.get_value(&format!("/collection/{collection_id}/releases/{page}"), &[])?;
+        Self::page(&v)
     }
 
     pub fn vote(&self, release_id: i64, stars: i32) -> Result<()> {
@@ -789,7 +838,7 @@ impl AnixartClient {
 
     pub fn article_comments(&self, id: i64, page: i32) -> Result<Page<Comment>> {
         let v = self.get_value(&format!("/article/comment/all/{id}/{page}"), &[("sort", "3".into())])?;
-        Self::page(&v)
+        Self::page(&resolve_refs(v))
     }
 
     pub fn channel(&self, id: i64) -> Result<Channel> {
@@ -998,8 +1047,48 @@ impl AnixartClient {
     }
 }
 
+/// Сервер (Jackson) присылает повторяющийся объект списка только один раз: дальше вместо него стоит
+/// число — его `@id`. Подставляем объекты обратно, иначе такие записи теряют «к чему комментарий».
+fn resolve_refs(mut value: Value) -> Value {
+    const KEYS: [&str; 4] = ["profile", "release", "collection", "article"];
+    let mut seen: std::collections::HashMap<(String, i64), Value> = Default::default();
+    if let Some(Value::Array(items)) = value.get_mut("content") {
+        for item in items {
+            for key in KEYS {
+                let Some(field) = item.get_mut(key) else { continue };
+                if let Some(at) = field.get("@id").and_then(Value::as_i64) {
+                    seen.insert((key.to_string(), at), field.clone());
+                } else if let Some(at) = field.as_i64() {
+                    if let Some(object) = seen.get(&(key.to_string(), at)) {
+                        *field = object.clone();
+                    }
+                }
+            }
+        }
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repeated_objects_are_restored_from_ids() {
+        let value = super::resolve_refs(serde_json::json!({"content": [
+            {"id": 1, "release": {"@id": 7, "id": 100, "title_ru": "A"}},
+            {"id": 2, "release": 7},
+        ]}));
+        assert_eq!(value["content"][1]["release"]["id"], 100);
+    }
+
+    #[test]
+    fn comment_vote_toggles() {
+        let mut c = crate::anixart::Comment { vote: 0, vote_count: 5, ..Default::default() };
+        assert_eq!(c.toggled_vote(1), (1, 6));
+        (c.vote, c.vote_count) = (1, 6);
+        assert_eq!(c.toggled_vote(2), (2, 4));
+        assert_eq!(c.toggled_vote(1), (0, 5));
+    }
+
     use super::*;
 
     #[test]

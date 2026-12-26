@@ -16,6 +16,10 @@ impl AniLotApp {
             Screen::Player => self.render_player(cx),
             Screen::Video => self.render_video(cx),
             Screen::Comments(id) => self.render_comments(id, cx),
+            Screen::Episodes(id) => self.render_episodes(id, cx),
+            Screen::UserComments(id) => self.render_user_comments(id, cx),
+            Screen::Collections(id) => self.render_collections(id, cx),
+            Screen::Collection(id) => self.render_collection(id, cx),
             Screen::Videos(id) => self.render_videos(id, cx),
             Screen::Gallery { urls, index } => self.render_gallery(urls, index, cx),
             Screen::Article(id) => self.render_article(id, cx),
@@ -484,6 +488,10 @@ impl AniLotApp {
         sources.push(("Избранное".into(), ListSource::Favorites));
         sources.push(("История".into(), ListSource::History));
         for (i, (label, src)) in sources.into_iter().enumerate() {
+            let label = match self.list_counts.get(i).copied().flatten() {
+                Some(n) => format!("{label} · {n}"),
+                None => label,
+            };
             chips = chips.child(theme::chip(("src", i), label, self.list_source == src, &p).on_click(cx.listener(move |this, _, _, cx| this.load_list(src, 0, cx))));
         }
         col = col.child(chips);

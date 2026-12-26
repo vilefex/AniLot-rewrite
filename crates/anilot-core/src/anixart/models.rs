@@ -128,11 +128,23 @@ pub struct Release {
     pub rating: f64,
     #[serde(deserialize_with = "lenient_i32")]
     pub vote_count: i32,
-    #[serde(deserialize_with = "lenient_i32")]
+    /// Сервер присылает мою оценку в поле `your_vote`.
+    #[serde(alias = "your_vote", deserialize_with = "lenient_i32")]
     pub my_vote: i32,
+    /// Распределение оценок: сколько пользователей поставили 1…5 звёзд.
+    #[serde(deserialize_with = "lenient_i32")]
+    pub vote_1_count: i32,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub vote_2_count: i32,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub vote_3_count: i32,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub vote_4_count: i32,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub vote_5_count: i32,
     #[serde(deserialize_with = "lenient_i32")]
     pub comment_count: i32,
-    #[serde(deserialize_with = "lenient_i32")]
+    #[serde(alias = "favorites_count", deserialize_with = "lenient_i32")]
     pub favorite_count: i32,
     #[serde(deserialize_with = "lenient_i32")]
     pub watching_count: i32,
@@ -427,7 +439,74 @@ pub struct Comment {
     pub is_spoiler: bool,
     #[serde(deserialize_with = "lenient_bool")]
     pub is_deleted: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_edited: bool,
+    /// Итоговый рейтинг комментария (лайки минус дизлайки). `vote` — мой голос: 0, 1 или 2.
+    #[serde(deserialize_with = "lenient_i64")]
+    pub vote_count: i64,
+    #[serde(deserialize_with = "lenient_i64")]
+    pub parent_comment_id: i64,
     pub profile: Option<Profile>,
+    /// Куда оставлен комментарий (заполнено в списке комментариев профиля).
+    #[serde(deserialize_with = "lenient_target")]
+    pub release: Option<CommentTarget>,
+    #[serde(deserialize_with = "lenient_target")]
+    pub collection: Option<CommentTarget>,
+    #[serde(deserialize_with = "lenient_target")]
+    pub article: Option<CommentTarget>,
+}
+
+impl Comment {
+    /// Мой голос и счётчик после нажатия «лайк» (1) / «дизлайк» (2); повторное нажатие снимает голос.
+    pub fn toggled_vote(&self, pressed: i64) -> (i64, i64) {
+        let weight = |v: i64| match v {
+            1 => 1,
+            2 => -1,
+            _ => 0,
+        };
+        let next = if self.vote == pressed { 0 } else { pressed };
+        (next, self.vote_count - weight(self.vote) + weight(next))
+    }
+}
+
+/// Краткие сведения о релизе / коллекции / записи, к которым относится комментарий.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CommentTarget {
+    #[serde(deserialize_with = "lenient_i64")]
+    pub id: i64,
+    #[serde(deserialize_with = "lenient_string")]
+    pub title_ru: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub title: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub image: String,
+}
+
+fn lenient_target<'de, D: Deserializer<'de>>(d: D) -> Result<Option<CommentTarget>, D::Error> {
+    let value = de_value(d)?;
+    Ok(value.is_object().then(|| serde_json::from_value(value).ok()).flatten())
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Collection {
+    #[serde(deserialize_with = "lenient_i64")]
+    pub id: i64,
+    #[serde(deserialize_with = "lenient_string")]
+    pub title: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub description: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub image: String,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub release_count: i32,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub favorites_count: i32,
+    #[serde(deserialize_with = "lenient_i32")]
+    pub comment_count: i32,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_private: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
