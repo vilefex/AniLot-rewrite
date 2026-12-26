@@ -259,6 +259,19 @@ impl Engine {
         page(self.client().friends(profile_id, page_no).map_err(err)?)
     }
 
+    /// Поиск пользователей по логину среди всех (чтобы найти новых друзей). Нужен вход в аккаунт.
+    pub fn search_profiles(&self, query: String, page_no: i32) -> FfiResult<String> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Err(err("Введите ник пользователя"));
+        }
+        let client = self.client();
+        if !client.is_authorized() {
+            return Err(err("Войдите в аккаунт, чтобы искать пользователей"));
+        }
+        page(client.search_profiles(query, page_no).map_err(err)?)
+    }
+
     /// Отправляет (`send = true`) или отзывает заявку. Возвращает новый статус дружбы (`-1` — никаких).
     pub fn friend_request(&self, profile_id: i64, send: bool) -> FfiResult<i32> {
         let c = self.client();
@@ -333,6 +346,21 @@ impl Engine {
 
     pub fn article_comments(&self, id: i64, page_no: i32) -> FfiResult<String> {
         page(self.client().article_comments(id, page_no).map_err(err)?)
+    }
+
+    /// Новый комментарий к посту ленты (статье). Нужен вход в аккаунт.
+    pub fn add_article_comment(&self, article_id: i64, message: String) -> FfiResult<()> {
+        let message = message.trim();
+        if message.is_empty() {
+            return Err(err("Введите текст комментария"));
+        }
+        let client = self.client();
+        if !client.is_authorized() {
+            return Err(err("Войдите в аккаунт, чтобы писать комментарии"));
+        }
+        client
+            .add_article_comment(article_id, message, false, None, None)
+            .map_err(err)
     }
 
     pub fn channel(&self, id: i64) -> FfiResult<String> {

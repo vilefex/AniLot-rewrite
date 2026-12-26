@@ -119,6 +119,7 @@ object Api {
 
     suspend fun articleVote(id: Long, vote: Int) = run { it.articleVote(id, vote) }
     suspend fun articleComments(id: Long, page: Int): Page<Comment> = get { it.articleComments(id, page) }
+    suspend fun addArticleComment(id: Long, message: String) = run { it.addArticleComment(id, message) }
     suspend fun channel(id: Long): Channel = get { it.channel(id) }
     suspend fun channelArticles(id: Long, page: Int): Page<Article> = get { it.channelArticles(id, page) }
     suspend fun channelSubscribe(id: Long, on: Boolean) = run { it.channelSubscribe(id, on) }
@@ -135,6 +136,7 @@ object Api {
     suspend fun profileList(profileId: Long, status: Int, page: Int): Page<Release> = get<Page<Release>> { it.profileList(profileId, status, page) }.prefetched()
     suspend fun profileVotes(profileId: Long, page: Int): Page<Release> = get<Page<Release>> { it.profileVotes(profileId, page) }.prefetched()
     suspend fun friends(profileId: Long, page: Int): Page<Profile> = get { it.friends(profileId, page) }
+    suspend fun searchProfiles(query: String, page: Int): Page<Profile> = get { it.searchProfiles(query, page) }
     /** Новый статус дружбы (null — никаких отношений). */
     suspend fun friendRequest(profileId: Long, send: Boolean): Int? =
         withContext(Dispatchers.IO) { engine.friendRequest(profileId, send).takeIf { it >= 0 } }

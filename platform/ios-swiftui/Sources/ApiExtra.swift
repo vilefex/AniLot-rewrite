@@ -19,6 +19,7 @@ extension Api {
     }
     static func profileVotes(_ pid: Int64, page: Int) async throws -> Page<Release> { try await call { try $0.profileVotes(profileId: pid, pageNo: Int32(page)) } }
     static func friends(_ pid: Int64, page: Int) async throws -> Page<Profile> { try await call { try $0.friends(profileId: pid, pageNo: Int32(page)) } }
+    static func searchProfiles(_ query: String, page: Int) async throws -> Page<Profile> { try await call { try $0.searchProfiles(query: query, pageNo: Int32(page)) } }
     /// Новый статус дружбы (nil — никаких отношений).
     static func friendRequest(_ pid: Int64, send: Bool) async throws -> Int? {
         let v: Int32 = try await Task.detached(priority: .userInitiated) { try engine.friendRequest(profileId: pid, send: send) }.value
@@ -28,6 +29,7 @@ extension Api {
     // Лента, каналы
     static func articleVote(_ id: Int64, _ vote: Int) async throws { try await run { try $0.articleVote(id: id, vote: Int32(vote)) } }
     static func articleComments(_ id: Int64, page: Int) async throws -> Page<Comment> { try await call { try $0.articleComments(id: id, pageNo: Int32(page)) } }
+    static func addArticleComment(_ id: Int64, _ message: String) async throws { try await run { try $0.addArticleComment(articleId: id, message: message) } }
     static func channel(_ id: Int64) async throws -> ChannelFull { try await call { try $0.channel(id: id) } }
     static func channelArticles(_ id: Int64, page: Int) async throws -> Page<Article> { try await call { try $0.channelArticles(id: id, pageNo: Int32(page)) } }
     static func channelSubscribe(_ id: Int64, _ on: Bool) async throws { try await run { try $0.channelSubscribe(id: id, on: on) } }

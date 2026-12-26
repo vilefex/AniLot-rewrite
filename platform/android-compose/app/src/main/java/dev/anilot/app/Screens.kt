@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +67,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -285,7 +287,7 @@ fun BookmarksScreen(onOpen: (Long) -> Unit, onLogin: () -> Unit) {
 // ───────────────────────── Лента ─────────────────────────
 
 @Composable
-fun ArticleCard(a: Article, onClick: () -> Unit) {
+fun ArticleCard(a: Article, composer: ArticleComposer, onSent: () -> Unit, onClick: () -> Unit) {
     AniCard(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), onClick) {
         Column {
             a.firstImage?.let { Poster(it, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) }
@@ -293,7 +295,14 @@ fun ArticleCard(a: Article, onClick: () -> Unit) {
                 val who = listOfNotNull(a.channel?.title?.ifBlank { null }, a.author?.login?.ifBlank { null }).joinToString(" · ")
                 if (who.isNotEmpty()) Text(who, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
                 Text(a.preview, maxLines = 6, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                Text("▲ ${a.voteCount}   💬 ${a.commentCount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("▲ ${a.voteCount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { composer.toggle(a.id) }) { Text("💬 ${a.commentCount} · Комментировать", fontSize = 12.sp) }
+                }
+                // Тап по пустому месту формы не должен открывать статью.
+                if (composer.openId == a.id) Box(Modifier.pointerInput(Unit) { detectTapGestures {} }) {
+                    ArticleCommentForm(composer, a.id, onSent)
+                }
             }
         }
     }

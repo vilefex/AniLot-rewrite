@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -113,8 +114,11 @@ fun FeedScreen(onOpenArticle: (Long) -> Unit) {
         } else {
             val latest = mode == 1
             val paged = rememberPaged(latest) { Api.feed(it, latest) }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
-                items(paged.items) { a -> ArticleCard(a) { onOpenArticle(a.id) } }
+            val composer = rememberArticleComposer()
+            LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(bottom = 12.dp)) {
+                items(paged.items) { a ->
+                    ArticleCard(a, composer, onSent = { paged.countComment(a.id) }) { onOpenArticle(a.id) }
+                }
                 item { PagedFooter(paged) }
             }
         }
@@ -158,7 +162,8 @@ fun ChannelScreen(id: Long, onBack: () -> Unit, onOpenArticle: (Long) -> Unit) {
             var subscribed by remember { mutableStateOf(ch.isSubscribed) }
             var busy by remember { mutableStateOf(false) }
             val paged = rememberPaged(id) { Api.channelArticles(id, it) }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            val composer = rememberArticleComposer()
+            LazyColumn(Modifier.fillMaxSize().imePadding(), contentPadding = PaddingValues(bottom = 16.dp)) {
                 item {
                     AniCard(Modifier.fillMaxWidth().padding(12.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -186,7 +191,9 @@ fun ChannelScreen(id: Long, onBack: () -> Unit, onOpenArticle: (Long) -> Unit) {
                         }
                     }
                 }
-                items(paged.items) { a -> ArticleCard(a) { onOpenArticle(a.id) } }
+                items(paged.items) { a ->
+                    ArticleCard(a, composer, onSent = { paged.countComment(a.id) }) { onOpenArticle(a.id) }
+                }
                 item {
                     if (paged.items.isEmpty() && !paged.hasNext && paged.error == null) {
                         Text("В канале пока нет статей", Modifier.fillMaxWidth().padding(24.dp), color = pal.muted)
@@ -208,7 +215,11 @@ fun ArticleScreen(id: Long, onBack: () -> Unit) {
         Loader(id, { Api.article(id) }) { a ->
             var vote by remember { mutableIntStateOf(a.vote) }
             var votes by remember { mutableIntStateOf(a.voteCount) }
-            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Свои комментарии, отправленные с этого экрана: счётчик растёт, список перезагружается.
+            var sent by rememberSaveable { mutableIntStateOf(0) }
+            var baseCount by rememberSaveable { mutableIntStateOf(a.commentCount) }
+            val composer = rememberArticleComposer()
+            LazyColumn(Modifier.imePadding(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         a.channel?.takeIf { it.id > 0 }?.let { c ->
@@ -257,17 +268,18 @@ fun ArticleScreen(id: Long, onBack: () -> Unit) {
                         }, label = { Text("▼") })
                     }
                 }
-                item { SectionTitle("Комментарии (${a.commentCount})", Modifier.padding(start = 0.dp)) }
-                item { ArticleComments(id) }
+                item { SectionTitle("Комментарии (${maxOf(a.commentCount, baseCount + sent)})", Modifier.padding(start = 0.dp)) }
+                item { ArticleCommentForm(composer, id, onSent = { sent++ }, autoFocus = false) }
+                item { ArticleComments(id, sent) }
             }
         }
     }
 }
 
 @Composable
-private fun ArticleComments(articleId: Long) {
+private fun ArticleComments(articleId: Long, version: Int) {
     val openProfile = LocalOpenProfile.current
-    val paged = rememberPaged(articleId) { Api.articleComments(articleId, it) }
+    val paged = rememberPaged(articleId to version) { Api.articleComments(articleId, it) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         paged.items.filter { !it.isDeleted }.forEach { c ->
             Column {
@@ -422,34 +434,6 @@ private fun ProfileBody(p: Profile, isMe: Boolean, onAccount: () -> Unit, onFrie
             if (paged.items.isEmpty() && !paged.hasNext && paged.error == null) {
                 Text("Здесь пока пусто (или пользователь скрыл список)", Modifier.fillMaxWidth().padding(24.dp), color = pal.muted)
             } else PagedFooter(paged)
-        }
-    }
-}
-
-@Composable
-fun FriendsScreen(id: Long, onBack: () -> Unit) {
-    val openProfile = LocalOpenProfile.current
-    Column(Modifier.fillMaxSize()) {
-        ScreenBar("Друзья", onBack)
-        val paged = rememberPaged(id) { Api.friends(id, it) }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
-            items(paged.items) { f ->
-                AniCard(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), { openProfile(f.id) }) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box { Poster(f.avatar, Modifier.size(44.dp).clip(CircleShape)) }
-                        Column(Modifier.weight(1f)) {
-                            Text(f.login, fontWeight = FontWeight.SemiBold)
-                            if (f.status.isNotBlank()) Text(f.status, fontSize = 12.sp, color = pal.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        if (f.isOnline) Box(Modifier.size(8.dp).clip(CircleShape).background(pal.success))
-                    }
-                }
-            }
-            item {
-                if (paged.items.isEmpty() && !paged.hasNext && paged.error == null) {
-                    Text("Друзей пока нет", Modifier.fillMaxWidth().padding(24.dp), color = pal.muted)
-                } else PagedFooter(paged)
-            }
         }
     }
 }

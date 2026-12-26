@@ -149,6 +149,7 @@ struct FeedView: View {
 struct FeedList: View {
     let latest: Bool
     @StateObject private var paged: Paged<Article>
+    @StateObject private var composer = ArticleComposer()
 
     init(latest: Bool) {
         self.latest = latest
@@ -159,11 +160,14 @@ struct FeedList: View {
         ScrollView {
             LazyVStack(spacing: 12) {
                 ForEach(Array(paged.items.enumerated()), id: \.offset) { _, a in
-                    NavigationLink(value: Route.article(a.id)) { ArticleCard(a: a) }.buttonStyle(.plain)
+                    ArticleCard(a: a, composer: composer)
                 }
                 PagedFooter(paged: paged)
             }.padding(.horizontal, 12)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .onArticleCommented { paged.countComment($0) }
+        .articleComposerAlert(composer)
     }
 }
 
@@ -234,6 +238,7 @@ private struct ChannelBody: View {
     @State private var busy = false
     @State private var errorText: String?
     @StateObject private var paged: Paged<Article>
+    @StateObject private var composer = ArticleComposer()
 
     init(ch: ChannelFull) {
         self.ch = ch
@@ -265,7 +270,7 @@ private struct ChannelBody: View {
                 .padding(14).frame(maxWidth: .infinity, alignment: .leading).aniCard()
 
                 ForEach(Array(paged.items.enumerated()), id: \.offset) { _, a in
-                    NavigationLink(value: Route.article(a.id)) { ArticleCard(a: a) }.buttonStyle(.plain)
+                    ArticleCard(a: a, composer: composer)
                 }
                 if paged.items.isEmpty && !paged.hasNext && paged.error == nil {
                     Text("В канале пока нет статей").foregroundStyle(pal.muted).padding(24)
@@ -274,6 +279,9 @@ private struct ChannelBody: View {
                 }
             }.padding(12)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .onArticleCommented { paged.countComment($0) }
+        .articleComposerAlert(composer)
         .alert("Ошибка", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(errorText ?? "") }
@@ -289,21 +297,47 @@ private struct ChannelBody: View {
     }
 }
 
+/// Карточка поста: тап по содержимому открывает статью, «Комментировать» раскрывает форму под ней.
+/// Кнопки вынесены из `NavigationLink` — внутри ссылки они не получали бы нажатия.
 struct ArticleCard: View {
     @Environment(\.pal) private var pal
     let a: Article
+    @ObservedObject var composer: ArticleComposer
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let img = a.firstImage, !img.isEmpty {
-                Poster(url: img).aspectRatio(16.0 / 9.0, contentMode: .fit)
+            NavigationLink(value: Route.article(a.id)) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if let img = a.firstImage, !img.isEmpty {
+                        Poster(url: img).aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        let who = [a.channel?.title, a.author?.login].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !who.isEmpty { Text(who).font(.caption).foregroundStyle(pal.accent) }
+                        Text(a.preview).font(.subheadline).lineLimit(6).multilineTextAlignment(.leading).foregroundStyle(pal.text)
+                    }.padding([.horizontal, .top], 12).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
             }
-            VStack(alignment: .leading, spacing: 6) {
-                let who = [a.channel?.title, a.author?.login].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                if !who.isEmpty { Text(who).font(.caption).foregroundStyle(pal.accent) }
-                Text(a.preview).font(.subheadline).lineLimit(6).multilineTextAlignment(.leading).foregroundStyle(pal.text)
-                Text("▲ \(a.voteCount)   💬 \(a.commentCount)").font(.caption).foregroundStyle(pal.muted)
-            }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .buttonStyle(.plain)
+
+            HStack(spacing: 16) {
+                Text("▲ \(a.voteCount)").foregroundStyle(pal.muted)
+                Button { composer.toggle(a.id) } label: {
+                    Text("💬 \(a.commentCount) · Комментировать")
+                        .foregroundStyle(composer.openId == a.id ? pal.accent : pal.muted)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+            .font(.caption)
+            .padding(.horizontal, 12)
+
+            if composer.openId == a.id {
+                ArticleCommentForm(composer: composer, articleId: a.id).padding([.horizontal, .bottom], 12)
+            }
         }
         .aniCard()
     }
@@ -327,6 +361,9 @@ private struct ArticleBody: View {
     @State private var votes: Int
     @State private var errorText: String?
     @StateObject private var comments: Paged<Comment>
+    @StateObject private var composer = ArticleComposer()
+    /// Свои комментарии, отправленные пока открыт экран.
+    @State private var sent = 0
 
     init(a: Article) {
         self.a = a
@@ -354,7 +391,8 @@ private struct ArticleBody: View {
                     Chip(title: "▲ \(votes)", selected: vote == 1) { send(vote == 1 ? 0 : 1) }
                     Chip(title: "▼", selected: vote == 2) { send(vote == 2 ? 0 : 2) }
                 }
-                GroupTitle("Комментарии (\(a.commentCount))")
+                GroupTitle("Комментарии (\(a.commentCount + sent))")
+                ArticleCommentForm(composer: composer, articleId: a.id, autoFocus: false)
                 ForEach(Array(comments.items.enumerated()), id: \.offset) { _, c in
                     if !c.isDeleted {
                         VStack(alignment: .leading, spacing: 2) {
@@ -370,6 +408,13 @@ private struct ArticleBody: View {
             }
             .padding(16)
         }
+        .scrollDismissesKeyboard(.interactively)
+        .onArticleCommented { id in
+            guard id == a.id else { return }
+            sent += 1
+            comments.reload()
+        }
+        .articleComposerAlert(composer)
         .alert("Ошибка", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(errorText ?? "") }
@@ -601,46 +646,6 @@ private struct ProfileList: View {
                 PagedFooter(paged: paged)
             }
         }
-    }
-}
-
-struct FriendsView: View {
-    let id: Int64
-    @Environment(\.pal) private var pal
-    @StateObject private var paged: Paged<Profile>
-
-    init(id: Int64) {
-        self.id = id
-        _paged = StateObject(wrappedValue: Paged { try await Api.friends(id, page: $0) })
-    }
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 8) {
-                ForEach(Array(paged.items.enumerated()), id: \.offset) { _, f in
-                    NavigationLink(value: Route.user(f.id)) {
-                        HStack(spacing: 12) {
-                            Poster(url: f.avatar).frame(width: 44, height: 44).clipShape(Circle())
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(f.login).font(.body.weight(.semibold)).foregroundStyle(pal.text)
-                                if !f.status.isEmpty { Text(f.status).font(.caption).foregroundStyle(pal.muted).lineLimit(1) }
-                            }
-                            Spacer()
-                            if f.isOnline == true { Circle().fill(pal.success).frame(width: 8, height: 8) }
-                        }
-                        .padding(12).aniCard()
-                    }.buttonStyle(.plain)
-                }
-                if paged.items.isEmpty && !paged.hasNext && paged.error == nil {
-                    Text("Друзей пока нет").foregroundStyle(pal.muted).padding(24)
-                } else {
-                    PagedFooter(paged: paged)
-                }
-            }.padding(12)
-        }
-        .aniScreen()
-        .navigationTitle("Друзья")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

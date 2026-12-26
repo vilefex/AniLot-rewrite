@@ -164,7 +164,10 @@ final class Paged<T: Decodable>: ObservableObject {
     @Published var hasNext = true
     @Published var loading = false
     @Published var error: String?
-    private var page = 0
+    /// Сколько страниц уже загружено.
+    private(set) var page = 0
+    /// Растёт при `reload()`: ответы на запросы прошлого поколения отбрасываются.
+    private var generation = 0
     private let loader: (Int) async throws -> Page<T>
 
     init(_ loader: @escaping (Int) async throws -> Page<T>) { self.loader = loader }
@@ -173,17 +176,30 @@ final class Paged<T: Decodable>: ObservableObject {
         guard !loading, hasNext else { return }
         loading = true
         error = nil
-        Task {
+        let current = generation
+        Task { @MainActor in
             do {
                 let p = try await loader(page)
+                guard current == generation else { return }
                 items += p.items
                 hasNext = p.hasNext
                 page += 1
             } catch {
+                guard current == generation else { return }
                 self.error = humanMessage(error)
             }
             loading = false
         }
+    }
+
+    /// Загружает список заново с первой страницы.
+    func reload() {
+        generation += 1
+        items = []
+        page = 0
+        hasNext = true
+        loading = false
+        more()
     }
 }
 

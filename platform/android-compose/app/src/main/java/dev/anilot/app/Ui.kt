@@ -301,7 +301,9 @@ class Paged<T>(private val scope: CoroutineScope, private val load: suspend (Int
     var hasNext by mutableStateOf(true)
     var loading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
-    private var page = 0
+    /** Сколько страниц уже загружено. */
+    var page = 0
+        private set
 
     fun more() {
         if (loading || !hasNext) return
