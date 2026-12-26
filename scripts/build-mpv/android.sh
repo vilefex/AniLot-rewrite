@@ -19,6 +19,25 @@ cd "$SRC"
 # Загрузка зависимостей по их собственным зафиксированным версиям (include/depinfo.sh) и сборка только выбранного ABI.
 ./download.sh
 
+# Mbed TLS is linked statically into libmpv.so. The pinned mpv-android build omits
+# -fPIC when compiling libmbedtls.a, which causes Android linker relocation errors
+# (for example R_AARCH64_ADR_PREL_PG_HI21) on every ABI. Patch the pinned build
+# script so all Mbed TLS objects are position-independent before building.
+MBEDTLS_SCRIPT="$SRC/scripts/mbedtls.sh"
+python3 - "$MBEDTLS_SCRIPT" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text()
+old = "make -j$cores no_test"
+new = 'make -j$cores no_test CFLAGS="-O2 -fPIC"'
+if text.count(old) != 1:
+    raise SystemExit("Unexpected mpv-android Mbed TLS build command; refusing an unverified PIC patch")
+path.write_text(text.replace(old, new, 1))
+PY
+grep -Fq 'CFLAGS="-O2 -fPIC"' "$MBEDTLS_SCRIPT"
+
 # The pinned mpv-android scripts enable GPL in both FFmpeg and mpv by default.
 # AniLot distributes the LGPL build: keep --enable-version3 for Mbed TLS 3,
 # but remove --enable-gpl and disable mpv's GPL-only components.

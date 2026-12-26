@@ -449,7 +449,12 @@ mod tests {
     }
 
     fn tmp(tag: &str) -> PathBuf {
-        let p = std::env::temp_dir().join(format!("anilot-gpu-{tag}-{}", std::process::id()));
+        // Несколько тестов одновременно вызывают hybrid() с одним tag.
+        // У каждого вызова должен быть отдельный каталог, иначе параллельные
+        // тесты могут удалить дерево sysfs друг у друга.
+        static NEXT_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("anilot-gpu-{tag}-{}-{id}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p

@@ -148,14 +148,13 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      # Avoid launching both macOS architectures into the hosted runner queue at once.
-      max-parallel: 1
+      # Build Apple Silicon and Intel in parallel; Intel Homebrew can take much longer.
       matrix:
         include:
-          # macos-15 — Apple Silicon (arm64). macos-15-intel — Intel (x86_64).
-          # macOS 15, а не 26: в Xcode 26 (macos-26) компилятор Metal ставится отдельно, а GPUI собирает шейдеры через `xcrun metal`.
-          - { name: "macOS · Apple Silicon (.dmg)", os: macos-15,       arch: arm64,  artifact: anilot-macos-apple-silicon }
-          - { name: "macOS · Intel (.dmg)",         os: macos-15-intel, arch: x86_64, artifact: anilot-macos-intel }
+          # macos-26 — Apple Silicon (arm64). macos-26-intel — Intel (x86_64).
+          # Xcode 26 на актуальном образе macos-26 включает Metal Toolchain; проверяем его до сборки GPUI.
+          - { name: "macOS · Apple Silicon (.dmg)", os: macos-26,       arch: arm64,  artifact: anilot-macos-apple-silicon }
+          - { name: "macOS · Intel (.dmg)",         os: macos-26-intel, arch: x86_64, artifact: anilot-macos-intel }
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -164,6 +163,11 @@ jobs:
         run: |
           [ "$(uname -m)" = "${{ matrix.arch }}" ] || { echo "Runner ${{ matrix.os }}: $(uname -m), ожидалось ${{ matrix.arch }}" >&2; exit 1; }
           rustc -vV | grep '^host:'
+      - name: Проверка Xcode и Metal Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --find metal
+          xcrun metal -v
       - name: libmpv (Homebrew) и dylibbundler
         run: |
           brew install mpv dylibbundler
@@ -341,7 +345,8 @@ jobs:
     needs: core
     # Мобильные сборки долгие и независимы от desktop: их сбой не должен блокировать релиз desktop-версий.
     continue-on-error: true
-    runs-on: macos-15-intel
+    # iOS targets arm64; use Apple Silicon to install prebuilt Homebrew bottles rather than compiling them on Intel.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
