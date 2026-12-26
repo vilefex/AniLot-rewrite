@@ -18,6 +18,7 @@
 
 use crate::app::*;
 use crate::backend::format_time;
+use crate::icons::{self, Icon};
 use crate::release::Track;
 use crate::theme::{self, pal};
 use anilot_core::aniskip::SkipMarkers;
@@ -659,6 +660,120 @@ impl AniLotApp {
             .into_any_element()
     }
 
+    /// Ряд управления: слева время, ровно по центру «серия назад, −10, играть, +10, серия вперёд», справа настройки.
+    /// Боковые колонки растянуты поровну (`flex_1`), поэтому центр не сдвигается из-за разной ширины боков.
+    fn control_bar(&mut self, snap: &PlayerSnapshot, fullscreen_button: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let playing = snap.state == PlaybackState::Playing;
+        let panel = self.embedded.as_ref().map_or(Panel::None, |e| e.panel);
+        // В узком окне подписи кнопок серий короче, чтобы ряд не наезжал на время и настройки.
+        let compact = self.content_w < 700.0;
+        let (prev, next) = if compact { ("‹", "›") } else { ("‹ Серия", "Серия ›") };
+
+        let center = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .child(theme::button("v-prev", prev, &p, false).on_click(cx.listener(|this, _, _, cx| this.step_episode(-1, cx))))
+            .child(theme::button("v-back10", "−10с", &p, false).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.seek_by(-10.0, SeekPrecision::Default)))))
+            // Ширина фиксирована: «Играть» и «Пауза» не должны двигать соседние кнопки.
+            .child(theme::button("v-play", if playing { "❚❚ Пауза" } else { "▶ Играть" }, &p, true).w(px(120.)).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.toggle_pause()))))
+            .child(theme::button("v-fwd10", "+10с", &p, false).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.seek_by(10.0, SeekPrecision::Default)))))
+            .child(theme::button("v-next", next, &p, false).on_click(cx.listener(|this, _, _, cx| this.step_episode(1, cx))));
+
+        let left = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .text_sm()
+            .whitespace_nowrap()
+            .child(format!("{} / {}", format_time(snap.position), format_time(snap.duration)));
+
+        let gear_color = if panel != Panel::None { p.on_accent } else { p.text };
+        let mut gear = theme::button("v-settings", "", &p, panel != Panel::None).child(icons::icon(Icon::Settings, px(20.), gear_color));
+        gear = gear.on_click(cx.listener(|this, _, _, cx| {
+            if let Some(e) = &mut this.embedded {
+                e.panel = if e.panel == Panel::None { Panel::Audio } else { Panel::None };
+            }
+            cx.notify();
+        }));
+        let mut right = div().flex_1().min_w_0().flex().items_center().justify_end().gap_2();
+        if fullscreen_button {
+            right = right.child(theme::button("v-full", "⛶", &p, false).on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())));
+        }
+        right = right.child(gear);
+
+        div().flex().w_full().items_center().gap_2().child(left).child(center).child(right).into_any_element()
+    }
+
+    /// Всплывающее меню настроек: аудио, субтитры, качество, шейдеры, инфо и покадровый шаг.
+    /// `None`, если меню закрыто. Положение задаёт вызывающий.
+    fn settings_menu(&mut self, snap: &PlayerSnapshot, max_h: f32, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let p = pal(cx);
+        let panel = self.embedded.as_ref()?.panel;
+        let body = match panel {
+            Panel::None => return None,
+            Panel::Audio => self.panel_audio(snap, cx),
+            Panel::Subtitles => self.panel_subtitles(snap, cx),
+            Panel::Quality => self.panel_quality(snap, cx),
+            Panel::Shaders => self.panel_shaders(snap, cx),
+            Panel::Info => panel_info(snap, &p),
+        };
+        let mut tabs = div().flex().flex_wrap().gap_2();
+        for (i, (label, target)) in [("Аудио", Panel::Audio), ("Субтитры", Panel::Subtitles), ("Качество", Panel::Quality), ("Шейдеры", Panel::Shaders), ("Инфо", Panel::Info)].into_iter().enumerate() {
+            tabs = tabs.child(theme::chip(("v-tab", i), label, panel == target, &p).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(e) = &mut this.embedded {
+                    e.panel = target;
+                }
+                cx.notify();
+            })));
+        }
+        let frames = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(theme::muted("Покадрово", &p))
+            .child(theme::chip("v-frame-back", "◂|", false, &p).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.frame_back_step()))))
+            .child(theme::chip("v-frame", "|▸", false, &p).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.frame_step()))));
+        Some(
+            div()
+                .id("v-menu")
+                .w(px(420.))
+                .max_w_full()
+                .max_h(px(max_h))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_3()
+                .rounded_xl()
+                .border_1()
+                .border_color(p.border)
+                .bg(p.surface)
+                .text_color(p.text)
+                // Клики по меню не должны доходить до видео (пауза / полный экран).
+                .occlude()
+                .child(tabs)
+                .child(body)
+                .child(frames),
+        )
+    }
+
+    /// Кнопка «Пропустить опенинг / эндинг» поверх видео. Пока открыто меню настроек, она не мешает ему.
+    fn skip_button(&mut self, snap: &PlayerSnapshot, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let p = pal(cx);
+        if self.embedded.as_ref()?.panel != Panel::None {
+            return None;
+        }
+        let seg = snap.skip.active.as_ref()?;
+        Some(theme::button("v-skip", seg.kind.label(), &p, true).occlude().shadow_lg().on_click(cx.listener(|this, _, _, cx| {
+            this.ctl_do(|c| c.skip_current());
+            cx.notify();
+        })))
+    }
+
     /// Полный экран: видео на всё окно, панель управления поверх (прячется через 3 с без движения мыши).
     fn render_video_fullscreen(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
@@ -669,6 +784,8 @@ impl AniLotApp {
         let error = emb.error.clone().or_else(|| snap.error.clone());
         let panel = emb.panel;
         let no_controller = emb.controller.is_none();
+        // Эта же раскладка используется в обычном окне с видеоплоскостью: там нужна кнопка полного экрана.
+        let fullscreen = emb.fullscreen;
         let show = emb.ui_shown || snap.state != PlaybackState::Playing || panel != Panel::None || error.is_some();
         let white = gpui::rgb(0xFFFFFF);
 
@@ -678,6 +795,8 @@ impl AniLotApp {
             Some((format!("Буферизация… {:.0}%", snap.buffering_percent), false))
         } else if no_controller || matches!(snap.state, PlaybackState::Loading | PlaybackState::Seeking) {
             Some(("Загрузка…".to_string(), false))
+        } else if snap.state == PlaybackState::Ended {
+            Some(("Серия закончилась".to_string(), false))
         } else {
             None
         };
@@ -726,7 +845,7 @@ impl AniLotApp {
             );
         }
 
-        if show {
+        if show && fullscreen {
             root = root.child(
                 div()
                     .absolute()
@@ -748,28 +867,12 @@ impl AniLotApp {
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(title)),
             );
 
+        }
+
+        if show {
             let bar = self.timeline_bar(&snap, timeline, cx);
-            let playing = snap.state == PlaybackState::Playing;
-            let mut row = div().flex().flex_wrap().items_center().gap_2();
-            row = row
-                .child(theme::button("fs-prev", "‹ Серия", &p, false).on_click(cx.listener(|this, _, _, cx| this.step_episode(-1, cx))))
-                .child(theme::button("fs-back10", "−10с", &p, false).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.seek_by(-10.0, SeekPrecision::Default)))))
-                .child(theme::button("fs-play", if playing { "❚❚ Пауза" } else { "▶ Играть" }, &p, true).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.toggle_pause()))))
-                .child(theme::button("fs-fwd10", "+10с", &p, false).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.seek_by(10.0, SeekPrecision::Default)))))
-                .child(theme::button("fs-next", "Серия ›", &p, false).on_click(cx.listener(|this, _, _, cx| this.step_episode(1, cx))))
-                .child(div().text_sm().px_2().child(format!("{} / {}", format_time(snap.position), format_time(snap.duration))));
-            if let Some(seg) = &snap.skip.active {
-                row = row.child(theme::button("fs-skip", seg.kind.label(), &p, true).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.skip_current()))));
-            }
-            for (i, (label, target)) in [("Аудио", Panel::Audio), ("Субтитры", Panel::Subtitles), ("Качество", Panel::Quality), ("Шейдеры", Panel::Shaders), ("Инфо", Panel::Info)].into_iter().enumerate() {
-                row = row.child(theme::chip(("fs-tab", i), label, panel == target, &p).on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(e) = &mut this.embedded {
-                        e.panel = if e.panel == target { Panel::None } else { target };
-                    }
-                    cx.notify();
-                })));
-            }
-            let mut bottom = div()
+            let row = self.control_bar(&snap, !fullscreen, cx);
+            let bottom = div()
                 .absolute()
                 .bottom_0()
                 .left_0()
@@ -784,18 +887,14 @@ impl AniLotApp {
                 .occlude()
                 .child(bar)
                 .child(row);
-            let panel_el = match panel {
-                Panel::None => None,
-                Panel::Audio => Some(self.panel_audio(&snap, cx)),
-                Panel::Subtitles => Some(self.panel_subtitles(&snap, cx)),
-                Panel::Quality => Some(self.panel_quality(&snap, cx)),
-                Panel::Shaders => Some(self.panel_shaders(&snap, cx)),
-                Panel::Info => Some(panel_info(&snap, &p)),
-            };
-            if let Some(el) = panel_el {
-                bottom = bottom.child(div().id("fs-panel").max_h(px(220.)).overflow_y_scroll().child(el));
-            }
             root = root.child(bottom);
+        }
+        // Пропуск опенинга виден всегда, даже когда панель управления спрятана.
+        if let Some(skip) = self.skip_button(&snap, cx) {
+            root = root.child(div().absolute().right_4().bottom(px(if show { 100. } else { 40. })).child(skip));
+        }
+        if let Some(menu) = self.settings_menu(&snap, 300., cx) {
+            root = root.child(div().absolute().right_4().bottom(px(92.)).flex().justify_end().child(menu));
         }
         root.into_any_element()
     }
@@ -823,12 +922,11 @@ impl AniLotApp {
         let title = emb.title.clone();
         let (slot, timeline, focus) = (emb.slot.clone(), emb.timeline.clone(), emb.focus.clone());
         let error = emb.error.clone().or_else(|| snap.error.clone());
-        let panel = emb.panel;
 
         // Высота видео считается от ширины контента и размеров окна, чтобы вместе с элементами управления
         // экран умещался в окно.
         let content_w = self.content_w.max(320.0);
-        let video_h = (content_w * 9.0 / 16.0).min((self.view_h - 330.0).max(200.0)).max(200.0);
+        let video_h = (content_w * 9.0 / 16.0).min((self.view_h - 270.0).max(200.0)).max(200.0);
 
         let video_canvas = video_canvas(slot.clone(), focus.clone()).absolute().size_full();
 
@@ -849,6 +947,8 @@ impl AniLotApp {
             Some((state_label.to_string(), false))
         } else if emb.controller.is_none() {
             Some(("Запуск плеера…".to_string(), false))
+        } else if snap.state == PlaybackState::Ended {
+            Some((state_label.to_string(), false))
         } else {
             None
         };
@@ -883,6 +983,14 @@ impl AniLotApp {
             );
         }
 
+        // Поверх видео: пропуск опенинга и меню настроек — справа снизу, над кнопкой настроек.
+        if let Some(skip) = self.skip_button(&snap, cx) {
+            video = video.child(div().absolute().right_4().bottom_4().child(skip));
+        }
+        if let Some(menu) = self.settings_menu(&snap, (video_h - 16.0).min(360.0), cx) {
+            video = video.child(div().absolute().right_2().bottom_2().flex().justify_end().child(menu));
+        }
+
         let mut col = div()
             .id("video-screen")
             .track_focus(&focus)
@@ -895,31 +1003,7 @@ impl AniLotApp {
 
         // Таймлайн: заполненная часть, зона буфера и клик для перемотки.
         let bar = self.timeline_bar(&snap, timeline.clone(), cx);
-        let status = if let Some(e) = &error { e.clone() } else if snap.state == PlaybackState::Buffering { format!("Буферизация… {:.0}%", snap.buffering_percent) } else { state_label.to_string() };
-        col = col.child(bar).child(
-            div().flex().justify_between().text_sm().text_color(p.muted)
-                .child(format!("{} / {}", format_time(snap.position), format_time(snap.duration)))
-                .child(div().text_color(if error.is_some() { p.danger } else { p.muted }).child(status)),
-        );
-
-        // Основные кнопки.
-        let playing = snap.state == PlaybackState::Playing;
-        let ep = snap.episode.clone();
-        let mut row = div().flex().flex_wrap().items_center().gap_2();
-        row = row
-            .child(theme::button("v-prev", "‹ Серия", &p, false).on_click(cx.listener(|this, _, _, cx| this.step_episode(-1, cx))))
-            .child(theme::button("v-frame-back", "◂|", &p, false).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.frame_back_step()))))
-            .child(theme::button("v-back10", "−10с", &p, false).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.seek_by(-10.0, SeekPrecision::Default)))))
-            .child(theme::button("v-play", if playing { "❚❚ Пауза" } else { "▶ Играть" }, &p, true).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.toggle_pause()))))
-            .child(theme::button("v-fwd10", "+10с", &p, false).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.seek_by(10.0, SeekPrecision::Default)))))
-            .child(theme::button("v-frame", "|▸", &p, false).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.frame_step()))))
-            .child(theme::button("v-next", "Серия ›", &p, false).on_click(cx.listener(|this, _, _, cx| this.step_episode(1, cx))))
-            .child(theme::button("v-full", "⛶", &p, false).on_click(cx.listener(|_, _, window, _| window.toggle_fullscreen())));
-        let _ = ep;
-        if let Some(seg) = &snap.skip.active {
-            row = row.child(theme::button("v-skip", seg.kind.label(), &p, true).on_click(cx.listener(|this, _, _, _| this.ctl_do(|c| c.skip_current()))));
-        }
-        col = col.child(row);
+        col = col.child(bar).child(self.control_bar(&snap, true, cx));
 
         // Скорость и громкость.
         let mut speeds = div().flex().flex_wrap().items_center().gap_2().child(theme::muted("Скорость", &p));
@@ -941,26 +1025,6 @@ impl AniLotApp {
                 this.ctl_do(|c| c.set_muted(!m));
             })));
         col = col.child(speeds);
-
-        // Вкладки настроек плеера.
-        let mut tabs = div().flex().flex_wrap().gap_2();
-        for (i, (label, target)) in [("Аудио", Panel::Audio), ("Субтитры", Panel::Subtitles), ("Качество", Panel::Quality), ("Шейдеры", Panel::Shaders), ("Информация", Panel::Info)].into_iter().enumerate() {
-            tabs = tabs.child(theme::chip(("v-tab", i), label, panel == target, &p).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(e) = &mut this.embedded {
-                    e.panel = if e.panel == target { Panel::None } else { target };
-                }
-                cx.notify();
-            })));
-        }
-        col = col.child(tabs);
-        col = match panel {
-            Panel::None => col,
-            Panel::Audio => col.child(self.panel_audio(&snap, cx)),
-            Panel::Subtitles => col.child(self.panel_subtitles(&snap, cx)),
-            Panel::Quality => col.child(self.panel_quality(&snap, cx)),
-            Panel::Shaders => col.child(self.panel_shaders(&snap, cx)),
-            Panel::Info => col.child(panel_info(&snap, &p)),
-        };
 
         if let Some(e) = error {
             let mut fail = div().flex().flex_wrap().items_center().gap_2().child(theme::muted(e, &p));
