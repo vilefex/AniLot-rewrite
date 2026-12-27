@@ -190,14 +190,21 @@ private final class CommentsModel: ObservableObject {
     @Published var error: String?
     private var page = 0
     let releaseId: Int64
+    /// `true` — это комментарии коллекции, `releaseId` — её id.
+    let collection: Bool
 
-    init(_ releaseId: Int64) { self.releaseId = releaseId }
+    init(_ releaseId: Int64, collection: Bool) {
+        self.releaseId = releaseId
+        self.collection = collection
+    }
 
     func more() async {
         guard !loading, hasNext else { return }
         loading = true; error = nil
         do {
-            let p = try await Api.comments(releaseId, page: page)
+            let p: Page<Comment>
+            if collection { p = try await Api.collectionComments(releaseId, page: page) }
+            else { p = try await Api.comments(releaseId, page: page) }
             let known = Set(items.map(\.id))
             items += p.items.filter { !known.contains($0.id) }
             hasNext = p.hasNext
@@ -211,11 +218,15 @@ private final class CommentsModel: ObservableObject {
         await more()
     }
 
-    func loadReplies(_ id: Int64) async throws { replies[id] = try await Api.commentReplies(id) }
+    func loadReplies(_ id: Int64) async throws {
+        if collection { replies[id] = try await Api.collectionCommentReplies(id) }
+        else { replies[id] = try await Api.commentReplies(id) }
+    }
 
     /// Лайк / дизлайк: повторное нажатие снимает голос.
     func vote(_ comment: Comment, _ pressed: Int) async throws {
-        try await Api.commentVote(comment.id, pressed)
+        if collection { try await Api.collectionCommentVote(comment.id, pressed) }
+        else { try await Api.commentVote(comment.id, pressed) }
         func weight(_ v: Int) -> Int { v == 1 ? 1 : v == 2 ? -1 : 0 }
         func apply(_ c: inout Comment) {
             guard c.id == comment.id else { return }
@@ -245,9 +256,9 @@ struct CommentsView: View {
     @State private var alertText: String?
     @FocusState private var focused: Bool
 
-    init(releaseId: Int64) {
+    init(releaseId: Int64, collection: Bool = false) {
         self.releaseId = releaseId
-        _model = StateObject(wrappedValue: CommentsModel(releaseId))
+        _model = StateObject(wrappedValue: CommentsModel(releaseId, collection: collection))
     }
 
     var body: some View {
@@ -339,7 +350,11 @@ struct CommentsView: View {
         sending = true
         Task {
             do {
-                try await Api.replyComment(releaseId, message, spoiler: spoiler, parent: target?.parentId ?? 0, replyTo: target?.profileId ?? 0)
+                if model.collection {
+                    try await Api.replyCollectionComment(releaseId, message, spoiler: spoiler, parent: target?.parentId ?? 0, replyTo: target?.profileId ?? 0)
+                } else {
+                    try await Api.replyComment(releaseId, message, spoiler: spoiler, parent: target?.parentId ?? 0, replyTo: target?.profileId ?? 0)
+                }
                 text = ""; spoiler = false; reply = nil; focused = false
                 if let target { try await model.loadReplies(target.parentId) } else { await model.reload() }
             } catch { alertText = humanMessage(error) }
@@ -437,41 +452,5 @@ private struct UserCommentsList: View {
             Text("\(title) ›").font(.subheadline.weight(.bold)).foregroundStyle(pal.accent).frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain)
-    }
-}
-
-struct CollectionsView: View {
-    let profileId: Int64
-    @StateObject private var paged: Paged<UserCollection>
-    @Environment(\.pal) private var pal
-
-    init(profileId: Int64) {
-        self.profileId = profileId
-        _paged = StateObject(wrappedValue: Paged { try await Api.profileCollections(profileId, page: $0) })
-    }
-
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 10) {
-                ForEach(paged.items) { c in
-                    NavigationLink(value: Route.collection(c.id)) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            if !c.image.isEmpty { Poster(url: c.image).frame(height: 150).clipShape(RoundedRectangle(cornerRadius: 10)) }
-                            Text(c.title).font(.headline).foregroundStyle(pal.text)
-                            if !c.description.isEmpty { Text(c.description).font(.caption).foregroundStyle(pal.muted).lineLimit(2) }
-                            Text("\(c.releaseCount) аниме · ♥ \(c.favoritesCount) · 💬 \(c.commentCount)\(c.isPrivate ? " · приватная" : "")")
-                                .font(.caption).foregroundStyle(pal.muted)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(12).aniCard()
-                    }
-                    .buttonStyle(.plain)
-                }
-                PagedFooter(paged: paged)
-            }
-            .padding(12)
-        }
-        .aniScreen()
-        .navigationTitle("Коллекции")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }

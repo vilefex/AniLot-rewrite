@@ -88,6 +88,26 @@ object Api {
     suspend fun profileComments(profileId: Long, kind: String, page: Int): Page<Comment> = get { it.profileComments(profileId, kind, page) }
     suspend fun profileCollections(profileId: Long, page: Int): Page<UserCollection> = get { it.profileCollections(profileId, page) }
     suspend fun collectionReleases(id: Long, page: Int): Page<Release> = get<Page<Release>> { it.collectionReleases(id, page) }.prefetched()
+    // Вкладка «Коллекции»
+    suspend fun collections(sort: Int, page: Int): Page<UserCollection> = get { it.collections(sort, page) }
+    suspend fun searchCollections(query: String, page: Int): Page<UserCollection> = get { it.searchCollections(query, page) }
+    suspend fun myCollections(page: Int): Page<UserCollection> = get { it.myCollections(page) }
+    suspend fun favoriteCollections(page: Int): Page<UserCollection> = get { it.favoriteCollections(page) }
+    suspend fun collection(id: Long): UserCollection = get { it.collection(id) }
+    suspend fun setCollectionFavorite(id: Long, on: Boolean) = run { it.setCollectionFavorite(id, on) }
+    suspend fun deleteCollection(id: Long) = run { it.deleteCollection(id) }
+    suspend fun myCollectionReleases(id: Long): List<Release> = get { it.myCollectionReleases(id) }
+    suspend fun searchCollectionReleases(query: String): Page<Release> = get<Page<Release>> { it.searchCollectionReleases(query) }.prefetched()
+    suspend fun saveCollection(id: Long, title: String, description: String, isPrivate: Boolean, releaseIds: List<Long>): Long {
+        var saved = 0L
+        run { saved = it.saveCollection(id, title, description, isPrivate, releaseIds) }
+        return saved
+    }
+    suspend fun collectionComments(id: Long, page: Int): Page<Comment> = get { it.collectionComments(id, page) }
+    suspend fun replyCollectionComment(id: Long, message: String, spoiler: Boolean, parentId: Long, replyTo: Long) =
+        run { it.replyCollectionComment(id, message, spoiler, parentId, replyTo) }
+    suspend fun collectionCommentReplies(id: Long): List<Comment> = get { it.collectionCommentReplies(id) }
+    suspend fun collectionCommentVote(id: Long, vote: Int) = run { it.collectionCommentVote(id, vote) }
     suspend fun vote(id: Long, stars: Int) = run { it.vote(id, stars) }
     suspend fun setListStatus(id: Long, old: Int, status: Int) = run { it.setListStatus(id, old, status) }
     suspend fun setFavorite(id: Long, on: Boolean) = run { it.setFavorite(id, on) }

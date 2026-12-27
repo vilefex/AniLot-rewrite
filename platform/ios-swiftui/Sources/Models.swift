@@ -156,6 +156,13 @@ struct UserCollection: Codable, Identifiable {
     var favoritesCount: Int
     var commentCount: Int
     var isPrivate: Bool
+    var creator: Author?
+    var creationDate: Int64?
+    var lastUpdateDate: Int64?
+    var isFavorite: Bool?
+    /// Своя картинка или постер первого релиза (считает ядро).
+    var cover: String?
+    var isMine: Bool?
 }
 
 struct ChannelInfo: Codable { var id: Int64?; var title: String? }

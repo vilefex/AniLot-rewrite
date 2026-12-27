@@ -176,6 +176,13 @@ data class UserCollection(
     val favoritesCount: Int = 0,
     val commentCount: Int = 0,
     val isPrivate: Boolean = false,
+    val creator: Profile? = null,
+    val creationDate: Long = 0,
+    val lastUpdateDate: Long = 0,
+    val isFavorite: Boolean = false,
+    /** Своя картинка или постер первого релиза (считает ядро). */
+    val cover: String = "",
+    val isMine: Boolean = false,
 )
 
 @Serializable

@@ -3,6 +3,29 @@ import UIKit
 
 /// Остальные функции desktop-приложения (см. `platform/ffi/src/extra.rs`).
 extension Api {
+    // Вкладка «Коллекции»
+    static func collections(sort: Int, page: Int) async throws -> Page<UserCollection> { try await call { try $0.collections(sort: Int32(sort), pageNo: Int32(page)) } }
+    static func searchCollections(_ query: String, page: Int) async throws -> Page<UserCollection> { try await call { try $0.searchCollections(query: query, pageNo: Int32(page)) } }
+    static func myCollections(page: Int) async throws -> Page<UserCollection> { try await call { try $0.myCollections(pageNo: Int32(page)) } }
+    static func favoriteCollections(page: Int) async throws -> Page<UserCollection> { try await call { try $0.favoriteCollections(pageNo: Int32(page)) } }
+    static func collection(_ id: Int64) async throws -> UserCollection { try await call { try $0.collection(id: id) } }
+    static func setCollectionFavorite(_ id: Int64, _ on: Bool) async throws { try await run { try $0.setCollectionFavorite(id: id, on: on) } }
+    static func deleteCollection(_ id: Int64) async throws { try await run { try $0.deleteCollection(id: id) } }
+    static func myCollectionReleases(_ id: Int64) async throws -> [Release] { try await call { try $0.myCollectionReleases(id: id) } }
+    static func searchCollectionReleases(_ query: String) async throws -> Page<Release> { try await call { try $0.searchCollectionReleases(query: query) } }
+    static func saveCollection(_ id: Int64, title: String, description: String, isPrivate: Bool, releaseIds: [Int64]) async throws -> Int64 {
+        final class Box: @unchecked Sendable { var value: Int64 = 0 }
+        let box = Box()
+        try await run { box.value = try $0.saveCollection(id: id, title: title, description: description, isPrivate: isPrivate, releaseIds: releaseIds) }
+        return box.value
+    }
+    static func collectionComments(_ id: Int64, page: Int) async throws -> Page<Comment> { try await call { try $0.collectionComments(id: id, pageNo: Int32(page)) } }
+    static func replyCollectionComment(_ id: Int64, _ text: String, spoiler: Bool, parent: Int64, replyTo: Int64) async throws {
+        try await run { try $0.replyCollectionComment(collectionId: id, message: text, spoiler: spoiler, parentId: parent, replyToProfileId: replyTo) }
+    }
+    static func collectionCommentReplies(_ id: Int64) async throws -> [Comment] { try await call { try $0.collectionCommentReplies(commentId: id) } }
+    static func collectionCommentVote(_ id: Int64, _ vote: Int) async throws { try await run { try $0.collectionCommentVote(commentId: id, vote: Int32(vote)) } }
+
     static func forgetAccount(_ login: String) async throws { try await run { $0.forgetAccount(login: login) } }
 
     static func markAllWatched(_ rid: Int64, _ source: Int64) async throws { try await run { try $0.markAllWatched(releaseId: rid, sourceId: source) } }

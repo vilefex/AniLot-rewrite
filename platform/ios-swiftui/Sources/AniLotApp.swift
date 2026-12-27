@@ -50,6 +50,10 @@ enum Route: Hashable {
     case userComments(Int64)
     case collections(Int64)
     case collection(Int64)
+    case collectionsHub
+    /// 0 — новая коллекция.
+    case collectionEditor(Int64)
+    case collectionComments(Int64)
 }
 
 enum SettingsSection: Hashable { case account, appearance, playback, downloads, network, shikimori, about }
@@ -60,6 +64,15 @@ extension EnvironmentValues {
     var pushRoute: (Route) -> Void {
         get { self[PushRouteKey.self] }
         set { self[PushRouteKey.self] = newValue }
+    }
+}
+
+/// Замена верхнего экрана стека (редактор новой коллекции → её страница).
+private struct ReplaceRouteKey: EnvironmentKey { static let defaultValue: (Route) -> Void = { _ in } }
+extension EnvironmentValues {
+    var replaceRoute: (Route) -> Void {
+        get { self[ReplaceRouteKey.self] }
+        set { self[ReplaceRouteKey.self] = newValue }
     }
 }
 
@@ -78,6 +91,21 @@ struct RootView: View {
         }
         .toolbarBackground(pal.surface, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
+        .overlay(alignment: .bottom) {
+            if let notice = app.notice {
+                Text(notice)
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(pal.surface2, in: Capsule())
+                    .padding(.horizontal, 24).padding(.bottom, 64)
+                    .allowsHitTesting(false)
+                    .task(id: notice) {
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        if !Task.isCancelled { app.notice = nil }
+                    }
+            }
+        }
     }
 }
 
@@ -107,12 +135,16 @@ struct TabRoot<Content: View>: View {
                 case .episodes(let id, let dubber): EpisodesView(releaseId: id, dubber: dubber)
                 case .userComments(let id): UserCommentsView(profileId: id)
                 case .collections(let id): CollectionsView(profileId: id)
-                case .collection(let id):
-                    PagedGrid { try await Api.collectionReleases(id, page: $0) }
-                        .aniScreen().navigationTitle("Коллекция")
+                case .collection(let id): CollectionDetailView(id: id).id(id)
+                case .collectionsHub: CollectionsHubView()
+                case .collectionEditor(let id): CollectionEditorView(id: id)
+                case .collectionComments(let id): CommentsView(releaseId: id, collection: true)
                 }
             }
         }
         .environment(\.pushRoute, { (route: Route) in path.append(route) })
+        .environment(\.replaceRoute, { (route: Route) in
+            if !path.isEmpty { path[path.count - 1] = route }
+        })
     }
 }

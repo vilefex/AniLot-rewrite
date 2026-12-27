@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -105,6 +106,10 @@ fun HomeScreen(onOpen: (Long) -> Unit, onSchedule: () -> Unit, onCatalog: (Strin
             }
         }
         item { InterestingRow(onOpen) }
+        item {
+            val navigate = LocalNavigate.current
+            NavRow(Icons.Outlined.CollectionsBookmark, "Коллекции", "Подборки аниме: все, мои и избранные") { navigate("collections-hub") }
+        }
         if (Auth.authorized) {
             item { ReleaseRow("Рекомендовано", "rec", onOpen) { Api.recommendations().items } }
         } else {

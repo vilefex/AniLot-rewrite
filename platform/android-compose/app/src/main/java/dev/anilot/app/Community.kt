@@ -233,11 +233,13 @@ private data class ReplyTarget(val parentId: Long, val profileId: Long, val logi
 
 /** Отдельная страница комментариев: ветки с ответами, лайки / дизлайки и поле ввода внизу. */
 @Composable
-fun CommentsScreen(releaseId: Long, onBack: () -> Unit) {
+fun CommentsScreen(releaseId: Long, onBack: () -> Unit, collection: Boolean = false) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var version by remember { mutableIntStateOf(0) }
-    val paged = rememberPaged(releaseId to version) { Api.comments(releaseId, it) }
+    val paged = rememberPaged(releaseId to version) {
+        if (collection) Api.collectionComments(releaseId, it) else Api.comments(releaseId, it)
+    }
     val replies = remember { mutableStateMapOf<Long, List<Comment>>() }
     var reply by remember { mutableStateOf<ReplyTarget?>(null) }
     var text by rememberSaveable { mutableStateOf("") }
@@ -251,7 +253,7 @@ fun CommentsScreen(releaseId: Long, onBack: () -> Unit) {
     fun vote(c: Comment, pressed: Int) {
         if (!Auth.authorized) { toast(ctx, "Войдите в аккаунт"); return }
         run {
-            Api.commentVote(c.id, pressed)
+            if (collection) Api.collectionCommentVote(c.id, pressed) else Api.commentVote(c.id, pressed)
             fun weight(v: Int) = when (v) { 1 -> 1; 2 -> -1; else -> 0 }
             // Повторное нажатие снимает голос.
             fun apply(old: Comment): Comment {
@@ -264,6 +266,9 @@ fun CommentsScreen(releaseId: Long, onBack: () -> Unit) {
         }
     }
 
+    suspend fun loadReplies(id: Long): List<Comment> =
+        if (collection) Api.collectionCommentReplies(id) else Api.commentReplies(id)
+
     fun answer(c: Comment, parent: Long) {
         if (!Auth.authorized) toast(ctx, "Войдите в аккаунт")
         else reply = ReplyTarget(parent, c.profile?.id ?: 0, c.profile?.login.orEmpty())
@@ -275,9 +280,10 @@ fun CommentsScreen(releaseId: Long, onBack: () -> Unit) {
         sending = true
         scope.launch {
             try {
-                Api.replyComment(releaseId, message, spoiler, target?.parentId ?: 0, target?.profileId ?: 0)
+                if (collection) Api.replyCollectionComment(releaseId, message, spoiler, target?.parentId ?: 0, target?.profileId ?: 0)
+                else Api.replyComment(releaseId, message, spoiler, target?.parentId ?: 0, target?.profileId ?: 0)
                 text = ""; spoiler = false; reply = null
-                if (target != null) replies[target.parentId] = Api.commentReplies(target.parentId) else version++
+                if (target != null) replies[target.parentId] = loadReplies(target.parentId) else version++
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { toast(ctx, e.message) }
             finally { sending = false }
@@ -295,7 +301,7 @@ fun CommentsScreen(releaseId: Long, onBack: () -> Unit) {
                         val list = replies[c.id]
                         val count = maxOf(c.replyCount, list?.size ?: 0)
                         if (count > 0) TextButton(
-                            onClick = { if (list != null) replies.remove(c.id) else run { replies[c.id] = Api.commentReplies(c.id) } },
+                            onClick = { if (list != null) replies.remove(c.id) else run { replies[c.id] = loadReplies(c.id) } },
                             modifier = Modifier.padding(start = 40.dp),
                         ) { Text(if (list == null) "Показать ответы ($count)" else "Скрыть ответы", fontSize = 12.sp) }
                         list?.forEach { r ->
@@ -395,34 +401,14 @@ fun CollectionsScreen(profileId: Long, onBack: () -> Unit) {
     val navigate = LocalNavigate.current
     Column(Modifier.fillMaxSize()) {
         ScreenBar("Коллекции", onBack)
-        val paged = rememberPaged(profileId) { Api.profileCollections(profileId, it) }
+        val paged = rememberPaged(profileId to CollectionsEvents.version) { Api.profileCollections(profileId, it) }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(paged.items) { c ->
-                AniCard(Modifier.fillMaxWidth(), { navigate("collection/${c.id}") }) {
-                    Column {
-                        if (c.image.isNotBlank()) Poster(c.image, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)))
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(c.title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            if (c.description.isNotBlank()) Text(c.description, fontSize = 13.sp, color = pal.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("${c.releaseCount} аниме · ♥ ${c.favoritesCount} · 💬 ${c.commentCount}" + if (c.isPrivate) " · приватная" else "",
-                                fontSize = 12.sp, color = pal.muted)
-                        }
-                    }
-                }
-            }
+            items(paged.items) { c -> CollectionCard(c) { navigate("collection/${c.id}") } }
             item {
                 if (paged.items.isEmpty() && !paged.hasNext && paged.error == null) {
                     Text("Коллекций пока нет", Modifier.fillMaxWidth().padding(32.dp), color = pal.muted)
                 } else PagedFooter(paged)
             }
         }
-    }
-}
-
-@Composable
-fun CollectionScreen(id: Long, onBack: () -> Unit, onOpen: (Long) -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        ScreenBar("Коллекция", onBack)
-        PagedReleases(id, onOpen) { Api.collectionReleases(id, it) }
     }
 }

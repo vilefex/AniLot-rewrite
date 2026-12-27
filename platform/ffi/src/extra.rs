@@ -33,6 +33,34 @@ impl Engine {
         }
         total
     }
+
+    /// Коллекция для мобильного интерфейса: добавляет `cover` (своя картинка или постер первого релиза)
+    /// и `is_mine` (как `is_my_collection` на desktop).
+    fn collection_json(&self, c: &Collection) -> FfiResult<Value> {
+        let me = self.st().profile_id;
+        let is_mine = c
+            .creator
+            .as_ref()
+            .is_some_and(|u| u.is_me || (me > 0 && u.id == me));
+        let mut v = serde_json::to_value(c).map_err(err)?;
+        if let Some(obj) = v.as_object_mut() {
+            obj.insert("cover".into(), Value::String(c.cover()));
+            obj.insert("is_mine".into(), Value::Bool(is_mine));
+        }
+        Ok(v)
+    }
+
+    fn collection_page(&self, p: Page<Collection>) -> FfiResult<String> {
+        let has_next = p.has_next();
+        let items: Vec<Value> = p
+            .items
+            .iter()
+            .map(|c| self.collection_json(c))
+            .collect::<FfiResult<_>>()?;
+        js(
+            &json!({"items": items, "page": p.page, "total_pages": p.total_pages, "total_count": p.total_count, "has_next": has_next}),
+        )
+    }
 }
 
 #[uniffi::export]
@@ -323,7 +351,7 @@ impl Engine {
     }
 
     pub fn profile_collections(&self, profile_id: i64, page_no: i32) -> FfiResult<String> {
-        page(
+        self.collection_page(
             self.client()
                 .profile_collections(profile_id, page_no)
                 .map_err(err)?,
@@ -336,6 +364,150 @@ impl Engine {
                 .collection_releases(collection_id, page_no)
                 .map_err(err)?,
         )
+    }
+
+    // ───────── Вкладка «Коллекции» ─────────
+
+    /// Общий список. `sort`: 1 — популярные, 2 — за год, 3 — за сезон, 4 — за неделю, 5 — новые, 6 — случайные.
+    pub fn collections(&self, sort: i32, page_no: i32) -> FfiResult<String> {
+        let sort = CollectionSort::from_id(sort).unwrap_or(CollectionSort::Popular);
+        self.collection_page(self.client().collections(sort, page_no).map_err(err)?)
+    }
+
+    pub fn search_collections(&self, query: String, page_no: i32) -> FfiResult<String> {
+        self.collection_page(
+            self.client()
+                .search_collections(query.trim(), page_no)
+                .map_err(err)?,
+        )
+    }
+
+    /// Свои коллекции. Без входа в аккаунт — пустая страница.
+    pub fn my_collections(&self, page_no: i32) -> FfiResult<String> {
+        let me = self.st().profile_id;
+        let client = self.client();
+        if me <= 0 || !client.is_authorized() {
+            return self.collection_page(Page::default());
+        }
+        self.collection_page(client.profile_collections(me, page_no).map_err(err)?)
+    }
+
+    /// Избранные коллекции. Без входа в аккаунт — пустая страница.
+    pub fn favorite_collections(&self, page_no: i32) -> FfiResult<String> {
+        let client = self.client();
+        if !client.is_authorized() {
+            return self.collection_page(Page::default());
+        }
+        self.collection_page(client.collection_favorites(page_no).map_err(err)?)
+    }
+
+    pub fn collection(&self, id: i64) -> FfiResult<String> {
+        let collection = self.client().collection(id).map_err(err)?;
+        js(&self.collection_json(&collection)?)
+    }
+
+    pub fn set_collection_favorite(&self, id: i64, on: bool) -> FfiResult<()> {
+        let c = self.client();
+        if !c.is_authorized() {
+            return Err(err("Войдите в аккаунт"));
+        }
+        if on {
+            c.collection_favorite_add(id)
+        } else {
+            c.collection_favorite_remove(id)
+        }
+        .map_err(err)
+    }
+
+    pub fn delete_collection(&self, id: i64) -> FfiResult<()> {
+        self.client().collection_delete(id).map_err(err)
+    }
+
+    /// Все релизы своей коллекции (для редактора): JSON-массив.
+    pub fn my_collection_releases(&self, id: i64) -> FfiResult<String> {
+        js(&self.client().my_collection_releases(id).map_err(err)?)
+    }
+
+    /// Поиск аниме для редактора коллекции — в отличие от `search`, не пишет в историю поиска.
+    pub fn search_collection_releases(&self, query: String) -> FfiResult<String> {
+        page(
+            self.client()
+                .search_releases(query.trim(), 0)
+                .map_err(err)?,
+        )
+    }
+
+    /// Создаёт (`id = 0`) или сохраняет свою коллекцию. Возвращает её id (`0`, если сервер его не прислал).
+    pub fn save_collection(
+        &self,
+        id: i64,
+        title: String,
+        description: String,
+        is_private: bool,
+        release_ids: Vec<i64>,
+    ) -> FfiResult<i64> {
+        let (title, description) = (title.trim(), description.trim());
+        if title.is_empty() {
+            return Err(err("Введите название коллекции"));
+        }
+        if release_ids.is_empty() {
+            return Err(err("Добавьте в коллекцию хотя бы одно аниме"));
+        }
+        let c = self.client();
+        if !c.is_authorized() {
+            return Err(err("Войдите в аккаунт, чтобы создавать коллекции"));
+        }
+        let saved = if id > 0 {
+            c.collection_edit(id, title, description, is_private, &release_ids)
+        } else {
+            c.collection_create(title, description, is_private, &release_ids)
+        }
+        .map_err(err)?;
+        Ok(if id > 0 { id } else { saved.id })
+    }
+
+    // ───────── Комментарии к коллекциям ─────────
+
+    pub fn collection_comments(&self, id: i64, page_no: i32) -> FfiResult<String> {
+        page(
+            self.client()
+                .collection_comments(id, page_no)
+                .map_err(err)?,
+        )
+    }
+
+    /// `parent_id` / `reply_to_profile_id` = 0 — обычный комментарий.
+    pub fn reply_collection_comment(
+        &self,
+        collection_id: i64,
+        message: String,
+        spoiler: bool,
+        parent_id: i64,
+        reply_to_profile_id: i64,
+    ) -> FfiResult<()> {
+        self.client()
+            .scoped_reply(
+                CommentScope::Collection,
+                collection_id,
+                &message,
+                spoiler,
+                (parent_id > 0).then_some(parent_id),
+                (reply_to_profile_id > 0).then_some(reply_to_profile_id),
+            )
+            .map_err(err)
+    }
+
+    pub fn collection_comment_replies(&self, comment_id: i64) -> FfiResult<String> {
+        js(&self
+            .client()
+            .scoped_replies(CommentScope::Collection, comment_id)
+            .map_err(err)?)
+    }
+
+    pub fn collection_comment_vote(&self, comment_id: i64, vote: i32) -> FfiResult<()> {
+        self.client()
+            .scoped_comment_vote(CommentScope::Collection, comment_id, vote)
+            .map_err(err)
     }
 
     // ───────── Лента и каналы ─────────
@@ -445,5 +617,50 @@ impl Engine {
             "asset_url": info.asset_url,
             "asset_name": info.asset_name,
         }))
+    }
+}
+
+#[cfg(test)]
+mod collection_tests {
+    use super::*;
+
+    fn engine(name: &str) -> Arc<Engine> {
+        let dir = std::env::temp_dir().join(format!("anilot-ffi-{name}-{}", std::process::id()));
+        Engine::new(dir.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn guests_get_empty_personal_lists() {
+        let e = engine("collections-guest");
+        for json in [e.my_collections(0).unwrap(), e.favorite_collections(0).unwrap()] {
+            let v: Value = serde_json::from_str(&json).unwrap();
+            assert_eq!((v["items"].as_array().map(Vec::len), v["has_next"].as_bool()), (Some(0), Some(false)));
+        }
+    }
+
+    #[test]
+    fn save_is_validated_before_any_request() {
+        let e = engine("collections-save");
+        let message = |title: &str, ids: Vec<i64>| {
+            e.save_collection(0, title.into(), String::new(), false, ids)
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(message("  ", vec![1]), "Введите название коллекции");
+        assert_eq!(message("Лучшее", vec![]), "Добавьте в коллекцию хотя бы одно аниме");
+        assert_eq!(message("Лучшее", vec![1]), "Войдите в аккаунт, чтобы создавать коллекции");
+    }
+
+    #[test]
+    fn collection_json_adds_cover_and_ownership() {
+        let e = engine("collections-json");
+        let c: Collection = serde_json::from_value(json!({
+            "id": 5, "title": "t",
+            "creator": {"id": 2, "login": "neko", "is_me": true},
+            "releases_preview": [{"id": 1, "image": "poster.jpg"}],
+        }))
+        .unwrap();
+        let v = e.collection_json(&c).unwrap();
+        assert_eq!((v["cover"].as_str(), v["is_mine"].as_bool()), (Some("poster.jpg"), Some(true)));
     }
 }

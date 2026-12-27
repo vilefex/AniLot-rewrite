@@ -13,6 +13,8 @@ struct HomeView: View {
             // Порядок блоков — как на главной desktop-версии.
             LazyVStack(alignment: .leading, spacing: 0) {
                 InterestingRow()
+                NavRow(icon: "square.stack", title: "Коллекции", subtitle: "Подборки аниме: все, мои и избранные", route: .collectionsHub)
+                    .padding(.horizontal, 16).padding(.top, 8)
                 if app.authorized {
                     row("Рекомендовано", key: "rec", more: nil) { try await Api.recommendations().items }
                 } else {

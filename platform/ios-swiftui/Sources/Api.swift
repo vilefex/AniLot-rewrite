@@ -146,6 +146,10 @@ final class AppState: ObservableObject {
     @Published var pendingShikiCode: String?
     /// Вкладка, которую нужно открыть (ссылка Shikimori открывает «Ещё»).
     @Published var selectedTab = 0
+    /// Растёт после создания, правки и удаления коллекции — открытые списки перечитываются.
+    @Published var collectionsVersion = 0
+    /// Короткое всплывающее сообщение поверх всех экранов.
+    @Published var notice: String?
 
     var authorized: Bool { session.authorized }
     var accent: Color {

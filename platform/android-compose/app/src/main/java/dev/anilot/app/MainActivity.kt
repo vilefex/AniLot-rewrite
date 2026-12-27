@@ -172,6 +172,19 @@ private fun Root() {
                 composable("collections/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
                     CollectionsScreen(it.arguments?.getLong("id") ?: 0L, back)
                 }
+                composable("collections-hub") { CollectionsHubScreen(back) }
+                composable("collection-editor/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    val id = it.arguments?.getLong("id") ?: 0L
+                    CollectionEditorScreen(id, back) { saved ->
+                        // Новая коллекция сразу открывается вместо редактора; после правки — назад на её страницу.
+                        if (id == 0L && saved > 0) nav.navigate("collection/$saved") {
+                            popUpTo("collection-editor/{id}") { inclusive = true }
+                        } else nav.popBackStack()
+                    }
+                }
+                composable("collection-comments/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+                    CommentsScreen(it.arguments?.getLong("id") ?: 0L, back, collection = true)
+                }
                 composable("collection/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
                     CollectionScreen(it.arguments?.getLong("id") ?: 0L, back, openRelease)
                 }
