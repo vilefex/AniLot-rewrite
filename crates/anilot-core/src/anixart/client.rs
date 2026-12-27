@@ -648,8 +648,7 @@ impl AnixartClient {
     }
 
     pub fn release_comments(&self, id: i64, page: i32) -> Result<Page<Comment>> {
-        let v = self.get_value(&format!("/release/comment/all/{id}/{page}"), &[("sort", "3".into())])?;
-        Self::page(&resolve_refs(v))
+        self.scoped_comments(CommentScope::Release, id, page)
     }
 
     pub fn add_comment(&self, release_id: i64, message: &str, spoiler: bool) -> Result<()> {
@@ -701,7 +700,171 @@ impl AnixartClient {
 
     pub fn profile_collections(&self, profile_id: i64, page: i32) -> Result<Page<Collection>> {
         let v = self.get_value(&format!("/collection/all/profile/{profile_id}/{page}"), &[])?;
-        Self::page(&v)
+        Self::page(&resolve_refs(v))
+    }
+
+    // ───────────────────────── Коллекции ─────────────────────────
+
+    /// Общий список коллекций (вкладка «Коллекции»). `where=1` — как на странице обзора в приложении.
+    pub fn collections(&self, sort: CollectionSort, page: i32) -> Result<Page<Collection>> {
+        let query = [
+            ("previous_page", page.saturating_sub(1).max(0).to_string()),
+            ("where", "1".to_string()),
+            ("sort", sort.id().to_string()),
+        ];
+        let v = self.get_value(&format!("/collection/all/{page}"), &query)?;
+        Self::page(&resolve_refs(v))
+    }
+
+    /// Поиск по коллекциям.
+    pub fn search_collections(&self, query: &str, page: i32) -> Result<Page<Collection>> {
+        let v = self.post_value(&format!("/search/collections/{page}"), &json!({"query": query, "searchBy": 0}))?;
+        Self::page(&resolve_refs(v))
+    }
+
+    /// Одна коллекция целиком (автор, описание, счётчики). Приватная чужая коллекция, удалённая и
+    /// несуществующая возвращают понятную ошибку.
+    pub fn collection(&self, id: i64) -> Result<Collection> {
+        let v = self.get_value(&format!("/collection/{id}"), &[]).map_err(|e| collection_error(e, COLLECTION_GET_CODES))?;
+        let mut collection: Collection = Self::field(&v, "collection")?;
+        if collection.id == 0 {
+            collection.id = id;
+        }
+        Ok(collection)
+    }
+
+    /// Избранные коллекции текущего пользователя.
+    pub fn collection_favorites(&self, page: i32) -> Result<Page<Collection>> {
+        let v = self.get_value(&format!("/collectionFavorite/all/{page}"), &[])?;
+        Self::page(&resolve_refs(v))
+    }
+
+    pub fn collection_favorite_add(&self, id: i64) -> Result<()> {
+        self.get_value(&format!("/collectionFavorite/add/{id}"), &[])
+            .map_err(|e| collection_error(e, COLLECTION_FAVORITE_CODES))?;
+        Ok(())
+    }
+
+    pub fn collection_favorite_remove(&self, id: i64) -> Result<()> {
+        self.get_value(&format!("/collectionFavorite/delete/{id}"), &[])
+            .map_err(|e| collection_error(e, COLLECTION_FAVORITE_CODES))?;
+        Ok(())
+    }
+
+    /// Все релизы своей коллекции без постраничной разбивки (для редактора).
+    pub fn my_collection_releases(&self, id: i64) -> Result<Vec<Release>> {
+        let v = self.get_value(&format!("/collectionMy/{id}/releases"), &[])?;
+        Ok(Self::page::<Release>(&v)?.items)
+    }
+
+    /// Создаёт коллекцию. `releases` — id релизов в нужном порядке. Картинка загружается отдельно.
+    pub fn collection_create(&self, title: &str, description: &str, is_private: bool, releases: &[i64]) -> Result<Collection> {
+        let body = json!({"title": title, "description": description, "is_private": is_private, "releases": releases});
+        let v = self.post_value("/collectionMy/create", &body).map_err(|e| collection_error(e, COLLECTION_EDIT_CODES))?;
+        Self::field(&v, "collection")
+    }
+
+    /// Сохраняет правки своей коллекции: название, описание, приватность и полный список релизов.
+    pub fn collection_edit(&self, id: i64, title: &str, description: &str, is_private: bool, releases: &[i64]) -> Result<Collection> {
+        let body = json!({"title": title, "description": description, "is_private": is_private, "releases": releases});
+        let v = self
+            .post_value(&format!("/collectionMy/edit/{id}"), &body)
+            .map_err(|e| collection_error(e, COLLECTION_EDIT_CODES))?;
+        Self::field(&v, "collection")
+    }
+
+    pub fn collection_delete(&self, id: i64) -> Result<()> {
+        self.get_value(&format!("/collectionMy/delete/{id}"), &[])
+            .map_err(|e| collection_error(e, COLLECTION_DELETE_CODES))?;
+        Ok(())
+    }
+
+    /// Быстро добавляет релиз в свою коллекцию (с экрана релиза).
+    pub fn collection_release_add(&self, collection_id: i64, release_id: i64) -> Result<()> {
+        self.get_value(&format!("/collectionMy/release/add/{collection_id}"), &[("release_id", release_id.to_string())])
+            .map_err(|e| collection_error(e, COLLECTION_RELEASE_ADD_CODES))?;
+        Ok(())
+    }
+
+    // ── Комментарии коллекций (общий код с релизами: отличается только префикс пути) ──
+
+    pub fn collection_comments(&self, collection_id: i64, page: i32) -> Result<Page<Comment>> {
+        self.scoped_comments(CommentScope::Collection, collection_id, page)
+    }
+
+    pub fn collection_add_comment(&self, collection_id: i64, message: &str, spoiler: bool) -> Result<()> {
+        self.scoped_reply(CommentScope::Collection, collection_id, message, spoiler, None, None)
+    }
+
+    pub fn scoped_comments(&self, scope: CommentScope, id: i64, page: i32) -> Result<Page<Comment>> {
+        let path = match scope {
+            CommentScope::Release => format!("/release/comment/all/{id}/{page}"),
+            CommentScope::Collection => format!("/collection/comment/all/{id}/{page}"),
+        };
+        let v = self.get_value(&path, &[("sort", "3".into())])?;
+        Self::page(&resolve_refs(v))
+    }
+
+    /// Комментарий или ответ: `parent` — id комментария верхнего уровня, `reply_to` — кому отвечаем.
+    pub fn scoped_reply(
+        &self,
+        scope: CommentScope,
+        id: i64,
+        message: &str,
+        spoiler: bool,
+        parent: Option<i64>,
+        reply_to: Option<i64>,
+    ) -> Result<()> {
+        // Документация API называет поле `spoiler`, а приложение отправляет `isSpoiler` — шлём оба.
+        let body = json!({
+            "message": message,
+            "parentCommentId": parent,
+            "replyToProfileId": reply_to,
+            "spoiler": spoiler,
+            "isSpoiler": spoiler,
+        });
+        self.post_value(&match scope {
+            CommentScope::Release => format!("/release/comment/add/{id}"),
+            CommentScope::Collection => format!("/collection/comment/add/{id}"),
+        }, &body)?;
+        Ok(())
+    }
+
+    pub fn scoped_replies(&self, scope: CommentScope, comment_id: i64) -> Result<Vec<Comment>> {
+        let page = 0;
+        let v = self.post_value(&match scope {
+            CommentScope::Release => format!("/release/comment/replies/{comment_id}/{page}"),
+            CommentScope::Collection => format!("/collection/comment/replies/{comment_id}/{page}"),
+        }, &json!({}))?;
+        let mut items = Self::page::<Comment>(&resolve_refs(v))?.items;
+        items.sort_by_key(|c| (c.timestamp, c.id));
+        Ok(items)
+    }
+
+    pub fn scoped_comment_vote(&self, scope: CommentScope, comment_id: i64, vote: i32) -> Result<()> {
+        self.get_value(&match scope {
+            CommentScope::Release => format!("/release/comment/vote/{comment_id}/{vote}"),
+            CommentScope::Collection => format!("/collection/comment/vote/{comment_id}/{vote}"),
+        }, &[])?;
+        Ok(())
+    }
+
+    /// Правка своего комментария.
+    pub fn scoped_comment_edit(&self, scope: CommentScope, comment_id: i64, message: &str, spoiler: bool) -> Result<()> {
+        let body = json!({"message": message, "spoiler": spoiler, "isSpoiler": spoiler});
+        self.post_value(&match scope {
+            CommentScope::Release => format!("/release/comment/edit/{comment_id}"),
+            CommentScope::Collection => format!("/collection/comment/edit/{comment_id}"),
+        }, &body)?;
+        Ok(())
+    }
+
+    pub fn scoped_comment_delete(&self, scope: CommentScope, comment_id: i64) -> Result<()> {
+        self.get_value(&match scope {
+            CommentScope::Release => format!("/release/comment/delete/{comment_id}"),
+            CommentScope::Collection => format!("/collection/comment/delete/{comment_id}"),
+        }, &[])?;
+        Ok(())
     }
 
     pub fn collection_releases(&self, collection_id: i64, page: i32) -> Result<Page<Release>> {
@@ -1069,10 +1232,44 @@ impl AnixartClient {
     }
 }
 
+const COLLECTION_GET_CODES: &[(i64, &str)] =
+    &[(2, "Коллекция не найдена"), (3, "Эта коллекция приватная"), (4, "Коллекция удалена")];
+const COLLECTION_FAVORITE_CODES: &[(i64, &str)] = &[(2, "Коллекция не найдена"), (3, "Коллекция уже в избранном")];
+const COLLECTION_EDIT_CODES: &[(i64, &str)] = &[
+    (2, "Некорректное название коллекции"),
+    (3, "Некорректное описание коллекции"),
+    (4, "Некорректный список аниме: добавьте хотя бы один релиз"),
+    (5, "Достигнут лимит количества коллекций"),
+    (6, "Коллекция не найдена"),
+    (7, "Это не ваша коллекция"),
+    (8, "Коллекция удалена"),
+    (9, "Достигнут лимит аниме в коллекции"),
+];
+const COLLECTION_DELETE_CODES: &[(i64, &str)] =
+    &[(2, "Коллекция не найдена"), (3, "Это не ваша коллекция"), (4, "Коллекция уже удалена")];
+const COLLECTION_RELEASE_ADD_CODES: &[(i64, &str)] = &[
+    (2, "Коллекция не найдена"),
+    (3, "Это не ваша коллекция"),
+    (4, "Релиз не найден"),
+    (5, "Это аниме уже есть в коллекции"),
+    (6, "Коллекция удалена"),
+    (7, "Достигнут лимит аниме в коллекции"),
+];
+/// Заменяет код результата, специфичный для метода коллекций, понятным текстом. Общие коды (401, 403…) остаются как есть.
+fn collection_error(error: Error, codes: &[(i64, &str)]) -> Error {
+    match error {
+        Error::Api(code) => match codes.iter().find(|(c, _)| *c == code) {
+            Some((_, text)) => Error::msg(*text),
+            None => Error::Api(code),
+        },
+        other => other,
+    }
+}
+
 /// Сервер (Jackson) присылает повторяющийся объект списка только один раз: дальше вместо него стоит
 /// число — его `@id`. Подставляем объекты обратно, иначе такие записи теряют «к чему комментарий».
 fn resolve_refs(mut value: Value) -> Value {
-    const KEYS: [&str; 4] = ["profile", "release", "collection", "article"];
+    const KEYS: [&str; 5] = ["profile", "release", "collection", "article", "creator"];
     let mut seen: std::collections::HashMap<(String, i64), Value> = Default::default();
     if let Some(Value::Array(items)) = value.get_mut("content") {
         for item in items {

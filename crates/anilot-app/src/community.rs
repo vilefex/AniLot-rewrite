@@ -18,7 +18,9 @@ pub struct ReplyTarget {
 
 #[derive(Default)]
 pub struct Community {
-    /// Релиз, комментарии которого открыты на отдельной странице.
+    /// К чему открыта страница комментариев: релиз или коллекция (`release_id` — id этого объекта).
+    pub scope: CommentScope,
+    /// Релиз (или коллекция, см. `scope`), комментарии которого открыты на отдельной странице.
     pub release_id: i64,
     pub comments: Paged<Comment>,
     pub replies: HashMap<i64, Load<Vec<Comment>>>,
@@ -31,7 +33,6 @@ pub struct Community {
 
     pub user_comments: (i64, &'static str, Paged<Comment>),
     pub collections: (i64, Paged<Collection>),
-    pub collection: (i64, Paged<Release>),
 }
 
 const COMMENT_KINDS: [(&str, &str); 3] = [("release", "К релизам"), ("collection", "К коллекциям"), ("article", "К записям")];
@@ -280,7 +281,17 @@ impl AniLotApp {
     }
 
     pub fn open_comments(&mut self, release_id: i64, cx: &mut Context<Self>) {
-        if self.community.release_id != release_id {
+        self.open_scoped_comments(CommentScope::Release, release_id, cx);
+    }
+
+    /// Страница комментариев коллекции: те же ответы, лайки и спойлеры, что у релиза.
+    pub fn open_collection_comments(&mut self, collection_id: i64, cx: &mut Context<Self>) {
+        self.open_scoped_comments(CommentScope::Collection, collection_id, cx);
+    }
+
+    fn open_scoped_comments(&mut self, scope: CommentScope, release_id: i64, cx: &mut Context<Self>) {
+        if (self.community.scope, self.community.release_id) != (scope, release_id) {
+            self.community.scope = scope;
             self.community.release_id = release_id;
             self.community.reply_to = None;
             self.community.spoiler = false;
@@ -288,7 +299,11 @@ impl AniLotApp {
             self.comment_input.update(cx, |f, cx| f.set_text("", cx));
         }
         self.reload_comments(cx);
-        self.push(Screen::Comments(release_id), cx);
+        let screen = match scope {
+            CommentScope::Release => Screen::Comments(release_id),
+            CommentScope::Collection => Screen::CollectionComments(release_id),
+        };
+        self.push(screen, cx);
     }
 
     fn reload_comments(&mut self, cx: &mut Context<Self>) {
@@ -298,13 +313,13 @@ impl AniLotApp {
     }
 
     fn load_comments(&mut self, page: i32, cx: &mut Context<Self>) {
-        let id = self.community.release_id;
+        let (scope, id) = (self.community.scope, self.community.release_id);
         self.community.comments.state = Load::Loading;
         self.bg(
             cx,
-            move |b| b.client().release_comments(id, page).map_err(|e| e.to_string()),
+            move |b| b.client().scoped_comments(scope, id, page).map_err(|e| e.to_string()),
             move |this, r, _| {
-                if this.community.release_id == id {
+                if (this.community.scope, this.community.release_id) == (scope, id) {
                     this.community.comments.apply(page, r);
                 }
             },
@@ -313,9 +328,10 @@ impl AniLotApp {
 
     fn load_replies(&mut self, comment_id: i64, cx: &mut Context<Self>) {
         self.community.replies.insert(comment_id, Load::Loading);
+        let scope = self.community.scope;
         self.bg(
             cx,
-            move |b| b.client().comment_replies(comment_id).map_err(|e| e.to_string()),
+            move |b| b.client().scoped_replies(scope, comment_id).map_err(|e| e.to_string()),
             move |this, r, _| {
                 this.community.replies.insert(comment_id, r.map(Load::Ready).unwrap_or_else(Load::Failed));
             },
@@ -327,9 +343,10 @@ impl AniLotApp {
             self.toast("Войдите в аккаунт", cx);
             return;
         }
+        let scope = self.community.scope;
         self.bg(
             cx,
-            move |b| b.client().comment_vote(comment_id, pressed as i32).map_err(|e| e.to_string()),
+            move |b| b.client().scoped_comment_vote(scope, comment_id, pressed as i32).map_err(|e| e.to_string()),
             move |this, r, cx| match r {
                 Ok(()) => {
                     let replies = this.community.replies.values_mut().filter_map(|l| match l {
@@ -352,13 +369,14 @@ impl AniLotApp {
         if message.is_empty() || self.community.sending || !self.is_authorized() {
             return;
         }
-        let (id, spoiler, target) = (self.community.release_id, self.community.spoiler, self.community.reply_to.clone());
+        let (scope, id, spoiler, target) =
+            (self.community.scope, self.community.release_id, self.community.spoiler, self.community.reply_to.clone());
         let parent = target.as_ref().map(|t| t.parent);
         let reply_to = target.as_ref().map(|t| t.profile_id).filter(|id| *id > 0);
         self.community.sending = true;
         self.bg(
             cx,
-            move |b| b.client().reply_comment(id, &message, spoiler, parent, reply_to).map_err(|e| e.to_string()),
+            move |b| b.client().scoped_reply(scope, id, &message, spoiler, parent, reply_to).map_err(|e| e.to_string()),
             move |this, r, cx| {
                 this.community.sending = false;
                 match r {
@@ -368,7 +386,12 @@ impl AniLotApp {
                         this.community.reply_to = None;
                         match parent {
                             Some(parent) => this.load_replies(parent, cx),
-                            None => this.reload_comments(cx),
+                            None => {
+                                this.reload_comments(cx);
+                                if scope == CommentScope::Collection {
+                                    this.collection_comment_added(id, cx);
+                                }
+                            }
                         }
                     }
                     Err(e) => this.toast(e, cx),
@@ -378,7 +401,7 @@ impl AniLotApp {
     }
 
     /// Комментарий. `thread` — id ветки, если нужны «Ответить» и лайки.
-    fn comment_view(&mut self, c: &Comment, thread: Option<i64>, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn comment_view(&mut self, c: &Comment, thread: Option<i64>, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let author = c.profile.clone().unwrap_or_default();
         let (cid, pid) = (c.id, author.id);
@@ -476,12 +499,25 @@ impl AniLotApp {
     }
 
     pub fn render_comments(&mut self, id: i64, cx: &mut Context<Self>) -> AnyElement {
+        self.render_scoped_comments(CommentScope::Release, id, cx)
+    }
+
+    pub fn render_collection_comments(&mut self, id: i64, cx: &mut Context<Self>) -> AnyElement {
+        self.render_scoped_comments(CommentScope::Collection, id, cx)
+    }
+
+    fn render_scoped_comments(&mut self, scope: CommentScope, id: i64, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        if self.community.release_id != id {
+        if (self.community.scope, self.community.release_id) != (scope, id) {
+            self.community.scope = scope;
             self.community.release_id = id;
             self.reload_comments(cx);
         }
-        let mut col = div().flex().flex_col().gap_3().child(self.back_header("Комментарии", cx));
+        let title = match scope {
+            CommentScope::Release => "Комментарии",
+            CommentScope::Collection => "Комментарии к коллекции",
+        };
+        let mut col = div().flex().flex_col().gap_3().child(self.back_header(title, cx));
         // Поле ответа показывается прямо под веткой, на которую отвечают; новый комментарий — сверху.
         let replying = self.community.reply_to.as_ref().map(|t| t.parent);
         if replying.is_none() {
@@ -625,30 +661,7 @@ impl AniLotApp {
         let p = pal(cx);
         let mut col = div().flex().flex_col().gap_3().child(self.back_header("Коллекции", cx));
         for c in self.community.collections.1.items.clone() {
-            let cid = c.id;
-            let cover = self.poster(&c.image, 144.0, 81.0, cx);
-            let private = if c.is_private { " · приватная" } else { "" };
-            col = col.child(
-                theme::card(&p)
-                    .id(("collection", cid as usize))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_collection(cid, cx)))
-                    .child(cover)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().font_weight(FontWeight::BOLD).child(c.title.clone()))
-                            .child(div().text_sm().text_color(p.muted).line_clamp(2).child(c.description.clone()))
-                            .child(theme::muted(format!("{} аниме · ♥ {} · 💬 {}{private}", c.release_count, c.favorites_count, c.comment_count), &p)),
-                    ),
-            );
+            col = col.child(self.collection_card("profile-collection", &c, cx));
         }
         let paged = &self.community.collections.1;
         match &paged.state {
@@ -658,47 +671,6 @@ impl AniLotApp {
             _ if paged.more => {
                 let next = paged.page + 1;
                 col = col.child(theme::button("collections-more", "Показать ещё", &p, false).on_click(cx.listener(move |this, _, _, cx| this.load_collections(next, cx))));
-            }
-            _ => {}
-        }
-        col.into_any_element()
-    }
-
-    pub fn open_collection(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.community.collection = (id, Paged::default());
-        self.load_collection(0, cx);
-        self.push(Screen::Collection(id), cx);
-    }
-
-    fn load_collection(&mut self, page: i32, cx: &mut Context<Self>) {
-        let id = self.community.collection.0;
-        self.community.collection.1.state = Load::Loading;
-        self.bg(
-            cx,
-            move |b| b.client().collection_releases(id, page).map_err(|e| e.to_string()),
-            move |this, r, _| {
-                if this.community.collection.0 == id {
-                    this.community.collection.1.apply(page, r);
-                }
-            },
-        );
-    }
-
-    pub fn render_collection(&mut self, _id: i64, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal(cx);
-        let mut col = div().flex().flex_col().gap_3().child(self.back_header("Коллекция", cx));
-        let items = self.community.collection.1.items.clone();
-        if !items.is_empty() {
-            col = col.child(self.release_grid("collection-grid", &items, cx));
-        }
-        let paged = &self.community.collection.1;
-        match &paged.state {
-            Load::Failed(e) => col = col.child(self.error_box(e, cx)),
-            Load::Loading => col = col.child(self.loading_box(cx)),
-            _ if paged.items.is_empty() => col = col.child(theme::muted("В коллекции пока пусто", &p)),
-            _ if paged.more => {
-                let next = paged.page + 1;
-                col = col.child(theme::button("collection-more", "Показать ещё", &p, false).on_click(cx.listener(move |this, _, _, cx| this.load_collection(next, cx))));
             }
             _ => {}
         }

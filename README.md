@@ -101,6 +101,7 @@ The root Cargo workspace contains the three Rust crates under <code>crates/</cod
 - Release screenshots with an in-app image gallery.
 - Related and similar releases.
 - Release comments, ratings, favorites and video entries when available from the service.
+- **Collections** (desktop): a tile next to **Catalog** on the home screen opens the collections list (all with sorting and search, mine, favorites), a collection page with its anime, comments (replies, likes, spoilers) and favorites, plus creating, editing and deleting your own collections. Uploading a collection cover is not implemented yet.
 
 The exact catalog data and available sections depend on the upstream Anixart API.
 

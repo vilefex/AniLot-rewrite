@@ -507,6 +507,116 @@ pub struct Collection {
     pub comment_count: i32,
     #[serde(deserialize_with = "lenient_bool")]
     pub is_private: bool,
+    /// Автор. В списках сервер может прислать вместо объекта только числовую ссылку — тогда `None`.
+    #[serde(deserialize_with = "lenient_profile")]
+    pub creator: Option<Profile>,
+    #[serde(deserialize_with = "lenient_i64")]
+    pub creation_date: i64,
+    #[serde(deserialize_with = "lenient_i64")]
+    pub last_update_date: i64,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_favorite: bool,
+    #[serde(deserialize_with = "lenient_bool")]
+    pub is_deleted: bool,
+    /// Несколько первых обложек релизов (для превью в списке).
+    #[serde(deserialize_with = "lenient_vec")]
+    pub releases_preview: Vec<CollectionPreview>,
+}
+
+impl Collection {
+    /// Обложка коллекции: своя, а если не загружена — постер первого релиза.
+    pub fn cover(&self) -> String {
+        if !self.image.trim().is_empty() {
+            return self.image.clone();
+        }
+        self.releases_preview.iter().map(|r| r.image.clone()).find(|i| !i.trim().is_empty()).unwrap_or_default()
+    }
+
+    pub fn author_login(&self) -> String {
+        self.creator.as_ref().map(|c| c.login.clone()).unwrap_or_default()
+    }
+}
+
+/// Мини-описание релиза в коллекции: только id и постер.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectionPreview {
+    #[serde(deserialize_with = "lenient_i64")]
+    pub id: i64,
+    #[serde(deserialize_with = "lenient_string")]
+    pub image: String,
+}
+
+fn lenient_profile<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Profile>, D::Error> {
+    let value = de_value(d)?;
+    Ok(value.is_object().then(|| serde_json::from_value(value).ok()).flatten())
+}
+
+/// К чему относятся комментарии: у релизов и коллекций одинаковые методы API, различается префикс пути.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CommentScope {
+    #[default]
+    Release,
+    Collection,
+}
+
+impl CommentScope {
+    pub fn path(self) -> &'static str {
+        match self {
+            CommentScope::Release => "release",
+            CommentScope::Collection => "collection",
+        }
+    }
+}
+
+/// Сортировка общего списка коллекций (параметр `sort` у `collection/all`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CollectionSort {
+    /// Популярные за всё время.
+    Popular,
+    Year,
+    Season,
+    Week,
+    /// Недавно добавленные.
+    Recent,
+    Random,
+}
+
+impl CollectionSort {
+    pub const ALL: [CollectionSort; 6] = [
+        CollectionSort::Popular,
+        CollectionSort::Year,
+        CollectionSort::Season,
+        CollectionSort::Week,
+        CollectionSort::Recent,
+        CollectionSort::Random,
+    ];
+
+    pub fn id(self) -> i32 {
+        match self {
+            CollectionSort::Popular => 1,
+            CollectionSort::Year => 2,
+            CollectionSort::Season => 3,
+            CollectionSort::Week => 4,
+            CollectionSort::Recent => 5,
+            CollectionSort::Random => 6,
+        }
+    }
+
+    pub fn from_id(id: i32) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.id() == id)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CollectionSort::Popular => "Популярные",
+            CollectionSort::Year => "За год",
+            CollectionSort::Season => "За сезон",
+            CollectionSort::Week => "За неделю",
+            CollectionSort::Recent => "Новые",
+            CollectionSort::Random => "Случайные",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -956,6 +1066,24 @@ mod tests {
         assert_eq!(r.grade, 4.5);
         assert_eq!(r.status_name(), "Вышел");
         assert_eq!(r.screenshot_images.len(), 2);
+    }
+
+    #[test]
+    fn collection_is_parsed_leniently() {
+        let c: Collection = serde_json::from_value(serde_json::json!({
+            "id": "7", "title": "Лучшее", "description": null, "image": "",
+            "creator": {"id": 3, "login": "neko"}, "release_count": "12", "is_private": 0,
+            "releases_preview": [{"id": 1, "image": "https://x/a.jpg"}, {"id": "x"}],
+            "creation_date": 1700000000
+        }))
+        .unwrap();
+        assert_eq!((c.id, c.release_count, c.is_private), (7, 12, false));
+        assert_eq!(c.author_login(), "neko");
+        assert_eq!(c.cover(), "https://x/a.jpg");
+        // Числовая ссылка вместо автора не должна ломать разбор.
+        let c: Collection = serde_json::from_value(serde_json::json!({"id": 1, "creator": 5})).unwrap();
+        assert!(c.creator.is_none());
+        assert_eq!(CollectionSort::from_id(CollectionSort::Week.id()), Some(CollectionSort::Week));
     }
 
     #[test]

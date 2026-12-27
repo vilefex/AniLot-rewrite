@@ -87,8 +87,15 @@ pub enum Screen {
     /// Страница комментариев релиза (см. `community.rs`).
     Comments(i64),
     UserComments(i64),
+    /// Коллекции пользователя (из профиля).
     Collections(i64),
     Collection(i64),
+    /// Вкладка «Коллекции»: общий список, мои и избранные.
+    CollectionsHub,
+    /// Создание (`None`) или редактирование своей коллекции.
+    CollectionEditor(Option<i64>),
+    /// Комментарии к коллекции.
+    CollectionComments(i64),
     /// Видео раскрываются прямо на странице релиза (`ReleasePanel`); вариант оставлен для совместимости.
     #[allow(dead_code)]
     Videos(i64),
@@ -244,6 +251,8 @@ pub struct AniLotApp {
     pub embedded: Option<crate::player_ui::EmbeddedPlayer>,
     pub view_h: f32,
     pub community: crate::community::Community,
+    /// Вкладка «Коллекции»: список, страница коллекции и редактор.
+    pub collections: crate::collections::Collections,
     pub comment_input: Entity<TextField>,
     /// Комментарий к посту ленты (черновик отдельный от комментариев релиза).
     pub article_input: Entity<TextField>,
@@ -369,6 +378,7 @@ impl AniLotApp {
         let profile_id: i64 = backend.storage.get(PROFILE_KEY).unwrap_or(0);
         let downloaded = download::list(&backend.storage);
 
+        let collections = crate::collections::Collections::new(cx);
         let mut app = Self {
             backend,
             settings,
@@ -412,6 +422,7 @@ impl AniLotApp {
             embedded: None,
             view_h: 0.0,
             community: Default::default(),
+            collections,
             comment_input,
             article_input,
             friend_search,

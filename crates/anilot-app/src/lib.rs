@@ -7,6 +7,7 @@
 mod app;
 mod community;
 mod backend;
+mod collections;
 mod desktop;
 mod downloads;
 pub mod host;

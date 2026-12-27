@@ -20,6 +20,9 @@ impl AniLotApp {
             Screen::UserComments(id) => self.render_user_comments(id, cx),
             Screen::Collections(id) => self.render_collections(id, cx),
             Screen::Collection(id) => self.render_collection(id, cx),
+            Screen::CollectionsHub => self.render_collections_hub(cx),
+            Screen::CollectionEditor(id) => self.render_collection_editor(id, cx),
+            Screen::CollectionComments(id) => self.render_collection_comments(id, cx),
             Screen::Videos(id) => self.render_videos(id, cx),
             Screen::Gallery { urls, index } => self.render_gallery(urls, index, cx),
             Screen::Article(id) => self.render_article(id, cx),
@@ -157,7 +160,7 @@ impl AniLotApp {
         }
     }
 
-    /// Быстрые переходы: популярное, расписание, случайное, каталог.
+    /// Быстрые переходы: популярное, расписание, случайное, каталог, коллекции.
     fn home_tiles(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let tile = |id: &'static str, icon: &'static str, label: &'static str| {
@@ -196,6 +199,7 @@ impl AniLotApp {
                 );
             })))
             .child(tile("tile-catalog", "📚", "Каталог").on_click(cx.listener(|this, _, _, cx| this.open_catalog(Catalog::Ongoing, cx))))
+            .child(tile("tile-collections", "🗂", "Коллекции").on_click(cx.listener(|this, _, _, cx| this.open_collections_hub(cx))))
             .into_any_element()
     }
 
