@@ -1,5 +1,7 @@
 # План проверки на устройствах: видеоплоскость без копий
 
+[← Оглавление](README.md) · [README проекта](../README.ru.md)
+
 Основной desktop video path в текущем коде — platform-native plane: Win32 underlay (Windows), X11 underlay, `wl_subsurface` + EGL (Wayland) и IOSurface/CVPixelBuffer (macOS). `ANILOT_SOFTWARE_VIDEO=1` позволяет проверить резервный memory path.
 
 Автоматические тесты (`cargo test -p anilot-player --features testing`) проверяют логику OpenGL version selection, кольца буферов, GPU completion, pacing, пробуждения, fallback и GPU selection. Real-libmpv smoke tests проверяют библиотеку и memory output. Ни те, ни другие не воспроизводят реальную native-plane презентацию, композиторы и мониторы; вывод на экран, VA-API/NVDEC/D3D11VA/VideoToolbox и аппаратное поведение нужно проверять на устройстве. Ниже — ручной план.

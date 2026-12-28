@@ -1,6 +1,8 @@
 # Нативные мобильные клиенты
 
-Документ описывает активные мобильные приложения из <code>main</code>: Android на Jetpack Compose и iOS на SwiftUI. Код сверялся с source snapshot <code>b436745012de80a53f48620343f60f9db8210ec5</code> от 7 декабря 2026 года. Старые GPUI Mobile каталоги в текущем дереве отсутствуют.
+[← Оглавление](README.md) · [README проекта](../README.ru.md)
+
+Документ описывает активные мобильные приложения из <code>main</code>: Android на Jetpack Compose и iOS на SwiftUI. Обновлено по коммиту <code>f0add20</code>. Старые GPUI Mobile каталоги в текущем дереве отсутствуют.
 
 ## Схема
 
@@ -125,6 +127,20 @@ bash scripts/build-ios-swiftui.sh
 Результат: <code>platform/ios-swiftui/AniLot.ipa</code>.
 
 Script генерирует Swift bindings, собирает Rust static library для iOS device, собирает/подключает MPVKit XCFramework, копирует шейдеры, создаёт Xcode project и пакует unsigned IPA. <code>WITH_SIM=1</code> включает дополнительную сборку simulator slice в поддерживаемом сценарии. Для установки и распространения нужны подпись и provisioning profile.
+
+## Возможности мобильных клиентов
+
+| Возможность | Android | iOS |
+| --- | --- | --- |
+| Нижняя панель | Главная, Лента, Поиск, Закладки, Ещё | то же |
+| Коллекции | <code>Collections.kt</code> | <code>CollectionsViews.swift</code> |
+| Друзья и поиск | <code>Friends.kt</code> | <code>FriendsView.swift</code> |
+| Комментарии и редактор статей | <code>Community.kt</code>, <code>ArticleComposer.kt</code> | <code>CommunityViews.swift</code>, <code>ArticleComposer.swift</code> |
+| Экран серий | <code>WatchScreens.kt</code> | <code>WatchViews.swift</code> |
+
+### Торренты на телефонах
+
+Источники приходят из общего core, но экрана настроек торрентов в мобильных клиентах нет. На iOS нет сборки TorrServer для автозапуска. На Android запуск скачанного бинарника может блокироваться системой (ограничение Android 10+ для каталога данных); на устройствах это не проверялось.
 
 ## Правила surface lifecycle и FFI
 

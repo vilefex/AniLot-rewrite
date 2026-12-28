@@ -1,658 +1,281 @@
-[English](README.md) | [Русский](README.ru.md)
+<p align="right"><a href="README.md">English</a> · <b>Русский</b></p>
 
 <p align="center">
-  <img src="repo/app_icon.png" width="112" alt="Логотип AniLot">
+  <img src="repo/app_icon.png" width="128" alt="Логотип AniLot">
 </p>
 
 <h1 align="center">AniLot</h1>
 
 <p align="center">
-  <strong>Неофициальный кроссплатформенный клиент Anixart на Rust</strong>
+  <b>Неофициальный клиент Anixart для компьютеров и телефонов</b><br>
+  Общее ядро на Rust · нативный интерфейс · встроенный плеер на libmpv
 </p>
 
 <p align="center">
-  <a href="https://github.com/vilefex/AniLot-rewrite/actions/workflows/ci.yml">
-    <img src="https://github.com/vilefex/AniLot-rewrite/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI">
-  </a>
+  <a href="https://github.com/vilefex/AniLot-rewrite/actions/workflows/ci.yml"><img src="https://github.com/vilefex/AniLot-rewrite/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <img src="https://img.shields.io/badge/version-0.1.0-FF8A1F" alt="Версия 0.1.0">
   <img src="https://img.shields.io/badge/Rust-2021-orange?logo=rust" alt="Rust 2021">
-  <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/vilefex/AniLot-rewrite" alt="Лицензия MIT">
-  </a>
-  <img src="https://img.shields.io/badge/version-0.1.0-informational" alt="Версия 0.1.0">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT"></a>
 </p>
 
 <p align="center">
-  <a href="#о-проекте">О проекте</a> ·
-  <a href="#возможности">Возможности</a> ·
-  <a href="#платформы">Платформы</a> ·
-  <a href="#сборка">Сборка</a> ·
-  <a href="#архитектура">Архитектура</a> ·
-  <a href="#тестирование-и-ci">Тестирование и CI</a>
+  <img src="https://img.shields.io/badge/Windows-x86__64-0078D4?logo=windows" alt="Windows">
+  <img src="https://img.shields.io/badge/Linux-X11%20%7C%20Wayland-FCC624?logo=linux&logoColor=black" alt="Linux">
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Intel-000000?logo=apple" alt="macOS">
+  <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white" alt="Android 8.0+">
+  <img src="https://img.shields.io/badge/iOS-16%2B-555555?logo=ios" alt="iOS 16+">
 </p>
 
-AniLot — неофициальный клиент каталога аниме Anixart. В приложении объединены поиск и рекомендации, личные списки, социальные функции, загрузка серий, синхронизация с Shikimori и встроенный видеоплеер.
-
-Проект использует общее ядро на Rust и нативный интерфейс для каждой платформы:
-
-- **Windows, Linux и macOS:** Rust + GPUI.
-- **Android:** Kotlin + Jetpack Compose.
-- **iOS:** Swift + SwiftUI.
-- **Общая логика и воспроизведение:** Rust-крейты; мобильные приложения обращаются к ним через UniFFI.
-
-> **Состояние проекта:** активная разработка. В репозитории есть настольное и мобильные приложения, скрипты платформенной сборки, тесты и GitHub Actions. Успешная сборка CI не заменяет проверку на каждом физическом устройстве и варианте GPU; известные платформенные ограничения перечислены ниже.
-
-AniLot — сторонний проект. Он не является официальным приложением Anixart или Shikimori и не связан с командами этих сервисов.
-
-## Содержание
-
-- [О проекте](#о-проекте)
-- [Возможности](#возможности)
-  - [Главная, каталог и поиск](#главная-каталог-и-поиск)
-  - [Аккаунты, списки и социальные функции](#аккаунты-списки-и-социальные-функции)
-  - [Встроенный видеоплеер](#встроенный-видеоплеер)
-  - [Источники видео и субтитры](#источники-видео-и-субтитры)
-  - [AniSkip](#aniskip)
-  - [Синхронизация с Shikimori](#синхронизация-с-shikimori)
-  - [Загрузка серий](#загрузка-серий)
-  - [Изображения, сеть и кэш](#изображения-сеть-и-кэш)
-  - [Внешний вид и настройки](#внешний-вид-и-настройки)
-- [Платформы](#платформы)
-- [Сборка](#сборка)
-  - [Desktop](#desktop)
-  - [Android](#android)
-  - [iOS](#ios)
-- [Настройка Shikimori](#настройка-shikimori)
-- [Переменные окружения и данные приложения](#переменные-окружения-и-данные-приложения)
-- [Архитектура](#архитектура)
-- [Тестирование и CI](#тестирование-и-ci)
-- [Известные ограничения](#известные-ограничения)
-- [Безопасность и конфиденциальность](#безопасность-и-конфиденциальность)
-- [Лицензия и сторонние компоненты](#лицензия-и-сторонние-компоненты)
+<p align="center">
+  <a href="#-возможности">Возможности</a> ·
+  <a href="#-скачать">Скачать</a> ·
+  <a href="#-сборка-из-исходников">Сборка</a> ·
+  <a href="#-настройка">Настройка</a> ·
+  <a href="#-архитектура">Архитектура</a> ·
+  <a href="docs/README.md">Документация</a>
+</p>
 
 ---
 
-## О проекте
+> [!NOTE]
+> AniLot — сторонний проект. Он не связан с Anixart, Shikimori и другими упомянутыми сервисами. API Anixart неофициальный и может измениться в любой момент.
 
-AniLot состоит из трёх интерфейсных приложений поверх общего слоя логики. Desktop-клиент напрямую использует Rust-крейты ядра и плеера. Android и iOS имеют нативные интерфейсы и обращаются к той же функциональности Rust через UniFFI-мост в <code>platform/ffi</code>. Старый прототип GPUI Mobile не является текущей мобильной реализацией.
+## ✨ Возможности
 
-Основные компоненты:
+<table>
+<tr>
+<td width="50%" valign="top">
 
-| Компонент | Назначение |
+### 🔎 Каталог
+- Главная, рекомендации, подборки и расписание
+- Поиск с историей и случайный релиз
+- Карточка релиза: кадры, похожие и связанные
+- **Коллекции**: общие, свои и избранные, создание и редактирование
+
+</td>
+<td width="50%" valign="top">
+
+### 👥 Аккаунт и общение
+- Списки, избранное, оценки, история
+- Комментарии к релизам, коллекциям и постам ленты
+- Лента, каналы, статьи
+- Профили, друзья и поиск друзей
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### ▶️ Плеер
+- Встроенный libmpv, без WebView
+- Качество до 2160p, дорожки и субтитры
+- AniSkip: пропуск опенингов и эндингов
+- Шейдеры Anime4K, запоминание позиции
+
+</td>
+<td valign="top">
+
+### 📦 Источники и загрузки
+- Озвучки Anixart и внешние каталоги
+- Торренты через TorrServer
+- Очередь загрузок, HLS и AES-128
+- Двусторонний обмен списками с Shikimori
+
+</td>
+</tr>
+</table>
+
+Тёмная и светлая темы, любой цвет акцента (по умолчанию оранжевый `#FF8A1F`), семь основных разделов настроек; на ПК есть отдельный экран торрентов.
+
+### Источники видео
+
+| Группа | Что поддерживается |
 | --- | --- |
-| <code>anilot-core</code> | API Anixart, модели, авторизация, хранилище, определение видеоисточников, загрузки, обработка изображений, AniSkip и Shikimori |
-| <code>anilot-player</code> | Плеер на libmpv, состояние воспроизведения, команды, события, субтитры, выбор качества, шейдеры и сохранение позиции |
-| <code>anilot-app</code> | Desktop-приложение на GPUI и настольный интерфейс плеера |
-| <code>platform/ffi</code> | UniFFI API для нативных приложений и адаптеры нативных видеоповерхностей |
-| <code>platform/android-compose</code> | Android-приложение на Jetpack Compose |
-| <code>platform/ios-swiftui</code> | iOS-приложение на SwiftUI |
+| Плееры Anixart | Kodik, Libria / AniLiberty, Sibnet, Studio MIR, Rutube, VK Video, OK.ru, Mail.ru, Myvi, AllVideo, SovetRomantica, Collaps, Kinescope |
+| Внешние каталоги | AnimeLib, AnimeVost, SameBand, YummyAnime (CVH и Aksor) |
+| Торренты | AniLibria, Rutor, Nyaa; через Prowlarr — RuTracker, Kinozal и другие |
+| Прямые ссылки | HLS, MP4, MKV, WebM, MOV |
 
-Корневой Cargo workspace включает три Rust-крейта в <code>crates/</code>. UniFFI-мост имеет отдельный manifest и собирается отдельно. Android и iOS также являются отдельными нативными проектами.
+Наличие обработчика не гарантирует, что сайт сейчас работает. DRM, SAMPLE-AES и Alloha не поддерживаются. Подробности — в [SOURCES.md](docs/SOURCES.md).
 
-## Возможности
+> [!WARNING]
+> **Торренты включены по умолчанию.** При первом воспроизведении такого источника AniLot на ПК скачивает TorrServer из его официальных релизов и запускает на `127.0.0.1`. Контрольная сумма скачанного файла **пока не проверяется**. BitTorrent делает ваш IP видимым другим участникам раздачи. Отключить торренты: `ANILOT_TORRENTS=0` или «Настройки → Торренты». См. [TORRENTS.md](docs/TORRENTS.md).
 
-### Главная, каталог и поиск
+## 📥 Скачать
 
-- Главный экран с подборками и блоками рекомендаций.
-- Рекомендации, в том числе персональные, если API предоставляет соответствующие данные.
-- Разделы каталога: онгоинги, анонсы, вышедшее, популярное, фильмы и OVA.
-- Расписание выхода серий и случайный релиз.
-- Поиск с пагинацией и локальная история запросов.
-- Карточки релизов с описанием, постером, жанрами, студией, годом, статусом, рейтингом и информацией о сериях.
-- Скриншоты релизов со встроенной галереей.
-- Связанные и похожие релизы.
-- Комментарии, оценки, избранное и видео релиза, если эти данные доступны через сервис.
+Готовые сборки публикуются на странице [**Releases**](https://github.com/vilefex/AniLot-rewrite/releases) по тегам `v*`.
 
-Состав каталога и доступность отдельных блоков зависят от API Anixart.
+| Платформа | Файл | Что учесть |
+| --- | --- | --- |
+| Windows x86_64 | `anilot-windows-x86_64.zip` | `libmpv-2.dll` уже внутри |
+| Linux x86_64 | `anilot-linux-x86_64.tar.gz` | Нужен системный пакет libmpv |
+| macOS Apple Silicon | `anilot-macos-apple-silicon.dmg` | Подпись ad-hoc, без нотаризации |
+| macOS Intel | `anilot-macos-intel.dmg` | То же |
+| Android 8.0+ | `anilot-android-arm64-v8a.apk` | Подходит большинству телефонов; есть `armeabi-v7a`, `x86_64`, `x86` |
+| iOS 16+ | `AniLot.ipa` | **Не подписан**, перед установкой нужна подпись |
 
-### Аккаунты, списки и социальные функции
+<details>
+<summary><b>macOS не открывает приложение</b></summary>
 
-Для личных действий используется аккаунт Anixart. После входа доступны:
+Нажмите на `AniLot.app` правой кнопкой → **Открыть**, либо выполните:
 
-- Статусы списка: смотрю, запланировано, просмотрено, отложено и брошено.
-- Избранное и история просмотра.
-- Оценки и комментарии к релизам.
-- **Коллекции** (desktop, Android, iOS): плитка **Коллекции** на главной открывает список коллекций (все — с сортировкой и поиском, мои, избранные), страницу коллекции с аниме, комментариями (ответы, лайки, спойлеры) и избранным, а также создание, редактирование и удаление своих коллекций. Загрузка обложки коллекции пока не реализована.
-- Отметка отдельной серии или всех серий как просмотренных.
-- Сохранённые аккаунты и восстановление сессии, если сохранённая сессия истекла.
-- Профили со статистикой, списками, оценками, друзьями и заявками в друзья.
-- Лента Anixart: подписки и последние статьи.
-- Каналы, страницы статей, комментарии и голоса за статьи.
+```bash
+xattr -dr com.apple.quarantine /Applications/AniLot.app
+```
+</details>
 
-На телефонах нижняя панель навигации компактнее: профиль, загрузки и настройки находятся во вкладке **Ещё**.
+## 🛠 Сборка из исходников
 
-### Встроенный видеоплеер
-
-По умолчанию используется встроенный плеер AniLot на **libmpv**. Он воспроизводит поддерживаемые потоки внутри приложения — без WebView и HTML5-видеоплеера.
-
-Движок находится в <code>crates/anilot-player</code> и используется всеми платформенными клиентами:
-
-| Платформа | Вывод видео |
-| --- | --- |
-| Windows | Нативное Win32 окно-подложка под прозрачным окном GPUI; libmpv управляет D3D11 output |
-| Linux X11 | Нативное X11 окно-подложка под прозрачным окном GPUI; libmpv управляет X11/EGL output |
-| Linux Wayland | `wl_subsurface` под GPUI; render API libmpv пишет в EGL sink |
-| macOS | Render API libmpv пишет NV12 в IOSurface/CVPixelBuffer; GPUI показывает surface |
-| Android | libmpv выводит видео в нативную <code>SurfaceView</code>, которой управляет Compose PlayerActivity |
-| iOS | libmpv через MPVKit выводит видео в <code>CAMetalLayer</code>, размещённый в SwiftUI |
-
-Встроенный плеер поддерживает:
-
-- Воспроизведение, паузу, перемотку и покадровый просмотр.
-- Скорость воспроизведения, громкость и отключение звука.
-- Выбор аудио-, видео- и субтитровых дорожек.
-- Внешние субтитры, задержку, размер, языковые предпочтения и параметры отображения.
-- Выбор качества, если источник предоставляет несколько вариантов.
-- Сохранение и восстановление позиции просмотра.
-- Автоматический переход к следующей серии и отслеживание порога просмотра.
-- Настраиваемое поведение при ошибках и повторные попытки.
-- Метки AniSkip и автоматический пропуск опенинга, эндинга и рекапа.
-- Встроенные профили GLSL, включая Anime4K, а также пользовательские пути и профили шейдеров.
-- Аппаратное декодирование, если оно поддерживается платформой и используемой сборкой libmpv.
-
-На desktop нет одного общего memory-рендерера для всех ОС. Windows и X11 используют нативное окно-подложку под прозрачным окном GPUI; Wayland — `wl_subsurface` и EGL sink; macOS — IOSurface/CVPixelBuffer в сцене GPUI. Элементы управления рисуются поверх видео. Если native plane не создаётся или отказывает, AniLot переходит на резервный вывод `vo=libmpv` через память. Переменная `ANILOT_SOFTWARE_VIDEO=1` принудительно включает этот fallback. Memory renderer может использовать offscreen OpenGL для GLSL; если OpenGL недоступен, воспроизведение продолжается программно без GLSL. Режимы аппаратного декодирования с `*-copy` нужны там, где кадры приходится передавать через память.
-
-На Android встроенный плеер использует нативную поверхность и содержит реализацию Picture-in-Picture (PiP). Поведение PiP ещё нужно проверять на физических устройствах с разными версиями Android и прошивками производителей. **PiP на iOS не реализован.**
-
-Внешние плееры остаются запасным вариантом или альтернативой по выбору пользователя:
-
-| Платформа | Внешние варианты |
-| --- | --- |
-| Windows / Linux / macOS | mpv, VLC, системное приложение, копирование ссылки |
-| Android | mpv-android, VLC, системный выбор приложения, копирование ссылки |
-| iOS | VLC, Outplayer, nPlayer, системное открытие/меню «Поделиться», копирование ссылки |
-
-Возможности внешних приложений различаются. В частности, AniLot не может получать полное состояние воспроизведения и позицию из каждого внешнего плеера.
-
-Подробное описание реализации и статуса проверок: [docs/PLAYER_ARCHITECTURE.md](docs/PLAYER_ARCHITECTURE.md).
-
-### Источники видео и субтитры
-
-AniLot преобразует страницу источника серии в прямые ссылки на медиафайлы и варианты качества, если это позволяет провайдер. В коде предусмотрены обработчики:
-
-- **Kodik** — разбор страницы плеера и извлечение потоков.
-- **Libria / AniLiberty** — получение ссылок через API и страницу плеера, несколько адресов сервиса.
-- **Sibnet** — извлечение ссылки встроенного видео.
-- **Studio MIR (TSM), Rutube, VK Видео, OK.ru, Mail.ru, Myvi, AllVideo, SovetRomantica, Collaps, Kinescope, Aksor, CVH** — отдельные обработчики в `providers.rs`.
-- **Другие провайдеры** — поиск прямых медиа-ссылок и распространённых форматов конфигурации плееров.
-- **Прямые файлы и HLS** — ссылки MP4, WebM и HLS-плейлисты, включая варианты качества, если они предоставлены.
-
-**Дополнительные каталоги.** К озвучкам и источникам Anixart автоматически добавляются **AnimeLib**, **AnimeVost**, **SameBand** и **YummyAnime** (CVH, Aksor): они появляются в тех же списках на десктопе, Android и iOS. Alloha не поддерживается — он отдаёт поток только внутри браузера. Подробности и отключение (`ANILOT_EXTERNAL_SOURCES=0`) — в [docs/SOURCES.md](docs/SOURCES.md).
-
-Некоторым источникам нужны HTTP-заголовки, например <code>Referer</code> или <code>User-Agent</code>. AniLot передаёт требуемые заголовки встроенному плееру и поддерживаемым интеграциям внешних плееров.
-
-Поиск субтитров выполняется в HTML-элементах <code>&lt;track&gt;</code> и распространённых конфигурациях PlayerJS / JSON. Парсер поддерживает SubRip (<code>.srt</code>), WebVTT (<code>.vtt</code>) и ASS/SSA (<code>.ass</code>, <code>.ssa</code>). Доступность конкретных потоков, языков субтитров и вариантов качества зависит от источника и может меняться.
-
-### Торренты
-
-[](#torrents)
-
-К озвучкам и источникам серии добавляются раздачи с **AniLibria, Rutor, Nyaa** и (через Prowlarr) **RuTracker, Kinozal** и других индексаторов. Для каждой серии выбирается лучшая раздача: сначала по разрешению, затем по битрейту и источнику (Remux, BD, WEB-DL…), и только потом по числу раздающих; до трёх раздач хранятся на случай, если первая не отвечает. Воспроизведение идёт через **TorrServer**: собственный экземпляр скачивается из официальных релизов при первом запуске торрента, слушает только `127.0.0.1` и настраивается на максимальный битрейт (кэш 1 ГБ, упреждающее чтение 95 %); можно указать и свой сервер. Подробности и настройки — в [docs/TORRENTS.md](docs/TORRENTS.md). Kodik дополнительно получает скрытое качество 1080p, которое добавляется после проверки манифеста.
-
-### AniSkip
-
-AniSkip предоставляет временные интервалы опенингов, эндингов и рекапов для поддерживаемых серий.
-
-У релиза Anixart и AniSkip разные идентификаторы. Поэтому AniLot сопоставляет релиз с записью Shikimori, получает MyAnimeList (MAL) ID и затем обращается к API AniSkip. При сопоставлении учитываются названия, год выхода и количество серий; неоднозначный вариант не выбирается случайным образом. Найденные MAL ID и метки сохраняются в локальном кэше.
-
-Встроенный плеер использует эти интервалы для автоматического пропуска. Возможности внешних плееров зависят от их интеграции: desktop mpv получает Lua-скрипт AniLot, другие приложения могут поддерживать только стартовую позицию или вообще не передавать AniLot события воспроизведения.
-
-### Синхронизация с Shikimori
-
-Поддерживается импорт и экспорт информации о списках между Anixart и Shikimori:
-
-- **Импорт:** чтение публичного списка Shikimori по нику. OAuth Shikimori для публичного списка не требуется.
-- **Экспорт:** авторизация Shikimori через OAuth2 и заданные Client ID / Client Secret.
-- **Прогресс:** при включённой настройке вместе со статусами синхронизируется количество просмотренных серий.
-- **Сопоставление:** для уменьшения количества ошибочных совпадений учитываются названия, год, количество серий и MAL ID.
-- **Отчёт:** интерфейс показывает ход операции и итоговый отчёт.
-
-Перед синхронизацией нужно войти в Anixart. Для экспорта также требуется подключённый аккаунт Shikimori.
-
-### Загрузка серий
-
-Серии можно добавлять в очередь со страницы релиза. Менеджер загрузок поддерживает:
-
-- Фоновую очередь, не блокирующую интерфейс.
-- До **двух параллельных загрузок серий**.
-- До **четырёх параллельных обработчиков** HLS-сегментов внутри одной загрузки.
-- Отображение прогресса, отмену и повтор неудачных заданий.
-- Группировку загруженных серий по названию релиза.
-- Качество загрузки: спрашивать при каждой загрузке (в списке только те качества, что есть у серии) или постоянное — от 2160p (4K) до 360p / «Авто».
-- Скачанные файлы открываются плеером, который выбран в системе по умолчанию для видео (на iOS — системное меню «Открыть в…»); при желании можно использовать плеер из настроек AniLot.
-
-Загрузчик поддерживает прямые файлы MP4/WebM и HLS-плейлисты. Прерванную загрузку прямого файла можно продолжить через HTTP-запросы <code>Range</code>, если сервер это поддерживает. HLS-сегменты повторно загружаются при сбоях и собираются в локальный файл. HLS с AES-128 расшифровывается во время загрузки. Плейлисты fMP4 сохраняются с расширением MP4, MPEG-TS — с расширением TS.
-
-**DRM и HLS SAMPLE-AES не поддерживаются.** Ссылка провайдера также может истечь или стать недоступной во время загрузки.
-
-### Изображения, сеть и кэш
-
-Для изображений используется отдельный путь запросов: медленный CDN постеров не должен без необходимости задерживать запросы к API или вход в аккаунт.
-
-Последовательность резервной загрузки изображений включает:
-
-1. Преобразование старых HTTP- и protocol-relative-ссылок в HTTPS.
-2. Повтор с альтернативным профилем запроса.
-3. Повтор исходного HTTP-адреса, если HTTPS-адрес не работает.
-4. Использование настроенного прокси и встроенных публичных прокси, если включён proxy fallback.
-5. Проверку и декодирование ответа перед сохранением в кэш.
-6. Уменьшение постеров перед сохранением миниатюр.
-
-Максимальная сторона миниатюры — 560 пикселей. Кэш изображений можно очистить в настройках. Для собственного прокси используется шаблон URL с заполнителем <code>{url}</code>.
-
-Клиент API Anixart проверяет доступные зеркала, запоминает отвечающий адрес и может попробовать другое зеркало после ошибки соединения. Для API, изображений и больших загрузок используются отдельные HTTP-агенты с разными правилами таймаутов.
-
-### Внешний вид и настройки
-
-- Тёмная и светлая темы.
-- Любой акцентный цвет (палитра или HEX); по умолчанию используется оранжевый. Цвет текста на акценте переключается между тёмным и белым автоматически.
-- Настройки сгруппированы в семь разделов на всех платформах: Аккаунт, Внешний вид, Воспроизведение, Загрузки, Сеть и кэш, Shikimori, О приложении и обновления.
-- Выбор встроенного или внешнего видеоплеера.
-- Предпочитаемое качество (до 2160p) и скорость воспроизведения.
-- Настройки аудио и субтитров.
-- AniSkip, автоматический пропуск и автоматическое включение следующей серии.
-- Сохранение позиции и отметка просмотра.
-- Настройки сети и прокси изображений.
-- Очистка кэша.
-- Данные Shikimori и параметры синхронизации.
-- Необязательная проверка GitHub Releases на обновления.
-
-## Платформы
-
-| Платформа | Интерфейс | Архитектура / цель | Результат сборки |
-| --- | --- | --- | --- |
-| Windows | GPUI | x86_64 | Desktop ZIP с <code>anilot.exe</code> и <code>libmpv-2.dll</code> |
-| Linux | GPUI | x86_64 | Desktop TAR.GZ; требуется системная libmpv |
-| macOS | GPUI | Apple Silicon (arm64) и Intel (x86_64) | Два образа <code>.dmg</code> с <code>AniLot.app</code>; libmpv и её зависимости внутри |
-| Android | Jetpack Compose | ARM <code>arm64-v8a</code> / <code>armeabi-v7a</code>, x86 <code>x86_64</code> / <code>x86</code>; min SDK 26 | Подписанный release APK под каждый ABI |
-| iOS | SwiftUI | ARM64; iOS 16.0+ | Неподписанный IPA |
-
-CI собирает два отдельных образа macOS: <code>anilot-macos-apple-silicon.dmg</code> (arm64) и <code>anilot-macos-intel.dmg</code> (x86_64). Приложение подписано ad-hoc (без Apple Developer ID), поэтому при первом запуске нужно открыть его через ПКМ → «Открыть». Локальные desktop-сборки используют целевую архитектуру установленного Rust toolchain.
-
-Для Android и iOS предусмотрены отдельные задания сборки в общем CI workflow. Состояние запусков можно смотреть на странице [Actions](https://github.com/vilefex/AniLot-rewrite/actions).
-
-## Сборка
-
-### Требования
-
-- Стабильный Rust toolchain и Cargo.
-- Git.
-- Компиляторы, SDK и системные зависимости для целевой платформы.
-- Доступ к сети для загрузки Rust-крейтов и зафиксированных медиазависимостей.
-
-Корневой workspace содержит <code>anilot-core</code>, <code>anilot-player</code> и <code>anilot-app</code>. Мобильный UniFFI-мост и нативные проекты собираются отдельно.
-
-Клонировать репозиторий:
-
-~~~bash
+```bash
 git clone https://github.com/vilefex/AniLot-rewrite.git
 cd AniLot-rewrite
-~~~
+cargo run --release -p anilot-app   # desktop
+```
 
-### Desktop
+<details>
+<summary><b>🐧 Linux</b></summary>
 
-#### Linux
+Ubuntu 24.04:
 
-Установите системные библиотеки GPUI и runtime-библиотеку libmpv. Набор зависимостей CI для Ubuntu 24.04:
-
-~~~bash
-sudo apt update
-sudo apt install -y \
+```bash
+sudo apt-get install -y --no-install-recommends \
   libmpv2 libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
   libxcb1-dev libx11-xcb-dev libvulkan-dev libfontconfig-dev \
   libasound2-dev libssl-dev pkg-config clang cmake
-~~~
-
-Сборка и запуск:
-
-~~~bash
 cargo build --release -p anilot-app
-cargo run --release -p anilot-app
-~~~
+```
+</details>
 
-В Linux-архив libmpv не включена. Установите совместимую runtime-библиотеку libmpv из репозиториев своего дистрибутива.
+<details>
+<summary><b>🪟 Windows</b></summary>
 
-#### Windows
+Нужны Rust stable (MSVC), Visual Studio Build Tools с C++ и Windows SDK.
 
-Установите:
-
-- Rust stable с MSVC toolchain.
-- Visual Studio Build Tools с компонентами C++.
-- Windows SDK.
-
-Соберите приложение:
-
-~~~powershell
+```powershell
 cargo build --release -p anilot-app
-~~~
+```
 
-Исполняемый файл появится в <code>target/release/anilot.exe</code>. Приложение динамически загружает <code>libmpv-2.dll</code>. CI ZIP содержит DLL рядом с исполняемым файлом; для локальной сборки также потребуется совместимая LGPL-сборка libmpv DLL.
+Положите совместимую LGPL-сборку `libmpv-2.dll` рядом с `target\release\anilot.exe`.
+</details>
 
-#### macOS
+<details>
+<summary><b>🍎 macOS</b></summary>
 
-Установите Xcode Command Line Tools и libmpv:
-
-~~~bash
+```bash
 xcode-select --install
-brew install mpv
-~~~
-
-Сборка и запуск:
-
-~~~bash
+brew install mpv dylibbundler
 cargo build --release -p anilot-app
-cargo run --release -p anilot-app
-~~~
+bash scripts/package-macos-dmg.sh target/release/anilot AniLot.dmg
+```
+</details>
 
-Образы CI для macOS (<code>.dmg</code>, Apple Silicon и Intel) содержат <code>AniLot.app</code>, в <code>Contents/Frameworks</code> которой лежат libmpv и её зависимости из Homebrew. Локальная сборка: <code>brew install mpv dylibbundler</code>, <code>cargo build --release -p anilot-app</code>, затем <code>bash scripts/package-macos-dmg.sh target/release/anilot AniLot.dmg</code>.
+<details>
+<summary><b>🤖 Android</b></summary>
 
-### Android
+Нужны JDK 17, Gradle 8.9, Android Platform 34, Build Tools 34.0.0, NDK 26.1.10909125, Rust, `cargo-ndk`, Ninja, NASM, Meson 1.3+, Autoconf, Automake, Libtool.
 
-Актуальное Android-приложение находится в <code>platform/android-compose</code> и использует **Jetpack Compose**. Оно подключает Rust-ядро через <code>platform/ffi</code> и содержит встроенный плеер libmpv.
-
-Необходимые инструменты:
-
-- Android SDK и Android NDK.
-- Android Platform 34 и Build Tools 34.0.0 (как в CI).
-- Android NDK 26.1.10909125 (версия CI).
-- JDK 17.
-- Gradle 8.9.
-- Rust stable и target <code>aarch64-linux-android</code>.
-- <code>cargo-ndk</code>, Ninja, NASM, Meson 1.3 или новее, Autoconf, Automake и Libtool.
-
-Установите Rust target и cargo-ndk:
-
-~~~bash
+```bash
 rustup target add aarch64-linux-android
 cargo install cargo-ndk --locked
-~~~
-
-Укажите пути SDK/NDK и запустите скрипт сборки. Версию NDK следует изменить, если локальная установка отличается:
-
-~~~bash
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
 bash scripts/build-android-compose.sh
-~~~
+```
 
-Скрипт генерирует Kotlin UniFFI bindings, собирает зафиксированные зависимости libmpv для Android и шейдеры Anime4K, компилирует Rust FFI-библиотеку и запускает Gradle. NDK для Rust FFI и NDK внутри pinned mpv-android build scripts могут отличаться; скрипт проверяет, что в APK попала подходящая <code>libc++_shared.so</code> с требуемыми символами libmpv.
+`ANDROID_ABI` выбирает архитектуру (по умолчанию `arm64-v8a`), `ANDROID_BUILD=debug` собирает отладочный APK. Результат: `platform/android-compose/app/build/outputs/apk/release/app-release.apk`. Подпись — в [RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md).
+</details>
 
-ABI выбирается переменной <code>ANDROID_ABI</code> (по умолчанию <code>arm64-v8a</code>, также <code>armeabi-v7a</code>, <code>x86_64</code>, <code>x86</code>); один запуск — один APK под этот ABI. <code>ANDROID_BUILD=debug</code> собирает debug APK вместо release.
+<details>
+<summary><b>📱 iOS</b></summary>
 
-Результат:
+Только на macOS с Xcode 15+.
 
-<code>platform/android-compose/app/build/outputs/apk/release/app-release.apk</code>
-
-Release APK подписывается ключом из <code>ANILOT_KEYSTORE</code>, <code>ANILOT_KEYSTORE_PASSWORD</code>, <code>ANILOT_KEY_ALIAS</code>, <code>ANILOT_KEY_PASSWORD</code>; без них локальная сборка подписывается отладочным ключом Android. См. [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md).
-
-### iOS
-
-Актуальное iOS-приложение находится в <code>platform/ios-swiftui</code> и использует **SwiftUI**. Rust подключается через UniFFI, а для встроенного плеера используется MPVKit/libmpv.
-
-Необходимые инструменты:
-
-- macOS с Xcode 15 или новее.
-- Xcode Command Line Tools.
-- Rust stable и target <code>aarch64-apple-ios</code>.
-- XcodeGen.
-- CMake, Meson, Ninja, NASM и pkg-config для сборки медиазависимостей.
-
-Установите Rust target и XcodeGen:
-
-~~~bash
+```bash
 rustup target add aarch64-apple-ios
 brew install xcodegen cmake meson ninja nasm pkg-config
-~~~
-
-Запустите сборку:
-
-~~~bash
 bash scripts/build-ios-swiftui.sh
-~~~
+```
 
-Скрипт генерирует Swift UniFFI bindings, собирает статическую Rust-библиотеку, MPVKit/libmpv и шейдеры, генерирует Xcode-проект и упаковывает приложение. <code>WITH_SIM=1</code> включает дополнительный simulator slice в поддерживаемом локальном сценарии; стандартный CI IPA — arm64 для устройства.
+Результат: неподписанный `platform/ios-swiftui/AniLot.ipa`. `WITH_SIM=1` добавляет сборку для симулятора.
+</details>
 
-Результат:
+## ⚙ Настройка
 
-<code>platform/ios-swiftui/AniLot.ipa</code>
+### Shikimori
 
-Созданный IPA **не подписан**. Для обычной установки на устройство его нужно подписать подходящим сертификатом и provisioning profile. В активном SwiftUI-проекте минимальная версия iOS — 16.0.
-
-## Настройка Shikimori
-
-Для экспорта данных списка Anixart в Shikimori:
-
-1. Создайте OAuth-приложение на [странице OAuth-приложений Shikimori](https://shikimori.io/oauth/applications). Назовите его **AniLot** (Shikimori требует, чтобы `User-Agent` совпадал с названием приложения).
-2. Откройте **Настройки → Shikimori** в AniLot и нажмите **Копировать оба адреса**. Вставьте скопированный текст в поле **Redirect URI** приложения — по одному адресу на строку:
-
-   ```
+1. Создайте OAuth-приложение на [shikimori.io/oauth/applications](https://shikimori.io/oauth/applications) с именем **AniLot**.
+2. В поле **Redirect URI** укажите оба адреса, каждый с новой строки:
+   ```text
    http://127.0.0.1:53682/callback
    anilot://shikimori
    ```
+3. Вставьте Client ID в «Настройки → Shikimori» (Client Secret — только если Shikimori его выдал).
+4. Нажмите **Войти через Shikimori**.
 
-   Первый адрес использует desktop-клиент (AniLot принимает код встроенным локальным сервером), второй — Android и iOS (ссылка открывает приложение). Если вписать оба, один Client ID работает на всех устройствах. Старый адрес `urn:ietf:wg:oauth:2.0:oob` больше не используется: Shikimori теперь требует точный Redirect URI.
-3. Скопируйте Client ID в AniLot. Client Secret нужен, только если Shikimori его показал; у публичного приложения поле оставьте пустым.
-4. Нажмите **Войти через Shikimori** и подтвердите доступ в браузере. AniLot завершит вход сам (используются PKCE S256 и `state`).
-5. Если браузер не вернулся в AniLot, скопируйте адрес из адресной строки (или код со страницы) и вставьте в поле кода.
+Импорт публичного списка по нику работает без OAuth. Для любой синхронизации нужен вход в Anixart.
 
-Для **импорта публичного списка** достаточно указать ник Shikimori и запустить импорт; OAuth для чтения публичных данных не требуется. Вход в Anixart всё равно необходим.
+### Переменные окружения и данные
 
-Для **экспорта списка** сначала подключите аккаунт Shikimori. Настройка синхронизации прогресса определяет, будет ли вместе со статусами экспортироваться количество просмотренных серий.
+Полный список переменных, расположение файлов и диагностика — в [CONFIGURATION.md](docs/CONFIGURATION.md).
 
-## Переменные окружения и данные приложения
-
-### Переменные окружения
-
-| Переменная | Назначение |
+| Система | Каталог данных |
 | --- | --- |
-| <code>ANILOT_UPDATE_REPO</code> | GitHub-репозиторий в формате <code>owner/name</code>, задаваемый при сборке для проверки последнего GitHub Release |
-| <code>ANILOT_IMAGE_PROXY</code> | Шаблон URL собственного прокси изображений; в нём используется заполнитель <code>{url}</code> |
-| <code>ANILOT_DATA_DIR</code> | Переопределяет каталог данных приложения |
-| <code>ANILOT_SHIKIMORI_BASE</code> | Адрес зеркала/основы Shikimori, который проверяется до встроенного списка адресов |
-| <code>ANILOT_EXTERNAL_SOURCES=0</code> | Отключает добавление источников AnimeLib, AnimeVost, SameBand и YummyAnime к списку серий Anixart |
-| <code>ANILOT_TORRENTS=0</code> | Полностью отключает торрент-источники |
-| <code>ANILOT_TORRSERVER_URL</code> | Адрес TorrServer (по умолчанию собственный на 127.0.0.1:8090) |
-| <code>ANILOT_PROWLARR_URL</code>, <code>ANILOT_PROWLARR_KEY</code> | Адрес и ключ API Prowlarr (RuTracker, Kinozal и другие индексаторы) |
-| <code>ANILOT_LIBMPV_DIR</code> | Дополнительный каталог для поиска динамической библиотеки libmpv |
-| <code>ANILOT_SOFTWARE_VIDEO=1</code> | Отключает desktop native video planes и принудительно включает memory video fallback |
-| <code>ANILOT_X11_UNDERLAY</code> | Режим подложки видео на X11: <code>managed</code> (обычное окно под приложением; автоматически в Mutter/GNOME) или <code>override</code> (override-redirect окно) |
+| Linux | `$XDG_DATA_HOME/anilot` или `~/.local/share/anilot` |
+| Windows | `%APPDATA%\AniLot` |
+| macOS | `~/Library/Application Support/AniLot` |
+| Android / iOS | Приватный каталог приложения |
 
-Проверка обновлений включается при сборке через <code>ANILOT_UPDATE_REPO</code>. Пример:
+## 🧩 Архитектура
 
-~~~bash
-ANILOT_UPDATE_REPO=vilefex/AniLot-rewrite cargo build --release -p anilot-app
-~~~
+```mermaid
+flowchart TD
+    D["🖥 Desktop · GPUI<br/>anilot-app"] --> C["anilot-core<br/>API, источники, загрузки"]
+    D --> P["anilot-player<br/>libmpv"]
+    A["🤖 Android · Compose"] --> F["platform/ffi<br/>UniFFI"]
+    I["📱 iOS · SwiftUI"] --> F
+    F --> C
+    F --> P
+    P --> C
+```
 
-GitHub Actions автоматически задаёт переменную равной текущему репозиторию. Проверка сообщает о новом GitHub Release и открывает ссылку на подходящий файл; приложение **не скачивает и не устанавливает обновления автоматически**. Раздел обновлений скрыт, если репозиторий обновлений не был задан при сборке.
+```text
+crates/anilot-core      Anixart API, источники, торренты, загрузки, Shikimori
+crates/anilot-player    движок libmpv и нативный вывод видео
+crates/anilot-app       настольный интерфейс GPUI
+platform/ffi            мост UniFFI (отдельный Cargo workspace)
+platform/android-compose, platform/ios-swiftui
+scripts/                сборка и упаковка
+docs/                   техническая документация
+```
 
-### Локальные данные
+## ✅ Тесты и CI
 
-Настройки, данные аккаунта и сессии, кэш метаданных, позиции просмотра, записи загрузок и другие локальные данные хранятся в каталоге приложения.
-
-Расположение по умолчанию:
-
-| Система | Каталог |
-| --- | --- |
-| Linux | <code>$XDG_DATA_HOME/anilot</code> или <code>~/.local/share/anilot</code> |
-| Windows | <code>%APPDATA%\AniLot</code> |
-| macOS | <code>~/Library/Application Support/AniLot</code> |
-| Android / iOS | Приватный каталог данных приложения |
-
-Основной файл хранилища — <code>store.json</code>. Ключ шифрования сохранённого пароля Anixart хранится отдельно в файле <code>secret.key</code> в том же приватном каталоге данных.
-
-## Архитектура
-
-### Структура репозитория
-
-~~~text
-AniLot-rewrite/
-├── Cargo.toml / Cargo.lock
-├── crates/
-│   ├── anilot-core/          # API Anixart, sources, storage and integrations
-│   ├── anilot-player/        # движок libmpv и нативные видеоплоскости
-│   └── anilot-app/           # desktop-приложение GPUI
-├── platform/
-│   ├── ffi/                  # отдельный UniFFI workspace и native surface bridges
-│   ├── android-compose/      # Android-приложение Jetpack Compose
-│   └── ios-swiftui/          # iOS-приложение SwiftUI
-├── scripts/
-│   ├── build-android-compose.sh
-│   ├── build-ios-swiftui.sh
-│   └── build-mpv/            # скрипты pinned media dependencies
-├── docs/                     # архитектура, плеер, mobile, sources, routes и лицензии
-├── assets/
-└── .github/workflows/ci.yml
-~~~
-
-В этом дереве указаны активные проекты. Прежние пути <code>platform/android</code>, <code>platform/ios</code> и <code>platform/mobile</code> от GPUI Mobile prototype отсутствуют в текущем <code>main</code>; не используйте их в инструкциях по сборке.
-
-### Rust-ядро: <code>anilot-core</code>
-
-Ядро не зависит от UI-фреймворка. Его модули отвечают за:
-
-| Модуль | Назначение |
-| --- | --- |
-| <code>anixart/</code> | Клиент API Anixart, авторизация, обработка эндпоинтов и модели ответов |
-| <code>http.rs</code> | HTTP-клиенты с разными таймаутами и повторами для API, изображений и загрузок |
-| <code>sources.rs</code> | Разбор страниц источников и получение прямых медиа-ссылок |
-| <code>hls.rs</code> | Разбор HLS-плейлистов и вариантов качества |
-| <code>subtitles.rs</code> | Поиск и разбор субтитров |
-| <code>download.rs</code> | Логика загрузок, докачка файлов и сборка HLS |
-| <code>images.rs</code> | Нормализация ссылок изображений, резервные запросы, проверка, уменьшение и подготовка к кэшированию |
-| <code>aniskip.rs</code> | Сопоставление Shikimori/MAL, запрос AniSkip и кэширование меток |
-| <code>shikimori.rs</code> | OAuth2 и синхронизация списков/прогресса |
-| <code>titlematch.rs</code> | Осторожное сопоставление релизов с записями Shikimori |
-| <code>crypto.rs</code> | AES-256-GCM для сохранённых учётных данных |
-| <code>storage.rs</code> | Локальное JSON-хранилище и пакетная атомарная запись |
-| <code>settings.rs</code> | Настройки приложения, состояние списков и параметры воспроизведения |
-| <code>update.rs</code> | Проверка GitHub Releases |
-
-### Плеер: <code>anilot-player</code>
-
-Этот крейт содержит общее состояние воспроизведения и интеграцию с libmpv: публичный контроллер, последовательную очередь команд, event loop, backend, модель сессии, настройки, шейдеры, нативные desktop-плоскости и memory fallback.
-
-Desktop-вывод зависит от платформы: Win32/X11 underlay, Wayland <code>wl_subsurface</code> + EGL sink или macOS IOSurface/CVPixelBuffer в сцене GPUI. <code>ANILOT_SOFTWARE_VIDEO=1</code> принудительно включает memory fallback. На Android и iOS <code>platform/ffi</code> предоставляет <code>PlayerHandle</code> и управляет жизненным циклом native surface. Android передаёт <code>Surface</code> через JNI, iOS — <code>CAMetalLayer</code> через C-мост. Нативные указатели не передаются как обычные значения UniFFI.
-
-### Мобильный нативный мост
-
-<code>platform/ffi</code> экспортирует функции ядра для Kotlin и Swift через генерируемые UniFFI bindings. Эти bindings создаются во время платформенной сборки и не хранятся в git.
-
-Методы Engine синхронны на границе FFI. Android- и iOS-клиенты выполняют сетевые и блокирующие операции в фоновых контекстах, а не в UI-потоке.
-
-Дополнительные документы:
-
-- [Индекс всей документации](docs/README.md)
-- [Общая архитектура и состояние репозитория](docs/ARCHITECTURE.md)
-- [Архитектура плеера и статус проверок](docs/PLAYER_ARCHITECTURE.md)
-- [Desktop-видеоплоскости без CPU-копий](docs/ZERO_COPY.md)
-- [План проверки на оборудовании](docs/HARDWARE_TEST_PLAN.md)
-- [Нативные мобильные клиенты](docs/NATIVE_MOBILE.md)
-- [Видеоисточники и работа резолверов](docs/SOURCES.md)
-- [Таблица маршрутов Anixart](docs/ANIXART_ROUTES.md)
-- [Структура страницы релиза](docs/RELEASE_PAGE.md)
-- [Сторонние компоненты и лицензии](docs/THIRD_PARTY.md)
-
-## Тестирование и CI
-
-### Локальные тесты
-
-Тесты ядра:
-
-~~~bash
+```bash
 cargo test -p anilot-core
-~~~
-
-Тесты плеера с тестовым backend:
-
-~~~bash
 cargo test -p anilot-player --features testing
-~~~
-
-Тесты UniFFI-моста:
-
-~~~bash
 cargo test --manifest-path platform/ffi/Cargo.toml
-~~~
+```
 
-Проверка desktop-приложения и FFI-моста:
+CI собирает все платформы. Релиз по тегу `vMAJOR.MINOR.PATCH[-suffix]` публикуется, только если успешны **все** задания и на месте все артефакты, включая Android и iOS. Зелёный CI не заменяет проверку на реальных устройствах и GPU — см. [HARDWARE_TEST_PLAN.md](docs/HARDWARE_TEST_PLAN.md).
 
-~~~bash
-cargo check -p anilot-app --all-targets
-cargo check --manifest-path platform/ffi/Cargo.toml
-cargo check --manifest-path platform/ffi/Cargo.toml --features android
-~~~
+## 🚧 Известные ограничения
 
-Smoke test настоящей libmpv требует установленную совместимую библиотеку. В CI он запускается с переменной окружения:
+- Сторонние API и плееры могут меняться и переставать работать.
+- TorrServer скачивается без проверки SHA-256.
+- Настроек торрентов на Android и iOS нет. На iOS встроенный запуск TorrServer не поддерживается; на Android запуск скачанного файла может блокировать система.
+- iOS PiP не реализован; Android PiP не проверен на широком наборе устройств.
+- Обложку коллекции загрузить пока нельзя.
+- Нет универсального APK и AAB; 32-битные ABI тестировались меньше.
+- Обновления только проверяются — приложение их не устанавливает.
 
-~~~bash
-ANILOT_LIBMPV_TEST=1 cargo test -p anilot-player --test libmpv_smoke -- --ignored --nocapture --test-threads=1
-~~~
+## 🔐 Безопасность
 
-В ядре также есть отключённые по умолчанию live-тесты. Они обращаются к реальным внешним сервисам и могут завершаться ошибкой, если провайдер недоступен, изменил API или ограничивает анонимный доступ. Запускайте их явно, только если действительно хотите выполнить сетевые запросы:
+Пароли Anixart шифруются AES-256-GCM, но ключ `secret.key` лежит в том же каталоге, что и `store.json`. Не передавайте эти файлы никому. Подробнее — [SECURITY.md](SECURITY.md).
 
-~~~bash
-cargo test -p anilot-core --test live -- --ignored --nocapture
-~~~
+## 🤝 Участие в проекте
 
-### GitHub Actions
+См. [CONTRIBUTING.md](CONTRIBUTING.md). История изменений — [CHANGELOG.md](CHANGELOG.md).
 
-Workflow <code>.github/workflows/ci.yml</code> запускается при push в <code>main</code>/<code>master</code>, создании pull request, ручном запуске и публикации тега версии.
+## 📄 Лицензия
 
-| Задание | Проверки / результат |
-| --- | --- |
-| Core | Тесты ядра, плеера и FFI; compile checks desktop-приложения и FFI; smoke test настоящей libmpv на Linux |
-| Windows | Desktop-сборка, smoke test настоящей libmpv и ZIP-архив |
-| Linux | Desktop-сборка, smoke test настоящей libmpv и TAR.GZ-архив |
-| macOS (Apple Silicon, Intel) | Desktop-сборка, smoke test настоящей libmpv, <code>.app</code> с libmpv внутри, пакет <code>.dmg</code> и его проверки |
-| Android (arm64-v8a, armeabi-v7a, x86_64, x86) | Отдельное задание на каждый ABI: подписанный release APK, проверки подписи/выравнивания и содержимого APK/нативных библиотек |
-| iOS | Сборка неподписанного SwiftUI IPA и проверки приложения, архитектуры, libmpv и шейдеров |
-| Release | Публикация артефактов сборки для тегов версий |
-
-Desktop-архивы содержат приложение, README, лицензию MIT и уведомления о сторонних компонентах. В Windows-архив включается <code>libmpv-2.dll</code>. Linux и macOS используют системную runtime-библиотеку libmpv.
-
-Android и iOS собираются отдельными заданиями, но оба job имеют `continue-on-error: true`; сбой мобильной сборки не блокирует desktop release. Для публикации требуются успешные core и desktop jobs, а мобильные артефакты прикладываются только при их наличии.
-
-На момент обновления документации [CI run #47908597426](https://github.com/vilefex/AniLot-rewrite/actions/runs/47908597426) для source SHA `b436745012de80a53f48620343f60f9db8210ec5` успешно завершил core, Windows, Linux, macOS, Android и iOS jobs. Release job был пропущен: это push, а не version tag. Это только результат конкретного запуска.
-
-Real-libmpv smoke tests проверяют memory video output; они не проверяют визуально native planes в GPUI на реальном GPU. Компиляция CI и smoke-тесты не равны ручной проверке на каждой видеокарте, прошивке Android и модели iPhone. Различия между FakeMpv, smoke tests и проверками на физических устройствах описаны в документе об архитектуре плеера.
-
-## Известные ограничения
-
-- API Anixart неофициальный и может измениться без предупреждения.
-- Страницы провайдеров и ссылки на потоки могут измениться, истечь или начать требовать другие заголовки. Источник, который работает сегодня, позже может перестать открываться.
-- Варианты качества и доступность субтитров зависят от выбранного провайдера.
-- DRM-защищённые потоки и загрузка HLS SAMPLE-AES не поддерживаются.
-- CI собирает по одному подписанному APK на каждый ABI (<code>arm64-v8a</code>, <code>armeabi-v7a</code>, <code>x86_64</code>, <code>x86</code>); универсального APK и пакета AAB для Google Play нет. Без секретов подписи используется временный ключ (см. [docs/RELEASE_SIGNING.md](docs/RELEASE_SIGNING.md)).
-- 32-битные ABI Android (<code>armeabi-v7a</code>, <code>x86</code>) собираются теми же скриптами, но проверены на устройствах меньше.
-- iOS-артефакт CI — неподписанный IPA; перед установкой на устройство потребуется подпись.
-- PiP на Android реализован в коде, но требует проверки на реальных устройствах и разных версиях Android.
-- PiP на iOS не реализован.
-- При отказе desktop native video plane воспроизведение переходит на memory fallback; GLSL-шейдеры в нём требуют рабочего offscreen OpenGL renderer. Если OpenGL недоступен, видео продолжает воспроизводиться без GLSL.
-- Образы macOS <code>.dmg</code> подписаны ad-hoc и не нотаризованы; при первом запуске Gatekeeper просит подтверждение.
-- Внешние плееры различаются по поддержке заголовков, субтитров, передачи позиции, событий отметки просмотра и автоматического перехода к следующей серии.
-- Для мобильных проектов и сборки медиазависимостей нужны соответствующие нативные SDK; их нельзя собрать на любой ОС без дополнительной среды.
-
-## Безопасность и конфиденциальность
-
-AniLot хранит данные приложения локально и отправляет сетевые запросы в Anixart, Shikimori, AniSkip, GitHub (если включена проверка обновлений), а также выбранным поставщикам изображений и видео.
-
-Сохранённые пароли Anixart шифруются с помощью **AES-256-GCM**. Для каждой записи используется новый случайный nonce. Случайный ключ шифрования хранится отдельно в файле <code>secret.key</code> рядом с <code>store.json</code>; в Unix он создаётся с правами только для владельца, если это поддерживается системой. Старые записи паролей в прежнем формате обфускации мигрируют при чтении.
-
-Это защита данных на диске, а не от вредоносной программы или процесса, который может прочитать весь каталог данных приложения: ключ хранится в том же приватном каталоге. Для более надёжной изоляции нужен системный Keychain/Keystore. Данные OAuth Shikimori и токены также хранятся локально. Не публикуйте <code>store.json</code>, <code>secret.key</code>, резервные копии каталога данных приложения или диагностические файлы, в которых могут оказаться данные аккаунта.
-
-## Лицензия и сторонние компоненты
-
-Исходный код AniLot распространяется по лицензии **MIT**. Полный текст находится в [LICENSE](LICENSE).
-
-У видеодвижка и его зависимостей собственные лицензии и требования к распространению. Зафиксированные версии медиазависимостей, параметры сборки и уведомления перечислены в [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md). Скрипты сборки рассчитаны на LGPL-совместимые варианты mpv/FFmpeg; iOS-приложение статически линкует MPVKit, что создаёт дополнительные требования LGPL к перелинковке и распространению. Перед распространением бинарных сборок ознакомьтесь с уведомлением о стороннем ПО.
-
-Значки интерфейса взяты из [Lucide](https://lucide.dev) и распространяются по лицензии ISC; см. [уведомление о значках](crates/anilot-app/assets/icons/LICENSE.txt).
-
-Полезные ссылки:
-
-- [Репозиторий AniLot](https://github.com/vilefex/AniLot-rewrite)
-- [Issues](https://github.com/vilefex/AniLot-rewrite/issues)
-- [Релизы](https://github.com/vilefex/AniLot-rewrite/releases)
-- [GitHub Actions](https://github.com/vilefex/AniLot-rewrite/actions)
-- [GPUI](https://gpui.rs)
-- [Shikimori](https://shikimori.io)
-- [AniSkip](https://aniskip.com)
+Код AniLot — под [MIT](LICENSE). У libmpv, FFmpeg, MPVKit, Anime4K и иконок [Lucide](https://lucide.dev) свои лицензии: [THIRD_PARTY.md](docs/THIRD_PARTY.md). В macOS `.dmg` вложена libmpv из Homebrew, она может содержать GPL-компоненты — учитывайте это при распространении.
