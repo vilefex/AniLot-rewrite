@@ -144,8 +144,8 @@ jobs:
     name: ${{ matrix.name }}
     needs: core
     runs-on: ${{ matrix.os }}
-    # libmpv may compile several Homebrew dependencies from source on Intel.
-    timeout-minutes: 180
+    # Intel использует закреплённые готовые Homebrew bottles; долгой компиляции из исходников нет.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       # Build Apple Silicon and Intel in parallel; Intel Homebrew can take much longer.
@@ -154,7 +154,7 @@ jobs:
           # macos-26 — Apple Silicon (arm64). macos-26-intel — Intel (x86_64).
           # Xcode 26 на актуальном образе macos-26 включает Metal Toolchain; проверяем его до сборки GPUI.
           - { name: "macOS · Apple Silicon (.dmg)", os: macos-26,       arch: arm64,  artifact: anilot-macos-apple-silicon }
-          - { name: "macOS · Intel (.dmg)",         os: macos-26-intel, arch: x86_64, artifact: anilot-macos-intel }
+          - { name: "macOS · Intel (.dmg)",         os: macos-26-intel, arch: x86_64, artifact: anilot-macos-intel, homebrew: "c61691019dd137cdf413c17de3f10217a61608a9" }
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -168,9 +168,29 @@ jobs:
           xcodebuild -version
           xcrun --find metal
           xcrun metal -v
-      - name: libmpv (Homebrew) и dylibbundler
+      - name: Подготовка Homebrew (Intel, зафиксированные bottles)
+        if: matrix.arch == 'x86_64'
         run: |
-          brew install mpv dylibbundler
+          set -euo pipefail
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          export HOMEBREW_NO_INSTALL_FROM_API=1
+          echo "HOMEBREW_NO_AUTO_UPDATE=1" >> "$GITHUB_ENV"
+          echo "HOMEBREW_NO_INSTALL_FROM_API=1" >> "$GITHUB_ENV"
+          CORE_REPO="$(brew --repo homebrew/core)"
+          git clone --depth=1 --no-checkout --filter=blob:none https://github.com/Homebrew/homebrew-core.git "$CORE_REPO"
+          git -C "$CORE_REPO" fetch --depth=1 origin "${{ matrix.homebrew }}"
+          git -C "$CORE_REPO" checkout --force "${{ matrix.homebrew }}"
+          echo "Homebrew core: $(git -C "$CORE_REPO" rev-parse --short HEAD)"
+      - name: libmpv (Homebrew bottles) и dylibbundler
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.arch }}" == "x86_64" ]]; then
+            # Используем только готовые Intel bottles: отсутствие bottle должно завершить шаг сразу,
+            # а не запускать многочасовую компиляцию mpv и его зависимостей.
+            brew install --force-bottle mpv dylibbundler
+          else
+            brew install mpv dylibbundler
+          fi
           ls -l "$(brew --prefix)/lib"/libmpv*.dylib
       - name: Настоящая libmpv — видео рисуется в память (не чёрное, 10+ к/с), перемотка, завершение
         env:
@@ -218,8 +238,7 @@ jobs:
   android:
     name: Android · ${{ matrix.label }} (подписанный APK)
     needs: core
-    # Мобильные сборки долгие и независимы от desktop: их сбой не должен блокировать релиз desktop-версий.
-    continue-on-error: true
+    # Все четыре Android ABI обязательны для публикации релиза.
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     strategy:
@@ -343,8 +362,7 @@ jobs:
   ios:
     name: iOS · SwiftUI (unsigned IPA)
     needs: core
-    # Мобильные сборки долгие и независимы от desktop: их сбой не должен блокировать релиз desktop-версий.
-    continue-on-error: true
+    # iOS IPA обязательна для публикации релиза.
     # iOS targets arm64; use Apple Silicon to install prebuilt Homebrew bottles rather than compiling them on Intel.
     runs-on: macos-26
     steps:
@@ -390,9 +408,8 @@ jobs:
   release:
     name: Публикация релиза
     needs: [core, desktop, macos, android, ios]
-    # Релиз — когда собраны и проверены все desktop-платформы (Windows, Linux, macOS Apple Silicon и Intel).
-    # Мобильные сборки (долгие, независимые) прикладываются, если они готовы.
-    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.core.result == 'success' && needs.desktop.result == 'success' && needs.macos.result == 'success' }}
+    # Релиз публикуется только после успешной сборки и проверки всех desktop- и mobile-платформ.
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && needs.core.result == 'success' && needs.desktop.result == 'success' && needs.macos.result == 'success' && needs.android.result == 'success' && needs.ios.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -405,13 +422,19 @@ jobs:
       - name: Обязательные артефакты на месте и не пусты
         run: |
           set -e
-          for f in anilot-windows-x86_64.zip anilot-linux-x86_64.tar.gz anilot-macos-apple-silicon.dmg anilot-macos-intel.dmg; do
-            test -s "artifacts/$f" || { echo "Нет артефакта $f — релиз не публикуется" >&2; exit 1; }
+          for f in \
+            anilot-windows-x86_64.zip \
+            anilot-linux-x86_64.tar.gz \
+            anilot-macos-apple-silicon.dmg \
+            anilot-macos-intel.dmg \
+            anilot-android-arm64-v8a.apk \
+            anilot-android-armeabi-v7a.apk \
+            anilot-android-x86_64.apk \
+            anilot-android-x86.apk \
+            AniLot.ipa; do
+            test -s "artifacts/$f" || { echo "Нет обязательного артефакта $f — релиз не публикуется" >&2; exit 1; }
           done
-          echo "Android (необязательные, прикладываются если собраны):"
-          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
-            if [ -s "artifacts/anilot-android-$abi.apk" ]; then echo "  + $abi"; else echo "  - $abi (нет)"; fi
-          done
+          echo "Все обязательные артефакты desktop, Android и iOS на месте:"
           ls -l artifacts
       - uses: softprops/action-gh-release@v2
         with:
