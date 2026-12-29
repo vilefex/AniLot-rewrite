@@ -1,6 +1,8 @@
 # Нативные мобильные клиенты
 
-Документ описывает активные мобильные приложения из <code>main</code>: Android на Jetpack Compose и iOS на SwiftUI. Код сверялся с source snapshot <code>b436745012de80a53f48620343f60f9db8210ec5</code> от 7 декабря 2026 года. Старые GPUI Mobile каталоги в текущем дереве отсутствуют.
+[← Оглавление](README.md) · [README проекта](../README.ru.md)
+
+AniLot использует Jetpack Compose на Android и SwiftUI на iOS. Оба клиента обращаются к общему Rust-ядру через UniFFI.
 
 ## Схема
 
@@ -126,6 +128,20 @@ bash scripts/build-ios-swiftui.sh
 
 Script генерирует Swift bindings, собирает Rust static library для iOS device, собирает/подключает MPVKit XCFramework, копирует шейдеры, создаёт Xcode project и пакует unsigned IPA. <code>WITH_SIM=1</code> включает дополнительную сборку simulator slice в поддерживаемом сценарии. Для установки и распространения нужны подпись и provisioning profile.
 
+## Возможности мобильных клиентов
+
+| Возможность | Android | iOS |
+| --- | --- | --- |
+| Нижняя панель | Главная, Лента, Поиск, Закладки, Ещё | то же |
+| Коллекции | <code>Collections.kt</code> | <code>CollectionsViews.swift</code> |
+| Друзья и поиск | <code>Friends.kt</code> | <code>FriendsView.swift</code> |
+| Комментарии и редактор статей | <code>Community.kt</code>, <code>ArticleComposer.kt</code> | <code>CommunityViews.swift</code>, <code>ArticleComposer.swift</code> |
+| Экран серий | <code>WatchScreens.kt</code> | <code>WatchViews.swift</code> |
+
+### Торренты на телефонах
+
+Источники приходят из общего core, но экрана настроек торрентов в мобильных клиентах нет. На iOS нет сборки TorrServer для автозапуска. На Android запуск скачанного бинарника может блокироваться системой (ограничение Android 10+ для каталога данных); на устройствах это не проверялось.
+
 ## Правила surface lifecycle и FFI
 
 - Не освобождайте Surface/GlobalRef или CAMetalLayer, пока libmpv может использовать видеовыход.
@@ -148,4 +164,4 @@ Script генерирует Swift bindings, собирает Rust static library
 
 CI подтверждает формирование APK/IPA и структурные проверки пакетов; физический запуск обязателен для проверки поведения на конкретных устройствах.
 
-Связанные документы: [PLAYER_ARCHITECTURE.md](PLAYER_ARCHITECTURE.md), [HARDWARE_TEST_PLAN.md](HARDWARE_TEST_PLAN.md), [THIRD_PARTY.md](THIRD_PARTY.md).
+Связанные документы: [PLAYER_ARCHITECTURE.md](PLAYER_ARCHITECTURE.md), [THIRD_PARTY.md](THIRD_PARTY.md).

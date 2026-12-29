@@ -1,9 +1,8 @@
 # Страница релиза: единый сценарий на всех платформах
 
+[← Оглавление](README.md) · [README проекта](../README.ru.md)
 
-Спецификация сверена с desktop GPUI, Android Compose, iOS SwiftUI и общим API в source snapshot <code>b436745012de80a53f48620343f60f9db8210ec5</code> от 7 декабря 2026 года. Она задаёт общий набор действий, но не требует одинаковой пиксельной вёрстки на всех UI-фреймворках.
-
-Страница релиза предоставляет одинаковые основные данные и действия на desktop (GPUI), Android (Jetpack Compose) и iOS (SwiftUI). Это единая спецификация пользовательского сценария, а не требование к пиксельному совпадению трёх UI frameworks: размеры, навигация и взаимодействия адаптируются к платформе.
+Страница релиза предоставляет одинаковые основные данные и действия на desktop (GPUI), Android (Jetpack Compose) и iOS (SwiftUI). Это единый пользовательский сценарий, а размеры, навигация и взаимодействия адаптируются к платформе.
 
 Все клиенты получают сущность релиза и связанные данные из общего Anixart client в <code>anilot-core</code>. Native mobile приложения вызывают core через <code>platform/ffi</code>; desktop использует core напрямую.
 
@@ -20,7 +19,7 @@
 | 7 | Кадры | Сетка скриншотов с адаптивным переносом; нажатие открывает галерею. |
 | 8 | Связанное и похожее | Карточки релизов для дальнейшей навигации. |
 
-Комментарии и видео являются раскрываемыми панелями, а не обязательными отдельными страницами. Серии загружаются при открытии карточки/выборе дорожки; отдельный промежуточный экран списка серий не является основным сценарием.
+Комментарии и серии открываются на отдельных экранах (на desktop — `Screen::Comments`, `Screen::Watch` → `Screen::Episodes`; на мобильных — аналоги в `Community` и `WatchScreens` / `WatchViews`). Видео раскрываются на странице релиза. Порядок выбора: озвучка → источник → серия.
 
 ## Поведение и границы ответственности
 
@@ -52,9 +51,9 @@
 
 | Платформа | Экран и ключевые файлы |
 | --- | --- |
-| Desktop | <code>crates/anilot-app/src/release.rs</code>, <code>views.rs</code>, <code>downloads.rs</code>, <code>player_ui.rs</code> |
-| Android | <code>platform/android-compose/app/src/main/java/dev/anilot/app/ReleaseScreen.kt</code>, <code>Downloads.kt</code>, <code>PlayerActivity.kt</code> |
-| iOS | <code>platform/ios-swiftui/Sources/ReleaseView.swift</code>, <code>DownloadsView.swift</code>, <code>PlayerView.swift</code> |
+| Desktop | <code>crates/anilot-app/src/release.rs</code>, <code>community.rs</code>, <code>views.rs</code>, <code>downloads.rs</code>, <code>player_ui.rs</code> |
+| Android | <code>platform/android-compose/app/src/main/java/dev/anilot/app/ReleaseScreen.kt</code>, <code>WatchScreens.kt</code>, <code>Community.kt</code>, <code>Downloads.kt</code>, <code>PlayerActivity.kt</code> |
+| iOS | <code>platform/ios-swiftui/Sources/ReleaseView.swift</code>, <code>WatchViews.swift</code>, <code>CommunityViews.swift</code>, <code>DownloadsView.swift</code>, <code>PlayerView.swift</code> |
 | Общее ядро / FFI | <code>crates/anilot-core/src/anixart/client.rs</code>, <code>platform/ffi/src/lib.rs</code>, <code>extra.rs</code> |
 
 ## Правила для изменений

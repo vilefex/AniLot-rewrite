@@ -1,5 +1,7 @@
 # Подпись релизных сборок
 
+[← Оглавление](README.md)
+
 ## Android
 
 CI собирает **подписанный release APK** отдельно для каждого ABI:
@@ -45,3 +47,9 @@ base64 -w0 anilot-release.jks > anilot-release.jks.b64   # macOS: base64 -i anil
 ## macOS
 
 `.dmg` содержит `AniLot.app`, подписанный ad-hoc (`codesign -s -`). Для Apple Silicon подпись обязательна, ad-hoc её удовлетворяет, но Gatekeeper всё равно спросит подтверждение: *ПКМ по AniLot.app → Открыть* (или `xattr -dr com.apple.quarantine /Applications/AniLot.app`). Подпись Developer ID и нотаризация требуют платной учётной записи Apple Developer и в CI не настроены.
+
+## Выпуск релиза
+
+Тег вида `vMAJOR.MINOR.PATCH[-suffix]` запускает публикацию. Она происходит, только если успешны все задания и есть все артефакты:
+
+`anilot-windows-x86_64.zip`, `anilot-linux-x86_64.tar.gz`, `anilot-macos-apple-silicon.dmg`, `anilot-macos-intel.dmg`, четыре `anilot-android-<abi>.apk` и `AniLot.ipa`.

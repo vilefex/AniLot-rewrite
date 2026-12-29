@@ -1,6 +1,8 @@
 # Встроенный плеер AniLot: архитектура и проверка
 
-Документ описывает реализацию в <code>crates/anilot-player</code>, desktop UI, FFI и мобильных клиентах. Код сверялся с source snapshot <code>b436745012de80a53f48620343f60f9db8210ec5</code> от 7 декабря 2026 года. Наличие реализации, прохождение CI и проверка на физическом устройстве — разные уровни доказательств.
+[← Оглавление](README.md) · [README проекта](../README.ru.md)
+
+Документ описывает устройство <code>crates/anilot-player</code> и его интеграцию с desktop UI, FFI и мобильными клиентами.
 
 ## Матрица реализации и проверок
 
@@ -18,7 +20,7 @@
 | Android PiP | Реализовано в коде | Логика состояния | UX на всех версиях Android |
 | iOS PiP | Не реализовано | — | Не заявляется |
 
-На момент обновления документа run [#47908597426](https://github.com/vilefex/AniLot-rewrite/actions/runs/47908597426) для <code>main</code> / source SHA <code>b436745012de80a53f48620343f60f9db8210ec5</code> завершил core, Windows, Linux, macOS, Android и iOS jobs с success. Release job skipped (push, не tag). В workflow Android и iOS помечены <code>continue-on-error: true</code>, поэтому успех одного общего workflow в будущем не гарантирует успех каждого mobile job.
+В <code>.github/workflows/ci.yml</code> публикация релиза требует успеха всех заданий, включая Android и iOS. Статус конкретного запуска смотрите в [GitHub Actions](https://github.com/vilefex/AniLot-rewrite/actions).
 
 ## Слои и потоки
 
@@ -130,6 +132,8 @@ SwiftUI player предоставляет <code>CAMetalLayer</code>, перед�
 
 ## Настройки
 
+Буфер демуксера: 768 МиБ вперёд и 128 МиБ назад на ПК, 192 и 32 МиБ на мобильных.
+
 Настройки player включают hwdec mode, поведение при ошибке/retry, скорость и громкость, аудио/субтитровые дорожки, subtitle delay/scale/position, ASS style/font directory, shader profiles и custom GLSL files. Параметр hwdec не гарантирует hardware decode: результат зависит от кодека, потока, сборки libmpv, GPU и драйвера. <code>*-copy</code> означает копирование кадров в память и не эквивалентен zero-copy пути.
 
 ## Автоматические проверки
@@ -152,4 +156,4 @@ FakeMpv покрывает state machine и команды без настоящ
 - Android Surface recreation, PiP, audio focus и playback на каждой прошивке.
 - iOS CAMetalLayer/MoltenVK на всех моделях iPhone/iPad.
 
-Пошаговый чек-лист: [HARDWARE_TEST_PLAN.md](HARDWARE_TEST_PLAN.md). Заполняйте таблицу результатов только после фактической проверки на конкретном устройстве и конфигурации.
+

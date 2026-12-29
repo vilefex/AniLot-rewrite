@@ -1,6 +1,8 @@
 # Архитектура AniLot
 
-Документ описывает фактическое дерево <code>main</code>, а не планируемую архитектуру. Код сверялся с source snapshot <code>b436745012de80a53f48620343f60f9db8210ec5</code> от 7 декабря 2026 года.
+[← Оглавление](README.md) · [README проекта](../README.ru.md)
+
+Документ описывает текущую архитектуру AniLot.
 
 ## Схема компонентов
 
@@ -42,7 +44,7 @@ Desktop вызывает Rust crates напрямую. Android и iOS испол
 | <code>docs</code> | Архитектура, player, mobile, sources, routes, release UI, лицензии и hardware tests |
 | <code>.github/workflows/ci.yml</code> | CI core, desktop, Android, iOS и release tags |
 
-В корневой workspace входят три Rust crates. <code>platform/ffi</code> собирается отдельно, чтобы JNI/UniFFI-зависимости не попадали в desktop-сборку. Старых каталогов <code>platform/android</code>, <code>platform/ios</code>, <code>platform/mobile</code> и прежних <code>scripts/build-android.sh</code> / <code>scripts/build-ios.sh</code> в текущем дереве нет; не используйте эти пути в инструкциях.
+В корневой workspace входят три Rust crates. <code>platform/ffi</code> собирается отдельно, чтобы JNI/UniFFI-зависимости не попадали в desktop-сборку.
 
 ## Rust core: anilot-core
 
@@ -51,6 +53,9 @@ Core не зависит от GPUI, Compose или SwiftUI.
 | Модуль | Ответственность |
 | --- | --- |
 | <code>anixart/client.rs</code> | Клиент Anixart: авторизация, сессия, зеркала API, typed helpers и универсальный call |
+| <code>anixart/sign.rs</code> | Заголовки мобильного клиента Anixart 11: <code>User-Agent</code>, одноразовый <code>Sign</code>, <code>API-Version</code> |
+| <code>torrent/</code> | Трекеры, разбор названий раздач, TorrServer |
+| <code>torrent_checksum.rs</code> | Проверка SHA-256 TorrServer (пока не подключена к установке) |
 | <code>anixart/routes.rs</code> | Таблица 285 маршрутов API: 166 GET и 119 POST |
 | <code>anixart/models.rs</code> | Модели релизов, серий, аккаунтов, списков, статей и ответов API |
 | <code>http.rs</code> | Раздельные HTTP-профили API, изображений и загрузок; timeout/retry, Range и потоковое чтение |
@@ -85,6 +90,8 @@ HTTP слой разделяет короткие API-запросы, изобр
 <code>crates/anilot-app</code> — GPUI-приложение Windows/Linux/macOS:
 - <code>app.rs</code> — состояние приложения, навигация, данные, аккаунт и экраны;
 - <code>views.rs</code>, <code>desktop.rs</code> — экраны и desktop layout;
+- <code>collections.rs</code> — коллекции;
+- <code>community.rs</code> — комментарии, рейтинги и общие социальные блоки;
 - <code>release.rs</code> — карточка релиза, комментарии, озвучки, источники и серии;
 - <code>social.rs</code> — лента, статьи, каналы, профили и друзья;
 - <code>downloads.rs</code> — очередь загрузок и локальные файлы;
@@ -139,14 +146,13 @@ ANILOT_LIBMPV_TEST=1 cargo test -p anilot-player --test libmpv_smoke -- --ignore
 
 Текущий CI проверяет core/player/FFI, compile desktop app, desktop builds для Windows/Linux, macOS .dmg (Apple Silicon и Intel), подписанные Android release APK (arm64-v8a, armeabi-v7a, x86_64, x86) и iOS unsigned IPA. Real-libmpv smoke tests запускаются на Linux core и в desktop и macOS matrix. Эти smoke tests проверяют в том числе memory output, а не полноэкранное отображение native plane в реальном GPU окружении.
 
-На момент обновления документации run [#47908597426](https://github.com/vilefex/AniLot-rewrite/actions/runs/47908597426) для source SHA <code>b436745012de80a53f48620343f60f9db8210ec5</code> завершил core, Windows, Linux, macOS, Android и iOS jobs с success; release job был skipped, поскольку это был push, а не version tag. Android и iOS jobs имеют <code>continue-on-error</code> и не являются обязательным условием desktop release. Успешный CI не заменяет тесты на реальных устройствах.
+Публикация релиза по тегу требует успеха всех заданий (core, desktop, macOS, Android, iOS) и наличия всех девяти артефактов.
 
 ## Связанные документы
 
 - [Плеер и статус проверок](PLAYER_ARCHITECTURE.md)
 - [Desktop GPU planes](ZERO_COPY.md)
 - [Нативные мобильные клиенты](NATIVE_MOBILE.md)
-- [План аппаратной проверки](HARDWARE_TEST_PLAN.md)
 - [Видеоисточники](SOURCES.md)
 - [Маршруты Anixart](ANIXART_ROUTES.md)
 - [Страница релиза](RELEASE_PAGE.md)
